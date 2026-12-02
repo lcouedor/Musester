@@ -471,7 +471,7 @@ async function renderSettings() {
     <details class="card"><summary><b>Paramètres effectifs</b></summary><pre class="mono small" style="white-space:pre-wrap;margin-top:8px">${esc(JSON.stringify(s.effective, null, 2))}</pre></details>
     <h3>Compte</h3>
     <div class="row"><button class="btn grow" onclick="login()">Reconnecter Spotify</button><button class="btn grow danger" onclick="logout()">Déconnexion</button></div>
-    <p class="muted small center" style="margin-top:20px">Musester 5.0.1</p>`
+    <p class="muted small center" style="margin-top:20px">Musester 5.0.2</p>`
 }
 
 async function saveEngine() {

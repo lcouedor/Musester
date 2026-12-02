@@ -395,5 +395,6 @@ def cron_collect():
     titres). Sans effet de bord risqué, limité à un passage / 10 min."""
     if time.time() - _last_collect[0] < 600:
         return ok({"skipped": True})
+    res = prep.collect_all()
     _last_collect[0] = time.time()
-    return ok(prep.collect_all())
+    return ok(res)

@@ -14,7 +14,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logging.getLogger("urllib3").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-VERSION = "5.0.1"
+VERSION = "5.0.2"
 FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "..", "web")
 
 
@@ -27,6 +27,14 @@ def create_app() -> Flask:
          methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
     app.register_blueprint(bp)
     init_schema()
+
+    @app.errorhandler(Exception)
+    def on_error(e):
+        from werkzeug.exceptions import HTTPException
+        if isinstance(e, HTTPException):
+            return jsonify({"error": e.description, "data": None}), e.code
+        logging.getLogger("app").exception("Unhandled error")
+        return jsonify({"error": f"{type(e).__name__}: {str(e)[:300]}", "data": None}), 500
 
     @app.route("/api")
     def home():
