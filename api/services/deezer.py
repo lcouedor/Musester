@@ -38,22 +38,53 @@ def _throttle():
         time.sleep(max(0.05, wait))
 
 
+_fail = {"n": 0, "until": 0.0}
+stats = {"calls": 0, "errors": 0, "quota": 0, "skipped": 0}
+
+
+def available() -> bool:
+    return time.time() >= _fail["until"]
+
+
+def _record(ok: bool):
+    with _lock:
+        if ok:
+            _fail["n"] = 0
+        else:
+            _fail["n"] += 1
+            stats["errors"] += 1
+            if _fail["n"] >= 8:
+                # Coupe-circuit : Deezer sature (quota partagé sur l'IP du
+                # serveur) → on s'en passe 10 min plutôt que de tout ralentir.
+                _fail["until"] = time.time() + 600
+                _fail["n"] = 0
+                logger.warning("Deezer indisponible — pause de 10 min")
+
+
 def _get(path: str, **params):
-    for attempt in range(4):
+    if not available():
+        stats["skipped"] += 1
+        return None
+    for attempt in range(2):
         _throttle()
+        stats["calls"] += 1
         try:
-            r = _session.get(API + path, params=params or None, timeout=10)
+            r = _session.get(API + path, params=params or None, timeout=6)
             data = r.json()
         except Exception as e:
             logger.debug("Deezer %s failed: %s", path, e)
-            time.sleep(1 + attempt)
+            _record(False)
             continue
         if isinstance(data, dict) and data.get("error"):
             code = data["error"].get("code")
             if code == 4:  # quota
-                time.sleep(2 + attempt * 2)
+                stats["quota"] += 1
+                _record(False)
+                time.sleep(1)
                 continue
-            return None
+            _record(True)
+            return None  # introuvable : pas une panne
+        _record(True)
         return data
     return None
 

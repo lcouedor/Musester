@@ -42,7 +42,7 @@ def enrich_and_classify(user_id: str, job=None) -> dict:
         futs = []
         for i in range(0, len(to_enrich), 100):
             chunk = to_enrich[i:i + 100]
-            stats["enriched"] += classify.enrich(chunk)
+            stats["enriched"] += classify.enrich(chunk, job)
             futs.append(ex.submit(cls, chunk))
             if job:
                 job.check_cancel()

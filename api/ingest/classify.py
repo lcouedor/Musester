@@ -105,7 +105,7 @@ def enrich(tracks: list, job=None, workers: int = 8) -> int:
             except Exception as e:
                 logger.warning("enrich failed: %s", e)
             done += 1
-            if len(buf) >= 50:
+            if len(buf) >= 25:
                 write(buf)
                 buf = []
                 if job:

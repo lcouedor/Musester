@@ -28,9 +28,9 @@ def get_lyrics(artist: str, title: str, album: str = None, duration_s: int = Non
     if duration_s:
         params["duration"] = duration_s
     try:
-        r = _session.get(URL, params=params, timeout=8)
+        r = _session.get(URL, params=params, timeout=5)
         if r.status_code == 404 and (album or duration_s):
-            r = _session.get(URL, params={"artist_name": artist, "track_name": title}, timeout=8)
+            r = _session.get(URL, params={"artist_name": artist, "track_name": title}, timeout=5)
         if r.status_code != 200:
             return {"found": False, "instrumental": None, "text": None}
         data = r.json()

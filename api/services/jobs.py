@@ -16,9 +16,10 @@ from db import execute, fetchone
 
 logger = logging.getLogger(__name__)
 
-STALE_SECONDS = 120
+STALE_SECONDS = 300
 _TTL_SECONDS = 24 * 3600
 _local_running = {}
+_threads = {}
 _local_lock = threading.Lock()
 
 
@@ -78,9 +79,9 @@ def start(kind: str, user_id: str, fn, *args) -> str:
     with _local_lock:
         existing = _local_running.get(key)
         if existing:
-            row = _row(existing)
-            if row and row["status"] == "running" and not row["stale"]:
-                return existing
+            th = _threads.get(existing)
+            if th is not None and th.is_alive():
+                return existing  # jamais deux jobs du même type en parallèle
         job_id = uuid.uuid4().hex
         _local_running[key] = job_id
     execute("""INSERT INTO jobs (id, status, message, progress, result, error, cancelled, updated_at)
@@ -104,8 +105,12 @@ def start(kind: str, user_id: str, fn, *args) -> str:
             with _local_lock:
                 if _local_running.get(key) == job_id:
                     _local_running.pop(key, None)
+                _threads.pop(job_id, None)
 
-    threading.Thread(target=run, daemon=True, name=f"job-{kind}").start()
+    th = threading.Thread(target=run, daemon=True, name=f"job-{kind}")
+    with _local_lock:
+        _threads[job_id] = th
+    th.start()
     return job_id
 
 

@@ -398,3 +398,17 @@ def cron_collect():
     res = prep.collect_all()
     _last_collect[0] = time.time()
     return ok(res)
+
+
+@bp.route("/api/cron/probe")
+def cron_probe():
+    """Latence des services externes vus depuis le serveur (diagnostic)."""
+    from services import deezer
+    from services.lyrics import get_lyrics
+    out = {}
+    t = time.time(); d = deezer.track_by_isrc("USRE11000577"); out["deezer_s"] = round(time.time() - t, 2); out["deezer_ok"] = bool(d)
+    t = time.time(); l = get_lyrics("Arctic Monkeys", "505"); out["lrclib_s"] = round(time.time() - t, 2); out["lrclib_ok"] = l["found"]
+    out["deezer_stats"] = dict(deezer.stats)
+    out["deezer_available"] = deezer.available()
+    out["running_threads"] = [th.name for th in threading.enumerate() if th.name.startswith("job-")]
+    return ok(out)
