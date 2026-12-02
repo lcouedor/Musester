@@ -4,7 +4,7 @@ Règle fondamentale du brief : le contexte prime sur les préférences. Le fit
 est calculé ici SANS aucune notion de priorité personnelle ; le moteur exclut
 tout morceau sous le seuil, quel que soit son statut.
 """
-from engine.vocab import FAMILIES, universe_affinity
+from engine.vocab import FAMILIES, universe_affinity, family_similarity
 
 # Profils : plages idéales (ordinales) + préférences catégorielles + vetos.
 # Plage [lo, hi] : 1.0 dedans, -0.45 par unité hors plage.
@@ -68,6 +68,10 @@ def context_fit(f: dict, ctx: str, energy_shift: float = 0.0) -> tuple:
     """(fit ∈ [0,1], raison si veto). Mélange le jugement direct de l'IA
     (contexts[ctx] ∈ 0..3) et le profil calculé sur les caractéristiques."""
     prof = PROFILES[ctx]
+    forced = (f.get("_ctx_forced") or {}).get(ctx)
+    if forced is not None:
+        # Correction humaine : elle prime sur l'IA et sur le profil calculé
+        return (0.9, None) if forced else (0.0, "exclu par toi")
     if prof["veto"](f):
         return 0.0, "incompatible (veto du profil)"
     parts = []
@@ -127,12 +131,13 @@ def universe2_of(f: dict):
 
 
 def theme_coherence(f: dict, theme: str) -> float:
-    """Compatibilité d'un morceau avec l'univers-thème d'une playlist."""
-    u1 = universe_affinity(universe_of(f), theme)
-    u2 = universe2_of(f)
-    if u2:
-        u1 = max(u1, 0.85 * universe_affinity(u2, theme))
-    return u1
+    """Compatibilité d'un morceau avec la famille-cœur d'une playlist.
+    La famille secondaire compte un peu moins que la principale."""
+    c = family_similarity(f.get("family"), theme)
+    fam2 = f.get("family2")
+    if fam2 and fam2 != "none":
+        c = max(c, 0.85 * family_similarity(fam2, theme))
+    return c
 
 
 def sound_vector(f: dict) -> tuple:

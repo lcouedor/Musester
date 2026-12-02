@@ -9,7 +9,7 @@ from datetime import date
 
 from daily.questions import habits, interpret_free_text
 from db import fetchall, fetchone, execute, executemany
-from engine.compose import compose_day, CATEGORY_FR
+from engine.compose import compose_day, merge_contexts, CATEGORY_FR
 from engine.data import load_catalog
 from engine.params import merged
 from engine.retention import playlists_to_delete
@@ -45,7 +45,7 @@ def build_intent(answers: dict, params: dict) -> dict:
         intent["energy_shift"] = adj.get("energy_shift", 0)
         for d in adj.get("durations", []):
             intent["durations"][d["context"]] = max(params["min_minutes"], min(300, d["minutes"]))
-    intent["contexts"] = intent["contexts"][: params["max_playlists"]]
+    intent["contexts"] = merge_contexts(intent["contexts"])[: params["max_playlists"]]
     return intent
 
 
@@ -96,13 +96,16 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
 
     active_today = fetchall("""SELECT * FROM managed_playlists WHERE user_id = ? AND day = ? AND status = 'active'""",
                             (user_id, day))
-    today_used, today_artists = {}, {}
+    today_used, today_artists, today_themes = {}, {}, []
     run_intent = dict(intent)
     if only_context:
         run_intent["contexts"] = [only_context]
         for p in active_today:
             if p["context"] == only_context:
                 continue
+            th = (jloads(p["explain"], {}) or {}).get("theme")
+            if th:
+                today_themes.append(th)
             for tid in jloads(p["track_ids"], []):
                 today_used[tid] = today_used.get(tid, 0) + 1
                 for a in (catalog["tracks"].get(tid) or {}).get("artist_ids", []):
@@ -110,7 +113,8 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
 
     seed = int(hashlib.sha1(f"{user_id}|{day}|{attempt}|{only_context}".encode()).hexdigest()[:8], 16)
     job.update("Composition des playlists…", force=True)
-    plans = compose_day(catalog, run_intent, params, seed=seed, today_used=today_used, today_artists=today_artists)
+    plans = compose_day(catalog, run_intent, params, seed=seed, today_used=today_used,
+                        today_artists=today_artists, today_themes=today_themes)
 
     gen_id = uuid.uuid4().hex
     now = now_iso()

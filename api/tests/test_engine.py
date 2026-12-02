@@ -9,6 +9,7 @@ from engine.compose import compose_day, resolve_priority
 from engine.params import merged
 from engine.retention import playlists_to_delete
 from engine.waves import detect
+from engine.vocab import family_similarity
 
 NOW = datetime(2026, 12, 2, 12, tzinfo=timezone.utc)
 
@@ -154,7 +155,7 @@ def test_discovery_dial_changes_mix():
 
 def test_duplicates_across_day_limited_when_discovering():
     cat = make_catalog(BASE)
-    res = compose_day(cat, {"contexts": ["drive", "commute"], "discovery": 0.8}, merged(), seed=4)
+    res = compose_day(cat, {"contexts": ["drive", "morning"], "discovery": 0.8}, merged(), seed=4)
     a, b = set(res[0]["tracks"]), set(res[1]["tracks"])
     assert len(a & b) <= 0.25 * min(len(a), len(b))
 
@@ -224,3 +225,50 @@ def test_retention_never_touches_today_or_future():
 def test_retention_idempotent_when_regenerating_same_day():
     active = _pl("2026-12-01") + _pl("2026-12-02")
     assert playlists_to_delete(active, "2026-12-02") == []
+
+
+def test_similar_contexts_merged():
+    cat = make_catalog(BASE)
+    res = compose_day(cat, {"contexts": ["drive", "commute"], "discovery": 0.4}, merged(), seed=1)
+    assert [r["context"] for r in res] == ["drive"]
+
+
+def test_no_far_genres_mixed():
+    for seed in range(6):
+        cat = make_catalog(BASE, seed)
+        for r in compose_day(cat, {"contexts": ["drive", "morning", "workout"], "discovery": 0.5}, merged(), seed=seed):
+            for t in r["tracks"]:
+                assert family_similarity(cat["tracks"][t]["f"]["family"], r["theme"]) >= 0.4, (r["theme"], t)
+
+
+def test_day_themes_differ():
+    for seed in range(6):
+        cat = make_catalog(BASE, seed)
+        res = compose_day(cat, {"contexts": ["drive", "morning"], "discovery": 0.4}, merged(), seed=seed)
+        assert res[0]["theme"] != res[1]["theme"]
+
+
+def test_theme_follows_recent_listening():
+    # Beaucoup de pop ancienne, un peu de rock liké très récemment
+    cat = make_catalog([("pop", 80, 15, True), ("rock", 30, 8, True)])
+    for t in cat["tracks"].values():
+        if t["f"]["family"] == "rock":
+            t["liked_days"] = 2
+    liked = [(tid, (NOW - timedelta(days=x["liked_days"])).isoformat()) for tid, x in cat["tracks"].items()]
+    waves, tw = detect(liked, merged(), NOW)
+    cat["track_wave"], cat["wave_weight"] = tw, {w["id"]: w["weight"] for w in waves}
+    for t in cat["tracks"].values():
+        if t["f"]["family"] == "rock":
+            t["plays_decay"] = 4
+        else:
+            t["plays_decay"] = 0.1
+    res = compose_day(cat, {"contexts": ["drive"], "discovery": 0.2}, merged(), seed=1)
+    assert res[0]["theme"] == "rock"
+
+
+def test_reasons_are_words():
+    cat = make_catalog(BASE)
+    r = compose_day(cat, {"contexts": ["drive"], "discovery": 0.6}, merged(), seed=1)[0]
+    for tid in r["tracks"]:
+        why = r["explain"][tid]["why"]
+        assert why and all(isinstance(w, str) and not any(ch.isdigit() for ch in w) for w in why)

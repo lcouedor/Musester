@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
   <title>Musester</title>
   <link rel="icon" type="image/png" href="/Logo.png" />
   <link rel="apple-touch-icon" href="/Logo.png" />
@@ -12,7 +12,7 @@
   <meta name="theme-color" content="#0b0f0c" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Manrope:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=5.0.3" />
+  <link rel="stylesheet" href="/styles.css?v=5.1.0" />
 </head>
 <body>
 
@@ -20,7 +20,7 @@
     <img class="splash-logo" src="/Logo.png" alt="" />
     <h1 class="wordmark big">Muse<span>ster</span></h1>
     <p id="loading-text" class="muted">Connexion…</p>
-    <p class="version">5.0.3</p>
+    <p class="version">5.1.0</p>
   </div>
 
   <div id="view-login" class="splash hidden">
@@ -44,10 +44,10 @@
     </main>
 
     <nav class="bottom-nav">
-      <button data-screen="today" class="active" onclick="go('today')"><span>◉</span>Aujourd'hui</button>
-      <button data-screen="library" onclick="go('library')"><span>♪</span>Biblio</button>
+      <button data-screen="today" class="active" onclick="go('today')"><span>☀︎</span>Aujourd'hui</button>
+      <button data-screen="library" onclick="go('library')"><span>♫</span>Mes goûts</button>
       <button data-screen="history" onclick="go('history')"><span>◷</span>Historique</button>
-      <button data-screen="settings" onclick="go('settings')"><span>⚙</span>Réglages</button>
+      <button data-screen="settings" onclick="go('settings')"><span>⚙︎</span>Réglages</button>
     </nav>
   </div>
 
@@ -55,6 +55,6 @@
   <div id="sheet" class="sheet hidden"><div class="sheet-grip"></div><div id="sheet-body"></div></div>
   <div id="toasts"></div>
 
-  <script src="/app.js?v=5.0.3"></script>
+  <script src="/app.js?v=5.1.0"></script>
 </body>
 </html>

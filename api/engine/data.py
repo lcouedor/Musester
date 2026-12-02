@@ -32,12 +32,15 @@ def resolve_features(ai: dict, overrides: dict, params: dict) -> tuple:
     if isinstance(f.get("contexts"), dict) and overrides:
         # Correction humaine contexte par contexte : clés "ctx:<nom>"
         ctxs = dict(f["contexts"])
+        forced = {}
         for k, o in overrides.items():
             if k.startswith("ctx:"):
                 ctxs[k[4:]] = o["value"]
+                forced[k[4:]] = bool(o["value"])
                 meta[k] = {"value": o["value"], "source": o["source"], "confidence": o["confidence"],
                            "ai_value": ((ai or {}).get("contexts") or {}).get(k[4:])}
         f["contexts"] = ctxs
+        f["_ctx_forced"] = forced
     f["moods"] = f.get("moods") or []
     f["_confidence"] = ai_conf if not overrides else max(ai_conf, min(o["confidence"] for o in overrides.values()))
     return f, meta

@@ -5,7 +5,8 @@ Pipeline (brief §11.1) :
 1. contextes du jour (déjà décidés dans `intent`)
 2. filtrage : fit contexte ≥ seuil, statut « à éviter » exclu
 3. score par morceau = signaux personnels + compatibilité contexte + ambiance
-4. choix d'un thème (univers) par playlist pour la cohérence
+4. choix d'une famille-cœur par playlist (cohérence), pondérée par ce que
+   tu écoutes en ce moment, différente d'une playlist à l'autre
 5. incontournables placés d'abord, dans la playlist compatible la plus adaptée
 6. remplissage glouton : à chaque pas on prend le meilleur morceau compte tenu
    de ce qui est DÉJÀ dans la playlist et dans la journée (diversité
@@ -18,8 +19,8 @@ import random
 
 from engine.fit import (context_fit, vibe_score, universe_of, theme_coherence,
                         sound_vector, sound_similarity)
-from engine.vocab import (CONTEXTS, UNIVERSES, FAMILIES, FAMILY_WORD, UNIVERSE_WORD,
-                          VIBE_WORD)
+from engine.vocab import (CONTEXTS, FAMILIES, FAMILY_WORD, UNIVERSE_WORD, VIBE_WORD,
+                          CONTEXT_MERGE, family_similarity)
 
 CATEGORIES = ("familiar", "wave", "rediscovery", "deep_cut", "new_artist")
 CATEGORY_FR = {
@@ -135,13 +136,18 @@ def preference_score(t: dict, intent: dict) -> float:
 
 
 # ------------------------------------------------------------ composition
+def merge_contexts(contexts) -> list:
+    """Contextes trop proches (trajet ≈ route) → une seule playlist."""
+    return list(dict.fromkeys(CONTEXT_MERGE.get(c, c) for c in contexts if c in CONTEXTS))
+
+
 def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
-                today_used: dict = None, today_artists: dict = None) -> list:
+                today_used: dict = None, today_artists: dict = None, today_themes=None) -> list:
     rng = random.Random(seed)
     w = params["weights"]
     discovery = float(intent.get("discovery", 0.4))
     vibe = intent.get("vibe", "auto")
-    contexts = [c for c in intent.get("contexts", []) if c in CONTEXTS][: params["max_playlists"]]
+    contexts = merge_contexts(intent.get("contexts", []))[: params["max_playlists"]]
     tracks = catalog["tracks"]
 
     # Prétraitement indépendant du contexte
@@ -174,9 +180,11 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
     day_artists = dict(today_artists or {})
     plans = {}
 
-    # Thème de chaque playlist
+    # Thème de chaque playlist : une famille-cœur, distincte des autres du jour
+    used_themes = list(today_themes or [])
     for ctx in order:
-        plans[ctx] = _choose_theme(ctx, fits[ctx], tracks, intent, params, rng, vibe)
+        plans[ctx] = _choose_theme(ctx, fits[ctx], tracks, intent, params, rng, vibe, used_themes)
+        used_themes.append(plans[ctx]["theme"])
 
     # Incontournables
     must_report = _place_musts(catalog, pool, plans, fits, params)
@@ -204,29 +212,61 @@ def _ctx_utility(t, fit, w, vibe):
     return t["_base"] + w["fit"] * fit + w["vibe"] * vibe_score(t["f"], vibe) + w["universe"] * t["_pref"]
 
 
-def _choose_theme(ctx, ctx_fits, tracks, intent, params, rng, vibe):
+def _choose_theme(ctx, ctx_fits, tracks, intent, params, rng, vibe, used_themes):
+    """Famille-cœur de la playlist : celle qui rassemble le plus de « masse »
+    parmi les morceaux compatibles — masse pondérée par l'écoute récente
+    (vagues de likes, écoutes, priorités), pas par le simple nombre de titres.
+    Une famille déjà prise par une autre playlist du jour est pénalisée."""
     w = params["weights"]
-    by_u = {u: [] for u in UNIVERSES}
+    floor = params["coherence_floor"]
+    min_ms = params["min_minutes"] * 60000
+    items = []
+    fams = set()
     for tid, fit in ctx_fits.items():
         t = tracks[tid]
-        u = universe_of(t["f"])
-        by_u[u].append((max(0.0, _ctx_utility(t, fit, w, vibe)), t["duration_ms"] or 200000))
-    min_ms = params["min_minutes"] * 60000
+        c = t["_comp"]
+        u = max(0.0, _ctx_utility(t, fit, w, vibe)) + 0.9 * c["wave"] + 0.5 * c["affinity"] + 0.3 * c["priority"]
+        items.append((t, u))
+        if t["f"].get("family") and t["f"]["family"] != "other":
+            fams.add(t["f"]["family"])
+    musts = [t for t, _ in items if t["_prio"][0] == "must"
+             and ctx_fits.get(t["id"], 0) >= params["must_fit_threshold"]]
+    prefer_u = intent.get("universes") or []
+    avoid_u = intent.get("avoid_universes") or []
     masses = {}
-    for u, items in by_u.items():
-        items.sort(reverse=True)
-        top = items[:40]
-        mass = sum(s for s, _ in top)
-        avail = sum(d for _, d in items)
+    for fam in fams:
+        scored = []
+        avail = 0
+        for t, u in items:
+            coh = theme_coherence(t["f"], fam)
+            if coh < floor:
+                continue
+            scored.append(u * coh)
+            avail += t["duration_ms"] or 200000
+        scored.sort(reverse=True)
+        mass = sum(scored[:40])
         if avail < min_ms:
-            mass *= 0.6
-        if u in (intent.get("universes") or []):
+            mass *= 0.5
+        uni = FAMILIES.get(fam, "songs")
+        if uni in prefer_u:
             mass *= 1.5
-        if u in (intent.get("avoid_universes") or []):
+        if uni in avoid_u or fam in (intent.get("avoid_families") or []):
             mass = 0
-        masses[u] = mass * rng.uniform(0.85, 1.15)
-    theme = max(masses, key=masses.get) if any(masses.values()) else "songs"
-    return {"theme": theme, "masses": {k: round(v, 2) for k, v in masses.items()}, "pre": []}
+        if fam in (intent.get("prefer_families") or []):
+            mass *= 1.5
+        # Les indispensables compatibles avec ce contexte attirent le thème
+        if any(theme_coherence(m["f"], fam) >= 0.5 for m in musts):
+            mass *= 1.35
+        for g in used_themes:
+            sim = family_similarity(fam, g)
+            if sim >= 1:
+                mass *= 0.3
+            elif sim >= 0.6:
+                mass *= 0.65
+        masses[fam] = mass * rng.uniform(0.9, 1.1)
+    theme = max(masses, key=masses.get) if masses and any(masses.values()) else "pop"
+    top = dict(sorted(masses.items(), key=lambda x: -x[1])[:6])
+    return {"theme": theme, "masses": {k: round(v, 2) for k, v in top.items()}, "pre": []}
 
 
 def _place_musts(catalog, pool, plans, fits, params):
@@ -280,11 +320,18 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     art_cap = max(2, round(params["artist"]["per_hour"] * target_ms / 3600000))
     familiarity = 1 - discovery
 
+    # Plancher de cohérence strict ; assoupli seulement si le thème strict ne
+    # suffit pas à atteindre la durée minimale.
+    cohs = {tid: theme_coherence(tracks[tid]["f"], theme) for tid in ctx_fits}
+    floor = params["coherence_floor"]
+    strict_ms = sum(tracks[tid]["duration_ms"] or 200000 for tid, c in cohs.items() if c >= floor)
+    if strict_ms < min_ms * 1.3:
+        floor = params.get("coherence_relaxed", floor)
     cands = {}
     for tid, fit in ctx_fits.items():
         t = tracks[tid]
-        coh = theme_coherence(t["f"], theme)
-        if coh < params["coherence_floor"]:
+        coh = cohs[tid]
+        if coh < floor:
             continue
         static = _ctx_utility(t, fit, w, vibe) + rng.gauss(0, w["noise"])
         cands[tid] = (static, fit, coh)
@@ -313,6 +360,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             "cat": t["_cat"], "fit": round(fit, 2), "coh": round(coh, 2),
             "util": round(util, 2), "prio": t["_prio"][0],
             "parts": {k: round(v, 2) for k, v in t["_comp"].items()},
+            "why": why(t, must=bool(reason)),
             **({"reason": reason} if reason else {}),
         }
 
@@ -396,20 +444,11 @@ def _order(ctx, ids, tracks, rng):
 
 # ------------------------------------------------------------------ noms
 def _qualifier(res, tracks, vibe):
-    fams = {}
-    for tid in res["tracks"]:
-        f = tracks[tid]["f"].get("family")
-        fams[f] = fams.get(f, 0) + 1
-    n = max(1, len(res["tracks"]))
-    top = max(fams, key=fams.get) if fams else None
     ctx = res["context"]
     if ctx in ("focus", "chill") and vibe in VIBE_WORD:
         return VIBE_WORD[vibe]
-    if top and fams[top] / n >= 0.4 and top in FAMILY_WORD:
-        return FAMILY_WORD[top]
-    if ctx == "focus":
-        return "calme" if res["theme"] != "cinematic" else "cinématique"
-    return UNIVERSE_WORD.get(res["theme"], "mix")
+    theme = res["theme"]
+    return FAMILY_WORD.get(theme) or UNIVERSE_WORD.get(FAMILIES.get(theme, "songs"), "mix")
 
 
 def _name_all(results, tracks, vibe):
@@ -420,6 +459,39 @@ def _name_all(results, tracks, vibe):
             name += " " + (VIBE_WORD.get(vibe) or "bis")
         seen.add(name)
         r["label"] = name
+
+
+# ---------------------------------------------------- raisons « humaines »
+def why(t: dict, must: bool = False) -> list:
+    """Pourquoi ce morceau est là, en mots simples (jamais de chiffres)."""
+    out = []
+    status = (t.get("_prio") or ("normal",))[0]
+    if must or status == "must":
+        out.append("⭐ Indispensable")
+    elif status == "favorite":
+        out.append("❤️ Tu adores")
+    elif status == "deepen":
+        out.append("🔍 À explorer")
+    cat = t.get("_cat")
+    comp = t.get("_comp") or {}
+    if cat == "wave":
+        out.append("Liké récemment")
+    elif cat == "rediscovery":
+        out.append("Pas écouté depuis longtemps")
+    elif cat == "deep_cut":
+        out.append("Un artiste que tu connais")
+    elif cat == "new_artist":
+        out.append("Nouvel artiste")
+    if t.get("top_track", 0) >= 0.3:
+        out.append("Dans tes titres du moment")
+    elif comp.get("affinity", 0) >= 0.45:
+        out.append("Tu l'écoutes souvent")
+    disc = t.get("disc") or {}
+    if not t.get("liked") and disc.get("reason"):
+        out.append(disc["reason"])
+    if cat == "familiar" and len(out) == 0:
+        out.append("Dans tes likes")
+    return out[:3]
 
 
 # --------------------------------------------------------- explicabilité
@@ -433,6 +505,8 @@ def explain_track(t: dict, catalog: dict, params: dict, intent: dict = None) -> 
     t["_prio"] = out["priority"]
     out["category"] = category(t, catalog, params)
     comp = base_components(t, catalog, params, intent.get("discovery", 0.4))
+    t["_cat"], t["_comp"] = out["category"], comp
+    out["why"] = why(t)
     out["components"] = {k: round(v, 2) for k, v in comp.items()}
     out["base"] = round(base_score(comp, params, intent.get("discovery", 0.4)), 2)
     for ctx in CONTEXTS:

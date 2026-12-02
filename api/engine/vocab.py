@@ -80,10 +80,10 @@ TEXTURES = ["acoustic", "electric", "electronic", "orchestral", "mixed"]
 # Contextes d'écoute. `label` sert au nommage des playlists (« Travail calme »).
 CONTEXTS = {
     "focus":   {"label": "Travail",  "desc": "Travail / concentration"},
-    "drive":   {"label": "Route",    "desc": "Voiture"},
+    "drive":   {"label": "Route",    "desc": "Voiture / trajets"},
     "workout": {"label": "Sport",    "desc": "Sport"},
     "chill":   {"label": "Détente",  "desc": "Détente / soirée calme"},
-    "social":  {"label": "Ambiance", "desc": "Invités / fond sonore"},
+    "social":  {"label": "Fond sonore", "desc": "Fond sonore (invités, jeux…)"},
     "party":   {"label": "Soirée",   "desc": "Fête / ça bouge"},
     "commute": {"label": "Trajet",   "desc": "Transports / marche"},
     "morning": {"label": "Matin",    "desc": "Réveil / matinée"},
@@ -107,11 +107,11 @@ DISCOVERY_LEVELS = {
 }
 
 STATUSES = {
+    "avoid":    "Pas pour moi",
     "normal":   "Normal",
-    "deepen":   "À approfondir",
-    "favorite": "Favori",
-    "must":     "Incontournable",
-    "avoid":    "À éviter",
+    "deepen":   "À explorer",
+    "favorite": "J'adore",
+    "must":     "Indispensable",
 }
 
 # Qualificatif de nom de playlist par univers / famille dominante.
@@ -132,4 +132,81 @@ FAMILY_WORD = {
 VIBE_WORD = {
     "soft": "calme", "upbeat": "lumineux", "intense": "énergique",
     "melancholic": "mélancolique", "epic": "épique",
+}
+
+
+# ---------------------------------------------------------------------------
+# Proximité entre familles (0..1). Sert à la cohérence d'une playlist : son
+# thème est UNE famille cœur, on n'accepte que les familles assez proches.
+# Non déclaré = 0.1 (éloigné).
+_NEAR = {
+    "rock": {"hard rock": .85, "pop rock": .75, "indie/alternative": .75, "punk": .65, "metal": .5, "blues": .4},
+    "hard rock": {"metal": .75, "punk": .6, "pop rock": .45},
+    "metal": {"punk": .5, "celtic/folk": .3},
+    "punk": {"indie/alternative": .5, "pop rock": .45},
+    "indie/alternative": {"pop rock": .65, "pop": .5, "folk/acoustic": .5, "synthwave": .4, "electronic": .35},
+    "pop": {"pop rock": .65, "k-pop/j-pop": .6, "dance/edm": .5, "r&b/soul": .45, "latin": .45,
+            "chanson française": .4, "synthwave": .4, "musical theatre": .35},
+    "chanson française": {"folk/acoustic": .55, "world/traditional": .35, "jazz": .3},
+    "folk/acoustic": {"country": .55, "celtic/folk": .55, "blues": .35},
+    "country": {"blues": .4, "rock": .35},
+    "latin": {"world/traditional": .45, "reggae": .35, "dance/edm": .35},
+    "k-pop/j-pop": {"dance/edm": .4},
+    "musical theatre": {"film score": .4, "classical": .3},
+    "hip-hop/rap": {"r&b/soul": .55, "funk/disco": .4, "lo-fi/chill beats": .35, "electronic": .3},
+    "r&b/soul": {"funk/disco": .6, "jazz": .4},
+    "funk/disco": {"dance/edm": .45, "jazz": .4},
+    "electronic": {"dance/edm": .7, "synthwave": .65, "ambient": .5, "lo-fi/chill beats": .45},
+    "dance/edm": {"synthwave": .45},
+    "synthwave": {"video game music": .45},
+    "lo-fi/chill beats": {"jazz": .4, "ambient": .5, "neoclassical/piano": .35},
+    "ambient": {"neoclassical/piano": .6, "film score": .55, "classical": .4, "video game music": .45},
+    "film score": {"video game music": .8, "classical": .6, "neoclassical/piano": .55},
+    "video game music": {"classical": .45, "neoclassical/piano": .45},
+    "classical": {"neoclassical/piano": .7},
+    "jazz": {"blues": .55},
+    "reggae": {"world/traditional": .45, "hip-hop/rap": .3},
+    "world/traditional": {"celtic/folk": .55, "folk/acoustic": .4},
+}
+_FAM_SIM = {}
+for _a, _m in _NEAR.items():
+    for _b, _v in _m.items():
+        _FAM_SIM[(_a, _b)] = max(_v, _FAM_SIM.get((_a, _b), 0))
+        _FAM_SIM[(_b, _a)] = max(_v, _FAM_SIM.get((_b, _a), 0))
+
+
+def family_similarity(a: str, b: str) -> float:
+    if not a or not b:
+        return 0.1
+    if a == b:
+        return 1.0
+    if a == "other" or b == "other":
+        return 0.3
+    return _FAM_SIM.get((a, b), 0.1)
+
+
+# Contextes trop proches pour justifier deux playlists : fusionnés.
+CONTEXT_MERGE = {"commute": "drive"}
+# Contextes proposés dans les questions (les autres restent compris par le
+# moteur, via le texte libre ou l'historique).
+ASKED_CONTEXTS = ["focus", "drive", "workout", "chill", "social", "party", "morning"]
+
+# ---------------------------------------------------------------------------
+# Libellés « humains » (front + explications)
+FAMILY_FR = {
+    "rock": "Rock", "hard rock": "Hard rock", "metal": "Métal", "punk": "Punk",
+    "indie/alternative": "Indé / alternatif", "pop": "Pop", "pop rock": "Pop rock",
+    "chanson française": "Chanson française", "folk/acoustic": "Folk / acoustique", "country": "Country",
+    "latin": "Latino", "k-pop/j-pop": "K-pop / J-pop", "musical theatre": "Comédie musicale",
+    "hip-hop/rap": "Rap / hip-hop", "r&b/soul": "R&B / soul", "funk/disco": "Funk / disco",
+    "electronic": "Électro", "dance/edm": "Dance / EDM", "synthwave": "Synthwave",
+    "lo-fi/chill beats": "Lo-fi", "ambient": "Ambient", "film score": "Musique de film",
+    "video game music": "Musique de jeu vidéo", "classical": "Classique", "neoclassical/piano": "Piano / néo-classique",
+    "jazz": "Jazz", "blues": "Blues", "reggae": "Reggae", "world/traditional": "Musiques du monde",
+    "celtic/folk": "Celtique / folk", "other": "Autre",
+}
+STATUS_ORDER = ["avoid", "normal", "deepen", "favorite", "must"]
+STATUS_FR = {
+    "avoid": "🚫 Pas pour moi", "normal": "Normal", "deepen": "🔍 À explorer",
+    "favorite": "❤️ J'adore", "must": "⭐ Indispensable",
 }

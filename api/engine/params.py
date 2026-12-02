@@ -22,7 +22,8 @@ DEFAULTS = {
     },
     "fit_threshold": 0.5,       # en dessous : morceau incompatible avec le contexte
     "must_fit_threshold": 0.6,  # un incontournable n'est placé que si vraiment compatible
-    "coherence_floor": 0.3,     # en dessous : morceau hors-thème, exclu
+    "coherence_floor": 0.5,     # en dessous : morceau hors-thème, exclu
+    "coherence_relaxed": 0.4,   # plancher si le thème strict ne remplit pas la durée minimale
     "min_minutes": 45,
     "max_playlists": 4,
     "durations": {               # minutes cibles par contexte (≥ min_minutes)

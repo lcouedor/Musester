@@ -15,7 +15,7 @@ from engine.compose import explain_track, CATEGORY_FR
 from engine.data import load_catalog
 from engine.params import merged, DEFAULTS
 from engine.vocab import (CONTEXTS, VIBES, UNIVERSES, STATUSES, FAMILY_LIST, MOODS, TEMPOS,
-                          VOCALS, TEXTURES, FAMILIES)
+                          VOCALS, TEXTURES, FAMILIES, FAMILY_FR, STATUS_ORDER, STATUS_FR, CONTEXT_MERGE)
 from ingest import prep
 from services import jobs
 from services.auth import (get_auth_url, exchange_code, save_token, get_valid_token, missing_scopes,
@@ -180,15 +180,18 @@ def playlists(uid):
     detail = request.args.get("detail") == "1"
     ids = set()
     for r in rows:
-        ids.update(jloads(r["track_ids"], []))
-    meta = _track_meta(list(ids)) if detail else {}
+        tl = jloads(r["track_ids"], [])
+        ids.update(tl if detail else tl[:8])
+    meta = _track_meta(list(ids))
     out = []
     for r in rows:
         ex = jloads(r["explain"], {}) or {}
         item = {k: r[k] for k in ("spotify_id", "day", "context", "name", "status", "duration_ms", "regen_count",
                                   "created_at", "updated_at", "sync_status")}
         item.update({"mix": ex.get("mix"), "theme": ex.get("theme"), "warnings": ex.get("warnings"),
-                     "musts": ex.get("musts"), "count": len(jloads(r["track_ids"], []))})
+                     "musts": ex.get("musts"), "count": len(jloads(r["track_ids"], [])),
+                     "theme_label": FAMILY_FR.get(ex.get("theme"), ""),
+                     "covers": _covers(jloads(r["track_ids"], []), meta)})
         if detail:
             item["tracks"] = [{**meta.get(t, {"id": t}), **(ex.get("explain", {}).get(t, {}))}
                               for t in jloads(r["track_ids"], [])]
@@ -196,6 +199,17 @@ def playlists(uid):
             item["pool_size"] = ex.get("pool_size")
         out.append(item)
     return ok(out)
+
+
+def _covers(tids, meta, n=4):
+    out = []
+    for t in tids:
+        c = (meta.get(t) or {}).get("cover")
+        if c and c not in out:
+            out.append(c)
+        if len(out) == n:
+            break
+    return out
 
 
 def _track_meta(ids: list) -> dict:
@@ -273,7 +287,7 @@ def track_detail(uid, tid):
     if not base:
         return err("Morceau inconnu", 404)
     enr = fetchone("SELECT * FROM track_enrich WHERE track_id = ?", (tid,)) or {}
-    plays = fetchall("SELECT played_at FROM plays WHERE user_id = ? AND track_id = ? ORDER BY played_at DESC LIMIT 20",
+    plays = fetchall("SELECT played_at FROM plays WHERE user_id = ? AND track_id = ? ORDER BY played_at DESC LIMIT 200",
                      (uid, tid))
     props = fetchall("""SELECT p.day, m.name FROM proposals p LEFT JOIN managed_playlists m ON m.spotify_id = p.playlist_id
                         WHERE p.user_id = ? AND p.track_id = ? ORDER BY p.proposed_at DESC LIMIT 20""", (uid, tid))
@@ -286,10 +300,19 @@ def track_detail(uid, tid):
         out["artist_ids"] = t["artist_ids"]
         out["album_id"] = t["album_id"]
         out["features"] = catalog["meta"].get(tid)
-        out["explain"] = explain_track(t, catalog, params)
-        wid = catalog["track_wave"].get(tid)
-        out["wave"] = next(({k: w[k] for k in ("id", "start", "end", "size", "weight")}
-                            for w in catalog["waves"] if w["id"] == wid), None)
+        ex = explain_track(t, catalog, params)
+        out["priority"] = {"status": ex["priority"][0], "scope": ex["priority"][1]}
+        out["why"] = ex.get("why") or []
+        out["blocked"] = ex.get("blocked")
+        # « Convient pour » : contextes compatibles (corrigeables à la main)
+        out["contexts"] = [{"id": c, "label": CONTEXTS[c]["desc"], "on": r["status"] == "compatible",
+                            "human": ("ctx:" + c) in (out["features"] or {})}
+                           for c, r in ex["contexts"].items() if c not in CONTEXT_MERGE]
+        out["family_label"] = FAMILY_FR.get((t.get("f") or {}).get("family"), "")
+        pr = catalog["priorities"]
+        out["statuses"] = {"track": pr.get(("track", tid), "normal"),
+                           "album": pr.get(("album", t.get("album_id")), "normal"),
+                           "artist": pr.get(("artist", (t.get("artist_ids") or [None])[0]), "normal")}
     return ok(out)
 
 
@@ -332,8 +355,31 @@ def set_priority(uid):
 @bp.route("/api/priorities")
 @auth
 def list_priorities(uid):
-    return ok(fetchall("SELECT scope, item_id, status, label, updated_at FROM priorities WHERE user_id = ? "
-                       "ORDER BY updated_at DESC", (uid,)))
+    rows = fetchall("SELECT scope, item_id, status, label, updated_at FROM priorities WHERE user_id = ? "
+                    "ORDER BY updated_at DESC", (uid,))
+    ids = {sc: [r["item_id"] for r in rows if r["scope"] == sc] for sc in ("track", "album", "artist")}
+    info = {}
+    if ids["track"]:
+        for tid, m in _track_meta(ids["track"]).items():
+            info[("track", tid)] = {"name": m["name"], "sub": ", ".join(m["artists"]), "cover": m["cover"]}
+    if ids["album"]:
+        ph = ",".join("?" * len(ids["album"]))
+        for r in fetchall(f"SELECT album_id, album_name, artist_names, cover_url FROM tracks WHERE album_id IN ({ph})",
+                          ids["album"]):
+            info.setdefault(("album", r["album_id"]), {"name": r["album_name"],
+                                                       "sub": ", ".join(jloads(r["artist_names"], [])[:2]),
+                                                       "cover": r["cover_url"]})
+    if ids["artist"]:
+        ph = ",".join("?" * len(ids["artist"]))
+        for r in fetchall(f"SELECT id, name, image_url, genres FROM artists WHERE id IN ({ph})", ids["artist"]):
+            info[("artist", r["id"])] = {"name": r["name"], "sub": ", ".join(jloads(r["genres"], [])[:2]),
+                                         "cover": r["image_url"]}
+    out = []
+    for r in rows:
+        i = info.get((r["scope"], r["item_id"]), {})
+        out.append({**r, "name": i.get("name") or r["label"] or r["item_id"], "sub": i.get("sub") or "",
+                    "cover": i.get("cover")})
+    return ok(out)
 
 
 @bp.route("/api/waves")
@@ -382,6 +428,7 @@ def settings(uid):
 def vocab():
     return ok({"families": FAMILY_LIST, "moods": MOODS, "tempos": TEMPOS, "vocals": VOCALS, "textures": TEXTURES,
                "contexts": {k: v["desc"] for k, v in CONTEXTS.items()}, "statuses": STATUSES,
+               "status_order": STATUS_ORDER, "status_fr": STATUS_FR, "family_fr": FAMILY_FR,
                "universes": UNIVERSES, "family_universe": FAMILIES})
 
 

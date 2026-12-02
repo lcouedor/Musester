@@ -14,7 +14,7 @@ from datetime import date
 
 import config
 from db import fetchall, fetchone, execute
-from engine.vocab import CONTEXTS, VIBES, DISCOVERY_LEVELS, UNIVERSES
+from engine.vocab import CONTEXTS, VIBES, DISCOVERY_LEVELS, UNIVERSES, ASKED_CONTEXTS, CONTEXT_MERGE
 from services import llm
 from util import jloads, jdumps, days_since
 
@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 WEEKDAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 
 DIMENSIONS = {
-    "contexts": {"multi": True, "options": {k: v["desc"] for k, v in CONTEXTS.items()}},
+    "contexts": {"multi": True, "options": {k: CONTEXTS[k]["desc"] for k in ASKED_CONTEXTS}},
     "vibe": {"multi": False, "options": VIBES},
     "discovery": {"multi": False, "options": {
         "comfort": "Valeurs sûres", "balanced": "Un peu des deux",
@@ -57,6 +57,7 @@ def habits(user_id: str, day: str) -> dict:
         age = days_since(g["day"] + "T12:00:00Z")
         w = 0.5 ** (age / 21) * (1.0 if date.fromisoformat(g["day"]).weekday() == wd else 0.35)
         for c in a.get("contexts", []):
+            c = CONTEXT_MERGE.get(c, c)
             ctx_score[c] = ctx_score.get(c, 0) + w
         if last_disc is None and a.get("discovery"):
             last_disc = a["discovery"]
@@ -89,7 +90,7 @@ _SCHEMA = {
     "required": ["greeting", "questions"], "additionalProperties": False,
 }
 
-_SYSTEM = """Tu écris le mini-questionnaire quotidien d'une app perso qui prépare des playlists Spotify. Ton : complice, léger, varié, jamais niais, tutoiement, français. Pour chaque dimension demandée : une question courte (max 60 caractères) formulée différemment des jours précédents, et pour CHAQUE valeur fournie un NOUVEAU libellé court et imagé (max 22 caractères, commence par un emoji) qui ne recopie pas le libellé par défaut mais garde le même sens sans ambiguïté — garde exactement les mêmes "value". Tu peux t'inspirer du jour, de la saison et du moment de la journée. Une phrase d'accueil courte (max 70 caractères)."""
+_SYSTEM = """Tu écris le mini-questionnaire quotidien d'une app perso qui prépare des playlists Spotify. Ton : complice, léger, varié, jamais niais, tutoiement, français. Pour chaque dimension demandée : une question courte (max 60 caractères) formulée différemment des jours précédents, et pour CHAQUE valeur fournie un NOUVEAU libellé court et imagé (max 22 caractères, commence par un emoji) qui ne recopie pas le libellé par défaut mais garde le même sens sans ambiguïté — garde exactement les mêmes "value". Les libellés d'une même question doivent être clairement distincts les uns des autres : deux options ne doivent jamais pouvoir se confondre (ex. ne pas écrire « Sur la route » et « En chemin »). Tu peux t'inspirer du jour, de la saison et du moment de la journée. Une phrase d'accueil courte (max 70 caractères)."""
 
 
 def _season(d: date) -> str:
