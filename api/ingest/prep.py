@@ -141,10 +141,19 @@ def collect_all():
                         "likes": library.sync_likes(sp, uid, full=False)["new"]}
             # Des likes pas encore analysés : on lance l'analyse tout de suite
             # (reprenable), pour que l'app soit prête à l'ouverture.
+            res[uid]["counts"] = library_counts(uid)
+            last = state_get(uid, "last_prep_job")
+            if last:
+                from services import jobs as _j
+                row = _j.get(last)
+                if row:
+                    res[uid]["last_job"] = {"status": row["status"], "message": row["message"],
+                                            "error": row["error"], "stale": row["stale"]}
             pending = len(classify.pending_tracks(uid, "ai", limit=1))
             if pending:
                 from services import jobs
                 res[uid]["prep_job"] = jobs.start("prep", uid, run, uid, False)
+                state_set(uid, "last_prep_job", res[uid]["prep_job"])
         except Exception as e:
             logger.warning("collect failed for %s: %s", uid, e)
             res[uid] = {"error": str(e)[:200]}
