@@ -29,7 +29,7 @@ from util import jloads, now_iso, norm, norm_title, state_get, state_set, days_s
 
 logger = logging.getLogger(__name__)
 
-_BAD_VERSION = re.compile(r"\b(live|karaoke|instrumental version|remix|acoustic version|cover|8-bit|lullaby|piano version)\b", re.I)
+_BAD_VERSION = re.compile(r"\b(live|karaoke|instrumental version|remix|acoustic|cover|8-bit|lullaby|piano version)\b", re.I)
 
 
 def _bad_version(candidate: str, wanted: str) -> bool:
@@ -213,27 +213,36 @@ def refresh(sp: Spotify, user_id: str, catalog: dict, job=None, budget: int = 70
                 n += 1
     stats["artist_top"] = n
 
-    # --- 2. artistes similaires
+    # --- 2. artistes similaires (Deezer ; sinon l'IA, Deezer étant souvent
+    # bloqué depuis les IP de datacenter)
     step("artistes proches")
     n = 0
-    for aid, name, _aff in rng.sample(seeds[:15], k=min(6, len(seeds[:15]))):
-        if n >= budget * 0.3:
-            break
-        dz = _deezer_artist_id(aid, name)
-        if not dz:
-            continue
-        rel = [a for a in deezer.related_artists(dz, limit=15) if norm(a.get("name")) not in known_names]
-        for pos, a in enumerate(rel[:8]):
-            if pos >= 3 or n >= budget * 0.3:
+    sample = rng.sample(seeds[:15], k=min(6, len(seeds[:15])))
+    via_deezer = deezer.available() and bool(sample) and bool(_deezer_artist_id(sample[0][0], sample[0][1]))
+    if via_deezer:
+        for aid, name, _aff in sample:
+            if n >= budget * 0.3:
                 break
-            tops = deezer.artist_top(a["id"], limit=3)
-            for t in tops[:2]:
-                full = deezer.track(t["id"]) or t
-                st = verify_on_spotify(sp, a["name"], t.get("title", ""), full.get("isrc"))
-                q = 0.75 - 0.06 * pos
-                if st and pool.add(st, "similar_artist", f"Proche de {name}", aid, q):
-                    n += 1
+            dz = _deezer_artist_id(aid, name)
+            if not dz:
+                continue
+            rel = [a for a in deezer.related_artists(dz, limit=15) if norm(a.get("name")) not in known_names]
+            for pos, a in enumerate(rel[:8]):
+                if pos >= 3 or n >= budget * 0.3:
                     break
+                tops = deezer.artist_top(a["id"], limit=3)
+                for t in tops[:2]:
+                    full = deezer.track(t["id"]) or t
+                    st = verify_on_spotify(sp, a["name"], t.get("title", ""), full.get("isrc"))
+                    q = 0.75 - 0.06 * pos
+                    if st and pool.add(st, "similar_artist", f"Dans la lignée de {name}", aid, q):
+                        n += 1
+                        break
+    if n == 0 and sample:
+        try:
+            n = _ai_similar(sp, sample, pool, known_names, int(budget * 0.3))
+        except Exception as e:
+            logger.warning("AI similar failed: %s", e)
     stats["similar_artist"] = n
 
     # --- 3. élargissement par l'IA (hebdomadaire)
@@ -291,6 +300,46 @@ def _ai_bridges(sp, user_id, catalog, seeds, pool, known_names) -> int:
                                s["bridge_from"], 0.6):
                 n += 1
                 break
+    return n
+
+
+_SIM_SYSTEM = """You recommend music. For each seed artist, list 3 artists that sound genuinely close (same scene, era, energy, instrumentation) but are less famous than the seed. Never list an artist from the known list. For each, give its 2 most representative studio tracks with exact official titles."""
+
+_SIM_SCHEMA = {
+    "type": "object",
+    "properties": {"seeds": {"type": "array", "items": {
+        "type": "object",
+        "properties": {
+            "seed": {"type": "string"},
+            "similar": {"type": "array", "items": {
+                "type": "object",
+                "properties": {"artist": {"type": "string"}, "tracks": {"type": "array", "items": {"type": "string"}}},
+                "required": ["artist", "tracks"], "additionalProperties": False}},
+        },
+        "required": ["seed", "similar"], "additionalProperties": False}}},
+    "required": ["seeds"], "additionalProperties": False,
+}
+
+
+def _ai_similar(sp, sample, pool, known_names, cap) -> int:
+    seed_ids = {name: aid for aid, name, _ in sample}
+    user = ("Seed artists: " + ", ".join(seed_ids) + "\nKnown artists (exclude): "
+            + ", ".join(sorted(known_names)[:250]))
+    out = llm.structured(config.MODEL_DISCOVERY, _SIM_SYSTEM, user, _SIM_SCHEMA, name="similar")
+    n = 0
+    for block in out.get("seeds", []):
+        seed = block.get("seed", "")
+        for pos, a in enumerate(block.get("similar", [])[:3]):
+            if n >= cap:
+                return n
+            if norm(a["artist"]) in known_names:
+                continue
+            for title in a.get("tracks", [])[:2]:
+                st = verify_on_spotify(sp, a["artist"], title)
+                if st and pool.add(st, "similar_artist", f"Dans la lignée de {seed}", seed_ids.get(seed, seed),
+                                   0.72 - 0.06 * pos):
+                    n += 1
+                    break
     return n
 
 
