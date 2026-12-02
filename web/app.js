@@ -154,9 +154,10 @@ function renderToday() {
   if (S.inQuestions) return renderQuestion()
   const st = S.status
   if (!st) return
+  if (st.missing_scopes?.length && !isLibraryReady()) { renderPrepCard(); el.insertAdjacentHTML('afterbegin', `<div class="card accent stack"><b>Reconnexion Spotify nécessaire</b><div class="small">Nouvelles autorisations : écoutes récentes, tops, artistes suivis.</div><button class="btn primary block" onclick="login()">Reconnecter Spotify</button></div>`); return }
   if (!isLibraryReady() && !S.forceReady && !(st.generation)) return renderPrepCard()
   const scopeBanner = st.missing_scopes?.length ? `
-    <div class="card accent small">Nouvelles autorisations Spotify nécessaires (historique d'écoute, tops). <a href="#" onclick="login();return false">Se reconnecter</a></div>` : ''
+    <div class="card accent stack"><b>Une reconnexion Spotify est nécessaire</b><div class="small">Musester 5 a besoin de nouvelles autorisations (écoutes récentes, tops, artistes suivis) pour apprendre de ce que tu écoutes vraiment.</div><button class="btn primary block" onclick="login()">Reconnecter Spotify</button></div>` : ''
   const gen = st.generation
   const q = S.questions
   const greet = q?.greeting || 'Salut !'
@@ -470,7 +471,7 @@ async function renderSettings() {
     <details class="card"><summary><b>Paramètres effectifs</b></summary><pre class="mono small" style="white-space:pre-wrap;margin-top:8px">${esc(JSON.stringify(s.effective, null, 2))}</pre></details>
     <h3>Compte</h3>
     <div class="row"><button class="btn grow" onclick="login()">Reconnecter Spotify</button><button class="btn grow danger" onclick="logout()">Déconnexion</button></div>
-    <p class="muted small center" style="margin-top:20px">Musester 5.0.0</p>`
+    <p class="muted small center" style="margin-top:20px">Musester 5.0.1</p>`
 }
 
 async function saveEngine() {

@@ -12,6 +12,7 @@ from engine.params import merged
 from ingest import library, classify, discovery
 from services import llm
 from services.auth import get_valid_token
+from services.jobs import Cancelled
 from services.spotify import Spotify
 from util import state_get, state_set, days_since, now_iso, settings_get
 
@@ -77,12 +78,23 @@ def run(job, user_id: str, force: bool = False) -> dict:
 
     if force or _hours_since(state_get(user_id, "last_top_sync")) > 12:
         job.update("Tes tops Spotify, artistes suivis et albums…", force=True)
-        out["top"] = library.sync_top(sp, user_id)
-        out["followed"] = library.sync_followed(sp, user_id)
-        out["albums"] = library.sync_saved_albums(sp, user_id)
+        # Étapes facultatives : un scope manquant ou une erreur ponctuelle
+        # ne doit pas bloquer l'analyse de la bibliothèque.
+        for key, fn in (("top", library.sync_top), ("followed", library.sync_followed),
+                        ("albums", library.sync_saved_albums)):
+            try:
+                out[key] = fn(sp, user_id)
+            except Cancelled:
+                raise
+            except Exception as e:
+                logger.warning("prep step %s failed: %s", key, e)
+                out[key] = f"error: {e}"
 
     job.update("Détails des artistes…", force=True)
-    out["artists"] = library.fetch_artist_details(sp, job=job)
+    try:
+        out["artists"] = library.fetch_artist_details(sp, job=job)
+    except Exception as e:
+        logger.warning("artist details failed: %s", e)
 
     out["analyse"] = enrich_and_classify(user_id, job)
 
@@ -93,7 +105,13 @@ def run(job, user_id: str, force: bool = False) -> dict:
             (force or _hours_since(state_get(user_id, "last_discovery")) > 20):
         params = merged(settings_get(user_id).get("engine"))
         catalog = load_catalog(user_id, params)
-        out["discovery"] = discovery.refresh(sp, user_id, catalog, job)
+        try:
+            out["discovery"] = discovery.refresh(sp, user_id, catalog, job)
+        except Cancelled:
+            raise
+        except Exception as e:
+            logger.warning("discovery failed: %s", e)
+            out["discovery"] = f"error: {e}"
         out["analyse_discovery"] = enrich_and_classify(user_id, job)
 
     state_set(user_id, "last_prep", now_iso())
@@ -121,6 +139,12 @@ def collect_all():
             sp = Spotify(get_valid_token(uid))
             res[uid] = {"plays": library.collect_plays(sp, uid),
                         "likes": library.sync_likes(sp, uid, full=False)["new"]}
+            # Des likes pas encore analysés : on lance l'analyse tout de suite
+            # (reprenable), pour que l'app soit prête à l'ouverture.
+            pending = len(classify.pending_tracks(uid, "ai", limit=1))
+            if pending:
+                from services import jobs
+                res[uid]["prep_job"] = jobs.start("prep", uid, run, uid, False)
         except Exception as e:
             logger.warning("collect failed for %s: %s", uid, e)
             res[uid] = {"error": str(e)[:200]}
