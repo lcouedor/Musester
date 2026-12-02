@@ -1,0 +1,137 @@
+# Musester 5 — architecture et décisions
+
+Ce document répond aux points du brief (§22) : ce qui a été réutilisé, l'architecture retenue, les incohérences relevées, le modèle de données, le fonctionnement du moteur, les capacités réelles des API et les décisions encore ouvertes.
+
+## 1. Ce qui a été réutilisé de la v4
+
+| Élément | Sort |
+|---|---|
+| Hébergement Render (API Flask) + Vercel (front statique) + Neon (Postgres) | Conservé, aucun changement d'infra |
+| OAuth Spotify + session par bearer token (contournement Safari ITP) | Conservé, avec scopes étendus |
+| Abstraction SQLite (dev) / Postgres (prod) | Conservée, avec pool de connexions et helpers |
+| Jobs longs en thread + poll (survit au verrouillage du téléphone) | Conservé, simplifié |
+| Paroles lrclib + détection de langue | Conservé, et le flag « instrumental » est désormais exploité |
+| Classification « tout ou rien » par prompt, playlists `IA-` fixes, sync source → cible, embeddings | **Remplacés** par le moteur hybride |
+| spotipy | **Remplacé** par un client HTTP écrit contre l'API actuelle (spotipy appelle des endpoints retirés) |
+| Last.fm | **Remplacé** par Deezer : l'API Last.fm exige désormais un abonnement Pro pour cette clé |
+
+## 2. Architecture
+
+```
+api/
+  engine/        moteur pur (aucun IO) : testable sans Spotify ni IA
+    vocab.py       vocabulaire fixe : familles → univers, contextes, moods, statuts
+    params.py      tous les poids et seuils (surchargés par l'utilisateur)
+    fit.py         compatibilité morceau ↔ contexte, ambiance, cohérence
+    compose.py     composition de la journée
+    waves.py       vagues de likes
+    retention.py   règle de rétention des playlists
+    data.py        (seul IO du moteur) chargement du catalogue depuis la base
+  ingest/        alimentation de la base
+    library.py     likes, albums, artistes suivis, tops, écoutes récentes
+    classify.py    enrichissement (Deezer + lrclib) et classification IA
+    discovery.py   pool de découverte (3 niveaux)
+    prep.py        orchestration, reprenable
+  daily/
+    questions.py   questions du jour, habitudes, texte libre
+    generate.py    intentions → moteur → Spotify → historique
+  services/      clients : spotify, deezer, llm, lyrics, auth, jobs
+  tests/         moteur (14 tests) + flow complet avec Spotify simulé (3 tests)
+web/             front mobile-first, vanilla JS
+.github/workflows/collect.yml   collecte horaire des écoutes
+```
+
+**Rôle de l'IA** (jamais décisionnaire sur la composition) :
+- classer chaque morceau une fois, dans un vocabulaire fixe (`gpt-6.1-terra`, ~1 $ pour 1500 morceaux) ;
+- reformuler chaque jour les questions (`gpt-6-luna`, < 0,1 centime) ;
+- traduire le texte libre en ajustements structurés (`gpt-6-luna`) ;
+- proposer chaque semaine des artistes « passerelles » (`gpt-6.1-terra`), toujours vérifiés sur Spotify.
+
+## 3. Flux quotidien
+
+1. **Ouverture de l'app** : un job de préparation démarre en arrière-plan, pendant que tu réponds. Il collecte les écoutes, fait la synchro incrémentale des likes, classe les nouveautés et rafraîchit la découverte une fois par jour.
+2. **Mode auto** (contextes déduits des habitudes, par jour de la semaine) ou **mode guidé** (3 à 5 questions préremplies, formulées différemment chaque jour, dernière question en texte libre facultative).
+3. **Génération**, en quelques secondes : le moteur compose, puis l'app crée ou réutilise les playlists Spotify, enregistre les propositions et applique la rétention.
+4. Régénérer **une** playlist ou **toutes** réutilise les mêmes playlists Spotify et ne fait que remplacer leur contenu.
+
+## 4. Le moteur
+
+**Filtrage par contexte (« le contexte prime »)**. `fit ∈ [0,1]` = 50 % jugement direct de l'IA (0 à 3 par contexte) + 50 % profil calculé sur les caractéristiques (plages d'énergie et de lourdeur, voix, tempo perçu…). Des vetos durs s'ajoutent, par exemple : focus exclut lourdeur ≥ 4 ou paroles centrales ; sport exclut énergie ≤ 2. Sous le seuil (0,5), le morceau est exclu, **quel que soit son statut**.
+
+**Score** (poids dans `params.py`, modifiables dans Réglages) :
+- affinité : écoutes récentes avec demi-vie de 45 j, tops Spotify court/moyen/long terme, affinité artiste ;
+- vague de likes ;
+- priorité personnelle ;
+- fraîcheur (pas entendu depuis longtemps) ;
+- pénalité de répétition (proposé récemment, demi-vie 2,5 j) et pénalité légère si écouté dans les 36 h ;
+- ambiance du jour et univers préférés ;
+- un bruit contrôlé, pour qu'une régénération change vraiment.
+
+**Composition, pas un tri**. Pour chaque playlist :
+1. **Thème** = univers (rock/métal, pop/chanson, rap/soul, électro, cinématique, jazz/folk) qui concentre le plus de bons candidats compatibles. Les univers voisins restent admis, les univers éloignés sont exclus : pas de Hans Zimmer avec Electric Callboy.
+2. **Incontournables** placés d'abord, dans la playlist compatible la plus adaptée (fit ≥ 0,6 et cohérente avec le thème). Si aucune ne l'est, le morceau n'est pas placé et c'est signalé. Jamais de playlist créée pour lui.
+3. **Remplissage glouton** : à chaque pas, on prend le meilleur morceau **compte tenu de ce qui est déjà choisi**. Le calcul intègre :
+   - la cohérence sonore avec la playlist ;
+   - le plafond par artiste (3 par heure) et une pénalité douce au-delà ;
+   - les artistes déjà utilisés dans la journée ;
+   - les doublons inter-playlists, pénalisés davantage quand tu veux découvrir ;
+   - un plafond doux par vague ;
+   - des **quotas souples** de catégories.
+4. **Durée** : on vise la durée du contexte (≥ 45 min). Si le stock compatible ne suffit pas, la playlist est plus courte et le message le dit. On ne force jamais.
+5. **Ordre** : montée progressive (sport, matin), descente (détente), arc (route, soirée), mélange (travail), sans deux titres du même artiste à la suite.
+
+**Catégories** (mix visible sur chaque playlist) : valeur sûre, like récent (vague), redécouverte (liké il y a plus de 120 j, pas entendu depuis 60 j), artiste connu/titre nouveau, nouvel artiste. Les cibles dépendent du réglage découverte du jour et d'un facteur par contexte : le travail tolère moins de nouveauté que la route.
+
+**Vagues de likes** : un trou de plus de 3 jours sans like, ou une vague qui dépasse 21 jours, ouvre une nouvelle vague. Poids = 0,12 + 0,88 × 2^(−âge / 45 j), l'âge étant compté depuis le dernier like de la vague. Le poids ne dépend pas de la taille de la vague, et les vieilles vagues gardent 12 %.
+
+**Priorités, règle de conflit** : le niveau le plus précis gagne (morceau > album > artiste). « À éviter » sur un artiste invité (featuring) n'exclut pas le morceau. Exemple : un morceau marqué « à éviter » dont l'artiste est incontournable est exclu ; un artiste « à éviter » dont tu marques un titre favori laisse passer ce titre.
+
+**Confiance** : IA plafonnée à 75 % (60 % si « medium », 40 % si l'IA ne connaît pas le morceau), correction humaine 90 %, valeur confirmée (✓) 95 %. Les corrections vivent dans une table séparée et ne sont jamais écrasées par une nouvelle analyse.
+
+## 5. Rétention et playlists gérées
+
+- Propriété établie **uniquement** par la table `managed_playlists`. Le nom Spotify n'est jamais une preuve.
+- Nettoyage **uniquement** au moment d'une génération. On conserve les salves de J, J-1 et J-2, et **dans tous les cas les deux dernières salves précédentes**. Après 4 jours sans générer, rien n'est supprimé d'un coup.
+- Une playlist du jour qui n'est plus justifiée par de nouvelles réponses est supprimée (elle t'appartient et date du jour). Une playlist supprimée à la main dans Spotify est recréée à la régénération suivante.
+- Ces règles sont testées dans `tests/test_engine.py` et `tests/test_flow.py`.
+
+## 6. Capacités réelles des API (vérifiées le 02/12/2026)
+
+**Spotify** : cette app, existante et en Development Mode, garde pour l'instant l'ancien accès, Spotify ayant repoussé la coupure des endpoints pour les apps existantes. Le client gère les deux régimes.
+
+| Endpoint | État |
+|---|---|
+| `/me/tracks`, `/me/albums`, `/me/following`, `/me/top/*`, `/me/player/recently-played`, `/search` | Utilisés |
+| `/artists?ids=` (batch), genres | Fonctionnent ; fallback unitaire prévu |
+| `/artists/{id}/top-tracks` | Fonctionne ; fallback Deezer prévu |
+| related-artists | 404, remplacé par Deezer |
+| audio-features, recommendations | Retirés, non utilisés |
+| Playlists | Endpoints `/items` et `POST /me/playlists`, fallback vers les anciens chemins |
+
+**Deezer** (gratuit, sans clé) :
+- correspondance exacte par ISRC ;
+- BPM réel quand Deezer le connaît (sinon rien n'est inventé) ;
+- gain, rang de popularité, genres d'album ;
+- artistes similaires et top titres.
+
+**IA** : gpt-4.1-mini est déprécié (arrêt le 14/01/2027). Les modèles retenus sont `gpt-6.1-terra` et `gpt-6-luna`, via la Responses API en sortie JSON stricte. Modèles surchargeables par variables d'environnement (`MODEL_CLASSIFY`, `MODEL_LIGHT`, `MODEL_DISCOVERY`).
+
+**Écoutes** : Recently Played ne remonte que les 50 dernières écoutes de 30 s ou plus. Une GitHub Action appelle `/api/cron/collect` toutes les heures, ce qui suffit puisque 50 titres représentent plus de 2 h d'écoute. « Écouté » veut dire « remonté par Spotify », jamais « apprécié ». Le seul signal d'appréciation explicite est le like d'une découverte, qui passe alors en statut « adopté ».
+
+## 7. Incohérences relevées dans le brief, et ce que j'ai fait
+
+- Les §9/10/11 et §13/14/15 sont dupliqués. Traités comme une seule spécification.
+- « Pas de tâche de fond » (§12.3) contre « collecte périodique » (§8.3) : la seule tâche planifiée est la collecte d'écoutes, qui ne génère ni ne supprime aucune playlist. Le nettoyage reste déclenché par la génération.
+- Exemple de nommage « Rock énergique » contre l'exigence « comprendre le contenu » : retenu `<Contexte> <qualificatif>` (« Travail calme », « Route rock », « Détente cinématique », « Sport métal ») + date.
+- « Ne jamais éliminer définitivement un morceau non écouté » : une découverte proposée 3 fois sans écoute est mise **en pause 45 jours**, pas rejetée. Les titres likés ne sont jamais mis en pause, seulement freinés par la pénalité de répétition.
+
+## 8. Décisions que tu peux encore trancher (valeurs par défaut actuelles)
+
+| Sujet | Défaut | Où le changer |
+|---|---|---|
+| Durées par contexte | travail 120, route 70, sport 60, détente 75, invités/fête 120, trajet 45, matin 50 min | Réglages → `durations` |
+| Contextes du mode auto au départ (avant d'avoir des habitudes) | semaine : travail + route ; week-end : détente + route | apprend ensuite de tes choix |
+| Paramètres des vagues | trou 3 j, étendue max 21 j, demi-vie 45 j, plancher 12 % | Réglages → `waves` |
+| Rétention | 3 jours, 2 salves minimum | `engine/retention.py` |
+| Part de découverte | 0,1 / 0,4 / 0,65 / 0,9 selon la réponse, × facteur du contexte | Réglages → `novelty_factor` |
+| Pause des découvertes non écoutées | 3 propositions → 45 j | `ingest/discovery.py` |

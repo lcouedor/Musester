@@ -1,148 +1,223 @@
+"""Client Spotify Web API minimal, écrit contre l'API actuelle (migration
+février 2026) plutôt que via spotipy, qui appelle encore des endpoints retirés
+(/tracks?ids, /users/{id}/playlists, /playlists/{id}/tracks...).
+
+Règles :
+- Endpoints playlist en /items (fallback /tracks pour les apps encore sur
+  l'ancien régime).
+- Création via POST /me/playlists (fallback /users/{id}/playlists).
+- Batch /artists?ids peut être retiré pour les apps Dev Mode : fallback
+  automatique en appels unitaires.
+- Search : limit max 10.
+- 429 : on respecte Retry-After.
+"""
 import logging
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Optional
+import time
+from typing import Iterator, Optional
 
-import spotipy
-
-from core.models import Track
-import config
+import requests
 
 logger = logging.getLogger(__name__)
 
+API = "https://api.spotify.com/v1"
 
-class SpotifyService:
 
+class SpotifyError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(f"Spotify {status}: {message}")
+        self.status = status
+
+
+class Spotify:
     def __init__(self, access_token: str):
-        self._client = spotipy.Spotify(auth=access_token)
+        self._s = requests.Session()
+        self._s.headers["Authorization"] = f"Bearer {access_token}"
+        self._batch_artists_ok = True
 
-    @staticmethod
-    def get_user_id(access_token: str) -> str:
-        sp = spotipy.Spotify(auth=access_token)
-        return sp.current_user()['id']
+    # ------------------------------------------------------------------ core
+    def _req(self, method: str, path: str, params=None, json=None, retries: int = 5):
+        url = path if path.startswith("http") else API + path
+        for attempt in range(retries):
+            try:
+                r = self._s.request(method, url, params=params, json=json, timeout=20)
+            except requests.RequestException as e:
+                if attempt == retries - 1:
+                    raise SpotifyError(0, str(e))
+                time.sleep(1 + attempt)
+                continue
+            if r.status_code == 429:
+                wait = min(int(r.headers.get("Retry-After", "2") or 2), 30)
+                logger.warning("Spotify 429 on %s — waiting %ss", path, wait)
+                time.sleep(wait + 0.5)
+                continue
+            if r.status_code >= 500 and attempt < retries - 1:
+                time.sleep(1 + attempt)
+                continue
+            if r.status_code >= 400:
+                try:
+                    msg = r.json().get("error", {}).get("message", r.text[:200])
+                except Exception:
+                    msg = r.text[:200]
+                raise SpotifyError(r.status_code, msg)
+            if r.status_code == 204 or not r.content:
+                return {}
+            try:
+                return r.json()
+            except ValueError:
+                return {}
+        raise SpotifyError(429, "rate limited")
 
-    def get_tracks(self, playlist_id: str, extended: bool = False) -> list:
-        sp       = self._client
-        is_liked = playlist_id == "liked"
-        limit    = 50 if is_liked else 100
+    def get(self, path, **params):
+        return self._req("GET", path, params=params or None)
 
-        def fetch(offset: int) -> dict:
-            if is_liked:
-                return sp.current_user_saved_tracks(limit=limit, offset=offset)
-            return sp.playlist_tracks(playlist_id, limit=limit, offset=offset)
+    def _pages(self, path: str, params: dict, key: Optional[str] = None) -> Iterator[dict]:
+        data = self.get(path, **params)
+        while True:
+            page = data[key] if key else data
+            for item in page.get("items", []):
+                yield item
+            nxt = page.get("next")
+            if not nxt:
+                return
+            data = self.get(nxt)
 
-        first_page = fetch(0)
-        total      = first_page['total']
-        all_items  = list(first_page['items'])
+    # ------------------------------------------------------------- profile
+    def me(self) -> dict:
+        return self.get("/me")
 
-        offsets = range(limit, total, limit)
-        if offsets:
-            with ThreadPoolExecutor(max_workers=5) as executor:
-                futures = {executor.submit(fetch, o): o for o in offsets}
-                pages   = {}
-                for future in as_completed(futures):
-                    idx        = (futures[future] - limit) // limit
-                    pages[idx] = future.result()['items']
-            for i in sorted(pages):
-                all_items.extend(pages[i])
+    # ------------------------------------------------------------- library
+    def saved_tracks(self, stop_at_known=None) -> Iterator[dict]:
+        """Yield {added_at, track}. Si stop_at_known(track_id, added_at) est
+        fourni et renvoie True, on arrête la pagination (sync incrémental)."""
+        for item in self._pages("/me/tracks", {"limit": 50}):
+            t = item.get("track")
+            if not t or not t.get("id"):
+                continue
+            if stop_at_known and stop_at_known(t["id"], item.get("added_at")):
+                return
+            yield item
 
-        tracks = [self._parse_track(item, extended) for item in all_items if item.get('track')]
-        logger.info("Fetched %d tracks from '%s'", len(tracks), playlist_id)
-        return tracks
+    def saved_tracks_total(self) -> int:
+        return self.get("/me/tracks", limit=1).get("total", 0)
 
-    def _parse_track(self, item: dict, extended: bool) -> Track:
-        t = item['track']
-        images = t['album'].get('images', [])
-        cover_url = images[0]['url'] if images else None
-        return Track(
-            id=t['id'],
-            title=t['name'],
-            artists='-'.join(a['name'] for a in t['artists']),
-            album=t['album']['name'],
-            added_at=item.get('added_at') if extended else None,
-            cover_url=cover_url,
-        )
+    def saved_albums(self) -> Iterator[dict]:
+        yield from self._pages("/me/albums", {"limit": 50})
 
-    def get_user_generated_playlists(self) -> list:
-        sp      = self._client
-        user_id = sp.current_user()['id']
-        results = sp.current_user_playlists(limit=50)
-        items   = list(results['items'])
-        while results['next']:
-            results = sp.next(results)
-            items.extend(results['items'])
+    def followed_artists(self) -> Iterator[dict]:
+        yield from self._pages("/me/following", {"type": "artist", "limit": 50}, key="artists")
 
-        generated = [
-            p for p in items
-            if p['owner']['id'] == user_id and p['name'].startswith(config.PLAYLIST_PREFIX)
-        ]
-        logger.info("Found %d generated playlists", len(generated))
-        return generated
+    def top(self, kind: str, term: str, limit: int = 50) -> list:
+        try:
+            return self.get(f"/me/top/{kind}", time_range=term, limit=limit).get("items", [])
+        except SpotifyError as e:
+            logger.warning("top %s/%s failed: %s", kind, term, e)
+            return []
 
-    def get_playlist_created_at(self, playlist_id: str) -> Optional[str]:
-        """Retourne la date du morceau ajouté en dernier, ou None."""
-        tracks = self.get_tracks(playlist_id, extended=True)
-        if not tracks:
-            return None
-        return min(t.added_at for t in tracks)
+    def recently_played(self, after_ms: Optional[int] = None) -> list:
+        params = {"limit": 50}
+        if after_ms:
+            params["after"] = after_ms
+        return self.get("/me/player/recently-played", **params).get("items", [])
 
-    def create_playlist(self, name: str, track_ids: list, description: str = '') -> str:
-        sp      = self._client
-        user_id = sp.current_user()['id']
-        playlist = sp.user_playlist_create(
-            user=user_id,
-            name=config.PLAYLIST_PREFIX + name,
-            public=False,
-            description=description[:300],  # limite Spotify
-        )
-        self._bulk_add(playlist['id'], track_ids)
-        logger.info("Created playlist '%s' with %d tracks", name, len(track_ids))
-        return playlist['id']
+    # ------------------------------------------------------------- catalog
+    def artists(self, ids: list) -> list:
+        out = []
+        if self._batch_artists_ok:
+            try:
+                for i in range(0, len(ids), 50):
+                    out.extend(a for a in self.get("/artists", ids=",".join(ids[i:i + 50])).get("artists", []) if a)
+                return out
+            except SpotifyError as e:
+                if e.status not in (403, 404, 410, 400):
+                    raise
+                logger.info("Batch /artists indisponible (%s) — fallback unitaire", e.status)
+                self._batch_artists_ok = False
+                out = []
+        for aid in ids:
+            try:
+                out.append(self.get(f"/artists/{aid}"))
+            except SpotifyError as e:
+                if e.status == 404:
+                    continue
+                raise
+        return out
 
-    def clear_playlist(self, playlist_id: str):
-        """Vide complètement une playlist."""
-        tracks = self.get_tracks(playlist_id)
-        if tracks:
-            self.remove_from_playlist(playlist_id, [t.id for t in tracks])
+    def artist_albums(self, artist_id: str, limit: int = 20) -> list:
+        out = []
+        for a in self._pages(f"/artists/{artist_id}/albums", {"include_groups": "album,single", "limit": 10}):
+            out.append(a)
+            if len(out) >= limit:
+                break
+        return out
 
-    def get_playlist_name(self, playlist_id: str) -> str:
-        if playlist_id == "liked":
-            return "Titres likés"
-        data = self._client.playlist(playlist_id, fields="name")
-        return data.get("name") or playlist_id
+    def artist_top_tracks(self, artist_id: str):
+        """Retiré pour les nouvelles apps Dev Mode : None si indisponible."""
+        try:
+            return self.get(f"/artists/{artist_id}/top-tracks", market="FR").get("tracks", [])
+        except SpotifyError as e:
+            if e.status in (403, 404, 410, 400):
+                return None
+            raise
 
-    def get_playlist_cover(self, playlist_id: str) -> Optional[str]:
-        if playlist_id == "liked":
-            return None
-        data   = self._client.playlist(playlist_id, fields="images")
-        images = data.get("images") or []
-        return images[0]["url"] if images else None
+    def album(self, album_id: str) -> dict:
+        return self.get(f"/albums/{album_id}")
 
-    def get_playlist_description(self, playlist_id: str) -> str:
-        data = self._client.playlist(playlist_id, fields="description")
-        return data.get("description") or ""
+    def album_tracks(self, album_id: str) -> list:
+        return list(self._pages(f"/albums/{album_id}/tracks", {"limit": 50}))
 
-    def prepend_playlist_description(self, playlist_id: str, note: str):
-        import re
-        current = self.get_playlist_description(playlist_id)
-        # Remplace un éventuel ancien marqueur [Sync additif ...] en début de description
-        cleaned = re.sub(r"^\[Sync additif[^\]]*\]\s*", "", current)
-        self._client.playlist_change_details(playlist_id, description=f"{note}{cleaned}")
-        logger.info("Description updated for '%s'", playlist_id)
+    def search_tracks(self, query: str, limit: int = 10) -> list:
+        return self.get("/search", q=query, type="track", limit=min(limit, 10)).get("tracks", {}).get("items", [])
 
-    def add_to_playlist(self, playlist_id: str, track_ids: list):
-        self._bulk_add(playlist_id, track_ids)
-        logger.info("Added %d tracks to '%s'", len(track_ids), playlist_id)
+    def search_artists(self, query: str, limit: int = 5) -> list:
+        return self.get("/search", q=query, type="artist", limit=min(limit, 10)).get("artists", {}).get("items", [])
 
-    def remove_from_playlist(self, playlist_id: str, track_ids: list):
-        sp = self._client
-        for i in range(0, len(track_ids), 100):
-            sp.playlist_remove_all_occurrences_of_items(
-                playlist_id=playlist_id,
-                items=track_ids[i:i+100],
-            )
-        logger.info("Removed %d tracks from '%s'", len(track_ids), playlist_id)
+    # ------------------------------------------------------------ playlists
+    def create_playlist(self, user_id: str, name: str, description: str) -> dict:
+        body = {"name": name, "public": False, "description": description[:300]}
+        try:
+            return self._req("POST", "/me/playlists", json=body)
+        except SpotifyError as e:
+            if e.status not in (404, 405, 403):
+                raise
+            return self._req("POST", f"/users/{user_id}/playlists", json=body)
 
-    def _bulk_add(self, playlist_id: str, track_ids: list):
-        sp = self._client
-        for i in range(0, len(track_ids), 100):
-            sp.playlist_add_items(playlist_id=playlist_id, items=track_ids[i:i+100])
+    def update_details(self, playlist_id: str, name: str = None, description: str = None):
+        body = {}
+        if name is not None:
+            body["name"] = name
+        if description is not None:
+            body["description"] = description[:300]
+        if body:
+            self._req("PUT", f"/playlists/{playlist_id}", json=body)
+
+    def _items_call(self, method: str, playlist_id: str, body: dict):
+        try:
+            return self._req(method, f"/playlists/{playlist_id}/items", json=body)
+        except SpotifyError as e:
+            if e.status not in (404, 405):
+                raise
+            return self._req(method, f"/playlists/{playlist_id}/tracks", json=body)
+
+    def replace_items(self, playlist_id: str, track_ids: list):
+        uris = [f"spotify:track:{t}" for t in track_ids]
+        self._items_call("PUT", playlist_id, {"uris": uris[:100]})
+        for i in range(100, len(uris), 100):
+            self._items_call("POST", playlist_id, {"uris": uris[i:i + 100]})
+
+    def playlist_exists(self, playlist_id: str) -> bool:
+        try:
+            self.get(f"/playlists/{playlist_id}", fields="id")
+            return True
+        except SpotifyError as e:
+            if e.status in (404, 400):
+                return False
+            raise
+
+    def delete_playlist(self, playlist_id: str):
+        """Sur Spotify, « supprimer » sa propre playlist = ne plus la suivre."""
+        try:
+            self._req("DELETE", f"/playlists/{playlist_id}/followers")
+        except SpotifyError as e:
+            if e.status not in (404, 405, 403, 410):
+                raise
+            self._req("DELETE", "/me/library", params={"uris": f"spotify:playlist:{playlist_id}"})

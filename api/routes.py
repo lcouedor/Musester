@@ -1,105 +1,68 @@
 import logging
-import os
 import secrets
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
-from typing import Optional
 from urllib.parse import quote
 
-from flask import Blueprint, request, jsonify, redirect, session, Response, stream_with_context
+from flask import Blueprint, request, jsonify, redirect, session
 
-from core.playlist import (
-    generate_playlist_stream, generate_multi_playlist_stream, sync_all_playlists_stream,
-    refilter_playlist_stream, merge_playlist_stream, source_error_message,
-)
-from services import jobs
-from services.auth import (
-    get_auth_url, exchange_code, save_token, get_valid_token,
-    create_session_token, get_user_id_by_session_token, clear_session_token,
-    save_generate, save_sync, get_history, get_history_decisions,
-    save_playlist_prompt, get_playlist_prompt, get_playlist_anchors, get_playlist_source,
-)
-from services.spotify import SpotifyService
 import config
+from daily import generate as gen
+from daily.questions import build_questions
+from db import fetchall, fetchone, execute
+from engine.compose import explain_track, CATEGORY_FR
+from engine.data import load_catalog
+from engine.params import merged, DEFAULTS
+from engine.vocab import (CONTEXTS, VIBES, UNIVERSES, STATUSES, FAMILY_LIST, MOODS, TEMPOS,
+                          VOCALS, TEXTURES, FAMILIES)
+from ingest import prep
+from services import jobs
+from services.auth import (get_auth_url, exchange_code, save_token, get_valid_token, missing_scopes,
+                           create_session_token, get_user_id_by_session_token, clear_session_token)
+from services.spotify import Spotify
+from util import jloads, jdumps, now_iso, state_get, settings_get, settings_set, local_today, norm
 
 logger = logging.getLogger(__name__)
-bp     = Blueprint("api", __name__)
+bp = Blueprint("api", __name__)
 
 
-# ---------------------------------------------------------------------------
-# Auth helpers
-# ---------------------------------------------------------------------------
-
-def _current_user_id() -> Optional[str]:
-    """Résout l'utilisateur via le bearer token envoyé par le front (pas de
-    cookie — cross-site + Safari ITP ne le laisseraient pas survivre)."""
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        return None
-    return get_user_id_by_session_token(auth_header.removeprefix("Bearer ").strip())
+def ok(data):
+    return jsonify({"error": None, "data": data})
 
 
-def _get_token() -> Optional[str]:
-    user_id = _current_user_id()
-    if not user_id:
-        return None
-    try:
-        return get_valid_token(user_id)
-    except Exception:
-        # Le refresh Spotify échoue si l'utilisateur a révoqué l'accès depuis son
-        # compte Spotify — sans ce filet, l'exception remontait crue jusqu'à Flask
-        # (500 brut) au lieu d'un 401 propre invitant à se reconnecter.
-        logger.warning("Token refresh failed for '%s' — invalidating session", user_id)
-        clear_session_token(user_id)
-        return None
+def err(msg, status=400):
+    return jsonify({"error": msg, "data": None}), status
 
 
-def require_auth(f):
+def _user():
+    h = request.headers.get("Authorization", "")
+    return get_user_id_by_session_token(h[7:].strip()) if h.startswith("Bearer ") else None
+
+
+def auth(f):
     @wraps(f)
-    def decorated(*args, **kwargs):
-        token = _get_token()
-        if not token:
-            return _err("Not authenticated. Please login via /auth/login", 401)
-        return f(token, *args, **kwargs)
-    return decorated
+    def wrapper(*a, **kw):
+        uid = _user()
+        if not uid:
+            return err("Not authenticated", 401)
+        try:
+            get_valid_token(uid)
+        except Exception:
+            clear_session_token(uid)
+            return err("Spotify session expired", 401)
+        return f(uid, *a, **kw)
+    return wrapper
 
 
-# ---------------------------------------------------------------------------
-# Response helpers
-# ---------------------------------------------------------------------------
-
-def _elapsed(start: float) -> str:
-    return f"{round(time.time() - start, 2)}s"
-
-def _ok(data, start: float = None) -> tuple:
-    resp = {"error": None, "data": data}
-    if start is not None:
-        resp["execution_time"] = _elapsed(start)
-    return jsonify(resp), 200
-
-def _err(message: str, status: int = 400) -> tuple:
-    return jsonify({"error": message, "data": None}), status
+def _day():
+    d = request.args.get("day") or (request.get_json(silent=True) or {}).get("day")
+    if d and len(d) == 10:
+        return d
+    return local_today(config.TIMEZONE)
 
 
-# ---------------------------------------------------------------------------
-# ID parsing
-# ---------------------------------------------------------------------------
-
-def _parse_id(raw: str) -> str:
-    if raw.strip().lower() == "liked":
-        return "liked"
-    try:
-        return raw.split("playlist/")[1].split("?")[0]
-    except (IndexError, AttributeError):
-        return raw
-
-
-# ---------------------------------------------------------------------------
-# Auth routes
-# ---------------------------------------------------------------------------
-
+# ------------------------------------------------------------------ auth
 @bp.route("/auth/login")
 def login():
     state = secrets.token_urlsafe(16)
@@ -109,412 +72,328 @@ def login():
 
 @bp.route("/auth/callback")
 def callback():
-    error = request.args.get("error")
-    if error:
-        return redirect(f"{config.FRONTEND_URL}?error={quote(error)}")
-
-    state = request.args.get("state")
-    if state != session.get("oauth_state"):
-        return _err("Invalid state parameter", 403)
-
-    code = request.args.get("code")
+    if request.args.get("error"):
+        return redirect(f"{config.FRONTEND_URL}?error={quote(request.args['error'])}")
+    if request.args.get("state") != session.get("oauth_state"):
+        return err("Invalid state parameter", 403)
     try:
-        token_data = exchange_code(code)
-        user_id    = SpotifyService.get_user_id(token_data["access_token"])
+        token = exchange_code(request.args.get("code"))
+        user_id = Spotify(token["access_token"]).me()["id"]
+        save_token(user_id, token)
     except Exception:
-        # Code déjà utilisé, expiré, ou API Spotify en carafe — sans ce filet,
-        # l'utilisateur atterrissait sur une page d'erreur Flask brute au lieu
-        # d'être renvoyé proprement vers l'app.
-        logger.exception("Spotify auth exchange failed")
+        logger.exception("Spotify auth failed")
         return redirect(f"{config.FRONTEND_URL}?error=auth_failed")
-
-    try:
-        save_token(user_id, token_data)
-    except Exception:
-        logger.exception("Failed to save token for '%s'", user_id)
-        return redirect(f"{config.FRONTEND_URL}?error=auth_failed")
-
-    session_token = create_session_token(user_id)
-
-    logger.info("User '%s' authenticated", user_id)
-    # Le token part dans le fragment (#) : jamais envoyé au serveur / logs,
-    # le front le récupère côté client et le stocke dans localStorage.
-    return redirect(f"{config.FRONTEND_URL}#token={session_token}")
+    return redirect(f"{config.FRONTEND_URL}#token={create_session_token(user_id)}")
 
 
 @bp.route("/auth/logout")
 def logout():
-    user_id = _current_user_id()
-    if user_id:
-        clear_session_token(user_id)
-    return jsonify({"error": None, "data": {"message": "Logged out"}})
+    uid = _user()
+    if uid:
+        clear_session_token(uid)
+    return ok({"message": "Logged out"})
 
 
 @bp.route("/auth/me")
 def me():
-    user_id = _current_user_id()
-    if not user_id:
-        return _err("Not authenticated", 401)
-    return jsonify({"error": None, "data": {"user_id": user_id}})
+    uid = _user()
+    if not uid:
+        return err("Not authenticated", 401)
+    return ok({"user_id": uid, "missing_scopes": missing_scopes(uid)})
 
 
-# ---------------------------------------------------------------------------
-# Generate — job en arrière-plan, suivi par poll
-# ---------------------------------------------------------------------------
-# Ancienne version : un seul flux SSE tenu ouvert du début à la fin, avec la
-# création de playlist + sauvegarde en historique déclenchées seulement une
-# fois ce flux épuisé. Ça marche tant que la connexion tient — mais sur
-# mobile, verrouiller le téléphone suffit à couper une requête réseau en
-# arrière-plan (constaté en usage réel), et la génération s'arrêtait alors
-# net à son point d'exécution : aucune playlist créée, malgré tout le travail
-# GPT déjà payé et fait. Le travail tourne maintenant dans un thread détaché
-# de la requête HTTP — la couper (verrouillage, connexion perdue, onglet en
-# arrière-plan) ne l'interrompt plus, le front n'a plus qu'à repasser prendre
-# le résultat par poll quand il veut.
-
-def _run_generate_job(job_id, access_token, user_id, pid, playlists, multi_pass):
-    import json as _json
-    start = time.time()
-    try:
-        if len(playlists) == 1:
-            pl = playlists[0]
-            stream = generate_playlist_stream(
-                access_token, pid, pl["name"], pl["prompt"], user_id,
-                anchors=pl.get("anchors", []), multi_pass=multi_pass, job_id=job_id,
-            )
-        else:
-            stream = generate_multi_playlist_stream(
-                access_token, pid, playlists, user_id, multi_pass=multi_pass, job_id=job_id,
-            )
-
-        all_results = []
-        for event in stream:
-            try:
-                data = _json.loads(event.removeprefix("data: ").strip())
-            except Exception:
-                continue
-            kind = data.get("kind")
-            if kind == "status":
-                jobs.update_job(job_id, message=data.get("message", ""))
-            elif kind == "progress":
-                jobs.update_job(job_id, progress={
-                    "done": data.get("done"), "total": data.get("total"), "phase": data.get("phase"),
-                })
-            elif kind == "error":
-                jobs.update_job(job_id, status="error", error=data.get("message") or "Erreur inconnue")
-                return
-            elif kind == "done":
-                all_results = data.get("results", [])
-
-        for pl_result in all_results:
-            pidx    = pl_result.get("playlist_idx", 0)
-            pl_spec = playlists[pidx] if pidx < len(playlists) else playlists[0]
-            if pl_result.get("playlist_id"):
-                save_generate(user_id, {
-                    "playlist_id":    pl_result["playlist_id"],
-                    "playlist_name":  pl_result["playlist_name"],
-                    "prompt":         pl_spec.get("prompt", ""),
-                    "checked_songs":  pl_result.get("checked_songs", 0),
-                    "selected_songs": pl_result.get("selected_songs", 0),
-                    "execution_time": _elapsed(start),
-                    "decisions":      pl_result.get("decisions"),
-                })
-
-        slim = [{k: v for k, v in r.items() if k != "decisions"} for r in all_results]
-        jobs.update_job(job_id, status="done", result={"results": slim})
-    except Exception:
-        # Un job qui plante sans mettre à jour son statut resterait "running"
-        # pour toujours du point de vue de qui le poll — pas de bug silencieux ici.
-        logger.exception("Generate job %s failed", job_id)
-        jobs.update_job(job_id, status="error", error="Erreur interne pendant la génération")
-
-
-@bp.route("/generate", methods=["POST"])
-@require_auth
-def generate(access_token: str):
-    body       = request.json or {}
-    source_id  = body.get("source_id", "").strip()
-    playlists  = body.get("playlists", [])
-    multi_pass = body.get("multi_pass", True)
-
-    if not source_id:
-        return _err("Missing required parameter: source_id")
-    if not playlists or not isinstance(playlists, list):
-        return _err("Missing required parameter: playlists")
-    if len(playlists) > 3:
-        return _err("Maximum 3 playlists par génération")
-    for i, pl in enumerate(playlists):
-        if not pl.get("name") or not pl.get("prompt"):
-            return _err(f"Playlist {i+1} : name and prompt are required")
-
-    user_id = _current_user_id()
-    pid     = _parse_id(source_id)
-    job_id  = jobs.create_job()
-
-    threading.Thread(
-        target=_run_generate_job,
-        args=(job_id, access_token, user_id, pid, playlists, multi_pass),
-        daemon=True,
-    ).start()
-
-    return _ok({"job_id": job_id})
-
-
-@bp.route("/generate/<job_id>", methods=["GET"])
-@require_auth
-def generate_status(access_token: str, job_id: str):
-    job = jobs.get_job(job_id)
-    if job is None:
-        return _err("Job introuvable ou expiré", 404)
-    return _ok(job)
-
-
-@bp.route("/generate/<job_id>", methods=["DELETE"])
-@require_auth
-def generate_cancel(access_token: str, job_id: str):
-    jobs.cancel_job(job_id)
-    return _ok({"cancelled": True})
-
-
-# ---------------------------------------------------------------------------
-# SSE — Sync
-# ---------------------------------------------------------------------------
-
-@bp.route("/sync", methods=["POST"])
-@require_auth
-def sync(access_token: str):
-    body        = request.json or {}
-    destructive = body.get("destructive", True)
-    target_ids  = body.get("target_playlist_ids") or None
-
-    user_id = _current_user_id()
-    start   = time.time()
-
-    def stream():
-        import json as _json
-        results = {}
-        for event in sync_all_playlists_stream(
-            access_token, destructive=destructive, target_ids=target_ids,
-        ):
-            try:
-                data = _json.loads(event.removeprefix("data: ").strip())
-            except Exception:
-                data = None
-
-            if data and data.get("kind") == "done":
-                results.update(data.get("results", {}))
-                # Même logique que /generate : le détail des décisions reste côté
-                # serveur pour la persistance, pas besoin de l'envoyer ici.
-                slim = {pid: {k: v for k, v in r.items() if k != "decisions"} for pid, r in results.items()}
-                yield f"data: {_json.dumps({'kind': 'done', 'results': slim})}\n\n"
-            else:
-                yield event
-
-        if results:
-            save_sync(user_id, results, _elapsed(start))
-
-    return Response(
-        stream_with_context(stream()),
-        mimetype="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
-
-
-# ---------------------------------------------------------------------------
-# Source tracks (anchor picker)
-# ---------------------------------------------------------------------------
-
-@bp.route("/source-tracks", methods=["GET"])
-@require_auth
-def source_tracks(access_token: str):
-    source_id = request.args.get("source_id", "").strip()
-    if not source_id:
-        return _err("Missing required parameter: source_id")
-
-    spotify = SpotifyService(access_token)
-    try:
-        tracks = spotify.get_tracks(_parse_id(source_id))
-    except Exception as e:
-        return _err(source_error_message(source_id, e), 404)
-    return _ok([{
-        "id":        t.id,
-        "title":     t.title,
-        "artists":   t.artists,
-        "cover_url": t.cover_url,
-    } for t in tracks])
-
-
-# ---------------------------------------------------------------------------
-# Playlists
-# ---------------------------------------------------------------------------
-
-def _load_playlist_summary(spotify: SpotifyService, p: dict) -> Optional[dict]:
-    pid = p["id"]
-    # Une playlist en erreur (ex: accès Spotify instable) ne doit pas faire
-    # 500 toute la liste — les autres restent consultables.
-    try:
-        prompt    = get_playlist_prompt(pid) or ""
-        tracks    = spotify.get_tracks(pid, extended=True)
-        last_sync = max((t.added_at for t in tracks), default=None)
-    except Exception:
-        logger.exception("Failed to load playlist '%s' (%s), skipping", p.get("name"), pid)
-        return None
-    cover_url = None
-    try:
-        cover_url = spotify.get_playlist_cover(pid)
-    except Exception:
-        logger.warning("Failed to fetch cover for '%s'", pid)
-    return {
-        "id":          pid,
-        "name":        p["name"],
-        "prompt":      prompt,
-        "track_count": len(tracks),
-        "last_sync":   last_sync,
-        "cover_url":   cover_url,
-        "source_id":   get_playlist_source(pid),
-    }
-
-
-@bp.route("/playlists", methods=["GET"])
-@require_auth
-def playlists(access_token: str):
-    spotify   = SpotifyService(access_token)
-    generated = spotify.get_user_generated_playlists()
-
-    # 3 appels Spotify par playlist (morceaux, cover) — en série ça grimpe vite
-    # à plusieurs secondes dès qu'on a plus de 3-4 playlists IA-, avec l'écran
-    # Historique qui attend derrière (même endpoint, via le cache partagé côté
-    # front). Chaque playlist est indépendante des autres, donc en parallèle.
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        summaries = list(ex.map(lambda p: _load_playlist_summary(spotify, p), generated))
-
-    return _ok([s for s in summaries if s is not None])
-
-
-@bp.route("/playlists/<playlist_id>/anchors", methods=["GET"])
-@require_auth
-def playlist_anchors(access_token: str, playlist_id: str):
-    return _ok({
-        "anchors":   get_playlist_anchors(playlist_id),
-        "source_id": get_playlist_source(playlist_id),
+# ---------------------------------------------------------------- status
+@bp.route("/api/status")
+@auth
+def status(uid):
+    day = _day()
+    counts = prep.library_counts(uid)
+    gen_row = fetchone("""SELECT id, status, mode, summary, created_at, attempt FROM generations
+                          WHERE user_id = ? AND day = ? ORDER BY created_at DESC LIMIT 1""", (uid, day))
+    return ok({
+        "day": day,
+        "counts": counts,
+        "last_prep": state_get(uid, "last_prep"),
+        "prep_job": jobs.running("prep", uid),
+        "gen_job": jobs.running("generate", uid),
+        "generation": {**gen_row, "summary": jloads(gen_row["summary"])} if gen_row else None,
+        "missing_scopes": missing_scopes(uid),
+        "vocab": {"contexts": {k: v["desc"] for k, v in CONTEXTS.items()}, "vibes": VIBES,
+                  "universes": UNIVERSES, "statuses": STATUSES, "categories": CATEGORY_FR},
     })
 
 
-@bp.route("/playlists/<playlist_id>/prompt", methods=["PUT"])
-@require_auth
-def update_prompt(access_token: str, playlist_id: str):
-    body      = request.json or {}
-    prompt    = body.get("prompt")
-    new_source = (body.get("source_id") or "").strip()
-
-    if not prompt:
-        return _err("Missing required parameter: prompt")
-
-    user_id = _current_user_id()
-    # save_playlist_prompt fait un UPSERT complet des 3 colonnes — sans repasser
-    # les ancres et la source déjà stockées, une simple édition de prompt les
-    # écrasait silencieusement à NULL.
-    anchors   = get_playlist_anchors(playlist_id) or None
-    source_id = get_playlist_source(playlist_id)
-
-    if new_source:
-        parsed = _parse_id(new_source)
-        try:
-            SpotifyService(access_token).get_playlist_name(parsed)
-        except Exception as e:
-            return _err(source_error_message(new_source, e), 404)
-        source_id = parsed
-
-    save_playlist_prompt(user_id, playlist_id, prompt, anchors=anchors, source_id=source_id)
-    logger.info("Prompt updated for playlist '%s'", playlist_id)
-    return _ok({"playlist_id": playlist_id, "prompt": prompt, "source_id": source_id})
+@bp.route("/api/prep", methods=["POST"])
+@auth
+def start_prep(uid):
+    force = bool((request.get_json(silent=True) or {}).get("force"))
+    return ok({"job_id": jobs.start("prep", uid, prep.run, uid, force)})
 
 
-@bp.route("/playlists/<playlist_id>/refilter", methods=["POST"])
-@require_auth
-def refilter(access_token: str, playlist_id: str):
-    """Réévalue le contenu ACTUEL de la playlist contre son prompt ACTUEL —
-    contrairement au sync, qui ne juge jamais que les nouveaux morceaux venus
-    de la source. Utile après une édition de prompt."""
-    user_id = _current_user_id()
-
-    def stream():
-        import json as _json
-        for event in refilter_playlist_stream(access_token, playlist_id, user_id):
-            try:
-                data = _json.loads(event.removeprefix("data: ").strip())
-            except Exception:
-                data = None
-
-            if data and data.get("kind") == "done":
-                result = data.get("result") or {}
-                slim   = {k: v for k, v in result.items() if k != "decisions"}
-                yield f"data: {_json.dumps({'kind': 'done', 'result': slim})}\n\n"
-            else:
-                yield event
-
-    return Response(
-        stream_with_context(stream()),
-        mimetype="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+@bp.route("/api/jobs/<job_id>")
+@auth
+def job_status(uid, job_id):
+    j = jobs.get(job_id)
+    return ok(j) if j else err("Job introuvable", 404)
 
 
-@bp.route("/merge", methods=["POST"])
-@require_auth
-def merge(access_token: str):
-    """Importe ponctuellement tout le contenu d'une playlist quelconque dans
-    une playlist IA-XX existante — contrairement au sync, pas de notion de
-    "depuis la dernière fois", tout ce qui manque est évalué en une fois."""
-    body      = request.json or {}
-    from_id   = body.get("from_id", "").strip()
-    target_id = body.get("target_playlist_id", "").strip()
-
-    if not from_id:
-        return _err("Missing required parameter: from_id")
-    if not target_id:
-        return _err("Missing required parameter: target_playlist_id")
-
-    user_id = _current_user_id()
-
-    def stream():
-        import json as _json
-        for event in merge_playlist_stream(access_token, _parse_id(from_id), target_id, user_id):
-            try:
-                data = _json.loads(event.removeprefix("data: ").strip())
-            except Exception:
-                data = None
-
-            if data and data.get("kind") == "done":
-                result = data.get("result") or {}
-                slim   = {k: v for k, v in result.items() if k != "decisions"}
-                yield f"data: {_json.dumps({'kind': 'done', 'result': slim})}\n\n"
-            else:
-                yield event
-
-    return Response(
-        stream_with_context(stream()),
-        mimetype="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+@bp.route("/api/jobs/<job_id>", methods=["DELETE"])
+@auth
+def job_cancel(uid, job_id):
+    jobs.cancel(job_id)
+    return ok({"cancelled": True})
 
 
-# ---------------------------------------------------------------------------
-# History
-# ---------------------------------------------------------------------------
-
-@bp.route("/history", methods=["GET"])
-@require_auth
-def history(access_token: str):
-    user_id = _current_user_id()
-    return _ok(get_history(user_id))
+# ----------------------------------------------------------------- daily
+@bp.route("/api/today")
+@auth
+def today(uid):
+    day = _day()
+    hour = int(request.args.get("hour", 9))
+    return ok(build_questions(uid, day, hour))
 
 
-@bp.route("/history/<int:history_id>/decisions", methods=["GET"])
-@require_auth
-def history_decisions(access_token: str, history_id: int):
-    user_id = _current_user_id()
-    decisions = get_history_decisions(user_id, history_id)
-    if decisions is None:
-        return _err("Aucun détail de décision pour cette entrée", 404)
-    return _ok(decisions)
+@bp.route("/api/generate", methods=["POST"])
+@auth
+def generate(uid):
+    body = request.get_json(silent=True) or {}
+    day = _day()
+    mode = body.get("mode", "guided")
+    answers = body.get("answers") or {}
+    ctx = body.get("context")
+    if ctx and ctx not in CONTEXTS:
+        return err("Contexte inconnu")
+    job_id = jobs.start("generate", uid, gen.run, uid, day, mode, answers, ctx)
+    return ok({"job_id": job_id})
+
+
+@bp.route("/api/playlists")
+@auth
+def playlists(uid):
+    day = request.args.get("day")
+    if day:
+        rows = fetchall("""SELECT * FROM managed_playlists WHERE user_id = ? AND day = ? AND status = 'active'
+                           ORDER BY created_at""", (uid, day))
+    else:
+        rows = fetchall("""SELECT * FROM managed_playlists WHERE user_id = ? ORDER BY day DESC, created_at
+                           LIMIT 80""", (uid,))
+    detail = request.args.get("detail") == "1"
+    ids = set()
+    for r in rows:
+        ids.update(jloads(r["track_ids"], []))
+    meta = _track_meta(list(ids)) if detail else {}
+    out = []
+    for r in rows:
+        ex = jloads(r["explain"], {}) or {}
+        item = {k: r[k] for k in ("spotify_id", "day", "context", "name", "status", "duration_ms", "regen_count",
+                                  "created_at", "updated_at", "sync_status")}
+        item.update({"mix": ex.get("mix"), "theme": ex.get("theme"), "warnings": ex.get("warnings"),
+                     "musts": ex.get("musts"), "count": len(jloads(r["track_ids"], []))})
+        if detail:
+            item["tracks"] = [{**meta.get(t, {"id": t}), **(ex.get("explain", {}).get(t, {}))}
+                              for t in jloads(r["track_ids"], [])]
+            item["targets"] = ex.get("targets")
+            item["pool_size"] = ex.get("pool_size")
+        out.append(item)
+    return ok(out)
+
+
+def _track_meta(ids: list) -> dict:
+    out = {}
+    for i in range(0, len(ids), 400):
+        chunk = ids[i:i + 400]
+        ph = ",".join("?" * len(chunk))
+        for r in fetchall(f"""SELECT t.id, t.name, t.artist_names, t.album_name, t.cover_url, t.duration_ms,
+                                     a.data AS ai FROM tracks t LEFT JOIN track_ai a ON a.track_id = t.id
+                              WHERE t.id IN ({ph})""", chunk):
+            ai = jloads(r["ai"], {}) or {}
+            out[r["id"]] = {"id": r["id"], "name": r["name"], "artists": jloads(r["artist_names"], []),
+                            "album": r["album_name"], "cover": r["cover_url"], "duration_ms": r["duration_ms"],
+                            "family": ai.get("family"), "subgenre": ai.get("subgenre"),
+                            "energy": ai.get("energy")}
+    return out
+
+
+@bp.route("/api/history")
+@auth
+def history(uid):
+    rows = fetchall("""SELECT id, day, mode, status, attempt, created_at, summary, answers FROM generations
+                       WHERE user_id = ? ORDER BY created_at DESC LIMIT 40""", (uid,))
+    for r in rows:
+        r["summary"] = jloads(r["summary"])
+        r["answers"] = jloads(r["answers"])
+    # Écoutes effectives des propositions (signal « proposé » ≠ « écouté »)
+    stats = fetchone("""SELECT COUNT(*) AS proposed,
+                        SUM(CASE WHEN EXISTS (SELECT 1 FROM plays x WHERE x.user_id = p.user_id
+                            AND x.track_id = p.track_id AND x.played_at >= p.proposed_at) THEN 1 ELSE 0 END) AS heard
+                        FROM proposals p WHERE p.user_id = ?""", (uid,))
+    adopted = fetchone("SELECT COUNT(*) AS n FROM discovery WHERE user_id = ? AND status = 'adopted'", (uid,))
+    return ok({"generations": rows, "proposals": stats, "adopted": adopted["n"]})
+
+
+# --------------------------------------------------------------- library
+@bp.route("/api/search")
+@auth
+def search(uid):
+    qv = norm(request.args.get("q", ""))
+    kind = request.args.get("kind", "track")
+    if len(qv) < 2:
+        return ok([])
+    prios = {(r["scope"], r["item_id"]): r["status"] for r in
+             fetchall("SELECT scope, item_id, status FROM priorities WHERE user_id = ?", (uid,))}
+    if kind == "artist":
+        rows = fetchall("SELECT id, name, genres, image_url FROM artists")
+        res = [r for r in rows if qv in norm(r["name"])][:30]
+        return ok([{"id": r["id"], "name": r["name"], "genres": jloads(r["genres"], []),
+                    "image": r["image_url"], "status": prios.get(("artist", r["id"]), "normal")} for r in res])
+    if kind == "album":
+        rows = fetchall("""SELECT DISTINCT t.album_id AS id, t.album_name AS name, t.artist_names, t.cover_url
+                           FROM library l JOIN tracks t ON t.id = l.track_id WHERE l.user_id = ?""", (uid,))
+        res = [r for r in rows if r["name"] and qv in norm(r["name"] + " " + " ".join(jloads(r["artist_names"], [])))][:30]
+        return ok([{"id": r["id"], "name": r["name"], "artists": jloads(r["artist_names"], []), "cover": r["cover_url"],
+                    "status": prios.get(("album", r["id"]), "normal")} for r in res])
+    rows = fetchall("""SELECT t.id, t.name, t.artist_names, t.album_name, t.cover_url,
+                              CASE WHEN l.track_id IS NULL THEN 0 ELSE 1 END AS liked
+                       FROM tracks t LEFT JOIN library l ON l.track_id = t.id AND l.user_id = ? AND l.removed_at IS NULL
+                       WHERE l.track_id IS NOT NULL
+                          OR t.id IN (SELECT track_id FROM discovery WHERE user_id = ?)""", (uid, uid))
+    res = [r for r in rows if qv in norm(r["name"] + " " + " ".join(jloads(r["artist_names"], [])))][:40]
+    return ok([{"id": r["id"], "name": r["name"], "artists": jloads(r["artist_names"], []), "album": r["album_name"],
+                "cover": r["cover_url"], "liked": bool(r["liked"]),
+                "status": prios.get(("track", r["id"]), "normal")} for r in res])
+
+
+@bp.route("/api/track/<tid>")
+@auth
+def track_detail(uid, tid):
+    params = merged(settings_get(uid).get("engine"))
+    catalog = load_catalog(uid, params, with_meta=True)
+    t = catalog["tracks"].get(tid)
+    base = _track_meta([tid]).get(tid)
+    if not base:
+        return err("Morceau inconnu", 404)
+    enr = fetchone("SELECT * FROM track_enrich WHERE track_id = ?", (tid,)) or {}
+    plays = fetchall("SELECT played_at FROM plays WHERE user_id = ? AND track_id = ? ORDER BY played_at DESC LIMIT 20",
+                     (uid, tid))
+    props = fetchall("""SELECT p.day, m.name FROM proposals p LEFT JOIN managed_playlists m ON m.spotify_id = p.playlist_id
+                        WHERE p.user_id = ? AND p.track_id = ? ORDER BY p.proposed_at DESC LIMIT 20""", (uid, tid))
+    out = {**base, "enrich": {k: enr.get(k) for k in ("bpm", "rank", "gain", "language", "instrumental", "genres")},
+           "plays": [p["played_at"] for p in plays], "proposals": props}
+    if t:
+        out["liked"] = t["liked"]
+        out["added_at"] = t["added_at"]
+        out["discovery"] = t.get("disc")
+        out["artist_ids"] = t["artist_ids"]
+        out["album_id"] = t["album_id"]
+        out["features"] = catalog["meta"].get(tid)
+        out["explain"] = explain_track(t, catalog, params)
+        wid = catalog["track_wave"].get(tid)
+        out["wave"] = next(({k: w[k] for k in ("id", "start", "end", "size", "weight")}
+                            for w in catalog["waves"] if w["id"] == wid), None)
+    return ok(out)
+
+
+@bp.route("/api/track/<tid>/feature", methods=["PUT", "DELETE"])
+@auth
+def track_feature(uid, tid):
+    body = request.get_json(silent=True) or {}
+    feature = body.get("feature")
+    if not feature:
+        return err("feature manquante")
+    if request.method == "DELETE":
+        execute("DELETE FROM feature_overrides WHERE user_id = ? AND track_id = ? AND feature = ?", (uid, tid, feature))
+        return ok({"deleted": True})
+    p = merged(settings_get(uid).get("engine"))["confidence"]
+    source = "consolidated" if body.get("confirm") else "human"
+    execute("""INSERT INTO feature_overrides (user_id, track_id, feature, value, source, confidence, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT (user_id, track_id, feature) DO UPDATE SET value = excluded.value,
+               source = excluded.source, confidence = excluded.confidence, updated_at = excluded.updated_at""",
+            (uid, tid, feature, jdumps(body.get("value")), source, p[source], now_iso()))
+    return ok({"saved": True})
+
+
+@bp.route("/api/priority", methods=["PUT"])
+@auth
+def set_priority(uid):
+    b = request.get_json(silent=True) or {}
+    if b.get("scope") not in ("artist", "album", "track") or b.get("status") not in STATUSES or not b.get("item_id"):
+        return err("Paramètres invalides")
+    if b["status"] == "normal":
+        execute("DELETE FROM priorities WHERE user_id = ? AND scope = ? AND item_id = ?", (uid, b["scope"], b["item_id"]))
+    else:
+        execute("""INSERT INTO priorities (user_id, scope, item_id, status, label, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (user_id, scope, item_id) DO UPDATE SET status = excluded.status,
+                   label = COALESCE(excluded.label, priorities.label), updated_at = excluded.updated_at""",
+                (uid, b["scope"], b["item_id"], b["status"], b.get("label"), now_iso()))
+    return ok({"saved": True})
+
+
+@bp.route("/api/priorities")
+@auth
+def list_priorities(uid):
+    return ok(fetchall("SELECT scope, item_id, status, label, updated_at FROM priorities WHERE user_id = ? "
+                       "ORDER BY updated_at DESC", (uid,)))
+
+
+@bp.route("/api/waves")
+@auth
+def waves(uid):
+    params = merged(settings_get(uid).get("engine"))
+    catalog = load_catalog(uid, params)
+    meta = _track_meta([t for w in catalog["waves"][:12] for t in w["tracks"][:8]])
+    out = []
+    for w in catalog["waves"][:40]:
+        out.append({k: w[k] for k in ("id", "start", "end", "size", "age_days", "weight")} |
+                   {"sample": [meta[t] for t in w["tracks"][:8] if t in meta]})
+    return ok(out)
+
+
+@bp.route("/api/discovery")
+@auth
+def discovery_pool(uid):
+    rows = fetchall("""SELECT d.track_id, d.source, d.reason, d.status, d.added_at, d.quality FROM discovery d
+                       WHERE d.user_id = ? ORDER BY d.added_at DESC LIMIT 150""", (uid,))
+    meta = _track_meta([r["track_id"] for r in rows])
+    counts = fetchall("SELECT source, status, COUNT(*) AS n FROM discovery WHERE user_id = ? GROUP BY source, status",
+                      (uid,))
+    return ok({"items": [{**r, **meta.get(r["track_id"], {})} for r in rows], "counts": counts})
+
+
+@bp.route("/api/discovery/<tid>", methods=["DELETE"])
+@auth
+def discovery_reject(uid, tid):
+    execute("UPDATE discovery SET status = 'rejected', status_at = ? WHERE user_id = ? AND track_id = ?",
+            (now_iso(), uid, tid))
+    return ok({"rejected": True})
+
+
+@bp.route("/api/settings", methods=["GET", "PUT"])
+@auth
+def settings(uid):
+    if request.method == "PUT":
+        b = request.get_json(silent=True) or {}
+        settings_set(uid, "engine", b.get("engine") or {})
+    s = settings_get(uid)
+    return ok({"overrides": s.get("engine") or {}, "effective": merged(s.get("engine")), "defaults": DEFAULTS})
+
+
+@bp.route("/api/vocab")
+def vocab():
+    return ok({"families": FAMILY_LIST, "moods": MOODS, "tempos": TEMPOS, "vocals": VOCALS, "textures": TEXTURES,
+               "contexts": {k: v["desc"] for k, v in CONTEXTS.items()}, "statuses": STATUSES,
+               "universes": UNIVERSES, "family_universe": FAMILIES})
+
+
+# ------------------------------------------------------------------ cron
+_last_collect = [0.0]
+
+
+@bp.route("/api/cron/collect", methods=["GET", "POST"])
+def cron_collect():
+    """Collecte périodique des écoutes (Recently Played ne garde que 50
+    titres). Sans effet de bord risqué, limité à un passage / 10 min."""
+    if time.time() - _last_collect[0] < 600:
+        return ok({"skipped": True})
+    _last_collect[0] = time.time()
+    return ok(prep.collect_all())

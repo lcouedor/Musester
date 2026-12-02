@@ -1,1388 +1,494 @@
-// En local (servi par Flask sur 127.0.0.1), front et API sont sur le même host.
-// En prod (Vercel), le front appelle l'API Render en cross-origin.
-const API = ['localhost', '127.0.0.1'].includes(window.location.hostname)
-  ? ''
-  : 'https://musester.onrender.com'
-
-function esc(s) {
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')
-}
-
-// ── Viewport height ──────────────────────────────────────────────────────
-// Filet de sécurité si 100dvh se révèle peu fiable dans ce contexte précis
-// (PWA standalone) : on mesure la hauteur réellement visible et on la pousse
-// dans une variable CSS que .shell utilise en priorité.
-function setViewportHeight() {
-  // En PWA standalone iOS, innerHeight/visualViewport.height rapportent une
-  // valeur plus courte que l'écran réel (constaté : 47px d'écart sur un
-  // appareil de test) — d'où la bande noire sous la nav quoi qu'on fasse
-  // avec elle. screen.height donne la vraie hauteur physique ; on ne s'en
-  // sert QUE là (ailleurs screen.height = résolution du moniteur, pas de
-  // la fenêtre, donc inutilisable sur desktop).
-  const isStandaloneIOS = window.navigator.standalone === true
-  const reported = window.visualViewport ? window.visualViewport.height : window.innerHeight
-  const h = isStandaloneIOS ? Math.max(reported, window.screen.height) : reported
-  document.documentElement.style.setProperty('--app-vh', `${h}px`)
-}
-setViewportHeight()
-window.addEventListener('resize', setViewportHeight)
-window.visualViewport?.addEventListener('resize', setViewportHeight)
-
-// ── Splash — spectre audio radial ───────────────────────────────────────
-// 28 "spokes" plantés au centre, chacun tourné à son angle puis contenant une
-// barre qui grandit depuis sa propre base (voir styles.css) — un délai
-// d'animation NÉGATIF démarre chaque barre en plein milieu de son cycle
-// (au lieu de toutes à zéro), donc pas de pouls groupé au premier paint.
-function buildSplashViz() {
-  const container = document.getElementById('splash-bars')
-  if (!container) return
-  const COUNT = 28
-  for (let i = 0; i < COUNT; i++) {
-    const spoke = document.createElement('div')
-    spoke.className = 'spoke'
-    spoke.style.transform = `rotate(${(360 / COUNT) * i}deg)`
-    const bar = document.createElement('div')
-    bar.className = 'bar'
-    bar.style.setProperty('--peak', (1.6 + Math.random() * 1.6).toFixed(2))
-    bar.style.animationDuration = `${(0.9 + Math.random() * 0.9).toFixed(2)}s`
-    bar.style.animationDelay    = `${(-Math.random() * 1.6).toFixed(2)}s`
-    spoke.appendChild(bar)
-    container.appendChild(spoke)
-  }
-}
-buildSplashViz()
-
-// Durée plancher d'affichage du splash — sinon sur un cache chaud (token déjà
-// valide) l'écran flashe pendant ~50ms, trop court pour même voir l'animation.
-// Sans effet sur le cas lent (réveil serveur) : le délai est déjà écoulé.
-const SPLASH_MIN_MS = 1100
-
-// ── Debug (temporaire) ───────────────────────────────────────────────────
-// Tape 5x sur "Musester" en haut pour afficher les mesures réelles de
-// l'appareil — aucun devtools accessible sur iPhone pour aller les chercher.
-let _wordmarkTaps = []
-function tapWordmark() {
-  const now = Date.now()
-  _wordmarkTaps = _wordmarkTaps.filter(t => now - t < 2000)
-  _wordmarkTaps.push(now)
-  if (_wordmarkTaps.length >= 5) { _wordmarkTaps = []; showDebugInfo() }
-}
-
-function showDebugInfo() {
-  const probe = document.createElement('div')
-  probe.style.cssText = 'position:fixed;bottom:0;left:0;width:1px;padding-bottom:env(safe-area-inset-bottom);visibility:hidden;'
-  document.body.appendChild(probe)
-  const safeBottomPx = getComputedStyle(probe).paddingBottom
-  probe.remove()
-
-  const shell = document.getElementById('app')?.getBoundingClientRect()
-  const nav   = document.getElementById('bottom-nav')?.getBoundingClientRect()
-
-  const lines = [
-    `innerHeight: ${window.innerHeight}`,
-    `visualViewport.height: ${window.visualViewport?.height}`,
-    `documentElement.clientHeight: ${document.documentElement.clientHeight}`,
-    `screen: ${screen.width}x${screen.height} (avail ${screen.availWidth}x${screen.availHeight})`,
-    `devicePixelRatio: ${window.devicePixelRatio}`,
-    `standalone (matchMedia): ${window.matchMedia('(display-mode: standalone)').matches}`,
-    `navigator.standalone: ${window.navigator.standalone}`,
-    `--app-vh: ${getComputedStyle(document.documentElement).getPropertyValue('--app-vh')}`,
-    `safe-area-inset-bottom: ${safeBottomPx}`,
-    `#app rect: top=${shell?.top} height=${shell?.height} bottom=${shell?.bottom}`,
-    `#bottom-nav rect: top=${nav?.top} height=${nav?.height} bottom=${nav?.bottom}`,
-    `gap below nav: ${window.innerHeight - (nav?.bottom ?? 0)}`,
-  ]
-  alert(lines.join('\n'))
-}
-
-// ── Session token ────────────────────────────────────────────────────────
-// Pas de cookie : Safari (ITP) ne laisse pas vivre un cookie cross-site entre
-// le front (Vercel) et l'API (Render). Le token arrive dans le fragment d'URL
-// après le login et vit dans localStorage — première partie pour le front,
-// donc fiable.
+// Musester 5 — front mobile-first, vanilla JS.
+const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https://musester.onrender.com'
 const TOKEN_KEY = 'musester_token'
-
-function captureTokenFromHash() {
-  const m = window.location.hash.match(/token=([^&]+)/)
-  if (!m) return
-  localStorage.setItem(TOKEN_KEY, decodeURIComponent(m[1]))
-  history.replaceState({}, '', window.location.pathname + window.location.search)
-}
-captureTokenFromHash()
-
-function getSessionToken() { return localStorage.getItem(TOKEN_KEY) }
-function setSessionToken(t) { localStorage.setItem(TOKEN_KEY, t) }
-function clearSessionToken() { localStorage.removeItem(TOKEN_KEY) }
-
-function authHeaders(extra = {}) {
-  const token = getSessionToken()
-  return token ? { ...extra, Authorization: `Bearer ${token}` } : extra
-}
-
-// ── Toasts ───────────────────────────────────────────────────────────────
-function toast(msg, type = 'ok') {
-  const stack = document.getElementById('toast-stack')
-  const el = document.createElement('div')
-  el.className = `toast ${type}`
-  el.innerHTML = `<span class="t-dot"></span><span>${esc(msg)}</span>`
-  stack.appendChild(el)
-  setTimeout(() => el.remove(), 4200)
-}
-
-// ── Validation ───────────────────────────────────────────────────────────
-function validateFields(fields) {
-  let valid = true
-  for (const { fieldId, value } of fields) {
-    if (!value) { document.getElementById(fieldId).classList.add('error'); valid = false }
-  }
-  return valid
-}
-function clearError(fieldId) { document.getElementById(fieldId).classList.remove('error') }
-
-// ── Auth ─────────────────────────────────────────────────────────────────
-async function checkAuth() {
-  const minDelay = new Promise(r => setTimeout(r, SPLASH_MIN_MS))
-
-  if (!getSessionToken()) {
-    // Jamais connecté sur cet appareil — inutile d'appeler l'API, direct vers le login.
-    await minDelay
-    document.getElementById('view-loading').classList.add('hidden')
-    setDisconnected()
-    return
-  }
-
-  const slowTimer = setTimeout(() => {
-    const el = document.getElementById('loading-text')
-    if (el) el.textContent = 'Le serveur se réveille, ça peut prendre jusqu\'à 50s…'
-  }, 4000)
-  try {
-    const res  = await fetch(`${API}/auth/me`, { headers: authHeaders() })
-    const data = await res.json()
-    await minDelay
-    if (res.ok && data.data?.user_id) setConnected(data.data.user_id)
-    else { clearSessionToken(); setDisconnected() }
-  } catch {
-    await minDelay
-    setDisconnected()
-  }
-  finally {
-    clearTimeout(slowTimer)
-    document.getElementById('view-loading').classList.add('hidden')
-  }
-}
-
-function setConnected(userId) {
-  document.getElementById('view-login').classList.add('hidden')
-  document.getElementById('app').classList.remove('hidden')
-  document.getElementById('account-label').textContent = userId
-  renderTabs()
-  renderActivePanel()
-  updateGenHint()
-  loadPlaylists()
-  loadHistory()
-}
-
-function setDisconnected() {
-  document.getElementById('app').classList.add('hidden')
-  document.getElementById('view-login').classList.remove('hidden')
-}
-
-function login() { window.location.href = `${API}/auth/login` }
-
-async function handleAccountTap() {
-  if (!confirm('Se déconnecter de Musester ?')) return
-  await fetch(`${API}/auth/logout`, { headers: authHeaders() })
-  clearSessionToken()
-  setDisconnected()
-}
-
-// ── Screens (bottom nav) ────────────────────────────────────────────────
-function switchScreen(name) {
-  document.querySelectorAll('.screen').forEach(s => s.classList.toggle('hidden', s.id !== `screen-${name}`))
-  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.screen === name))
-  document.querySelector('.screens').scrollTo?.(0, 0)
-  window.scrollTo(0, 0)
-}
-
-// ── SSE helper ───────────────────────────────────────────────────────────
-// Un flux qui s'arrête net sans fermer la connexion (coupure réseau, worker
-// Render tué en plein calcul) laissait `reader.read()` en attente pour
-// toujours — bouton bloqué sur "En cours…" indéfiniment, aucune erreur
-// affichée. Un minuteur d'inactivité, réarmé à chaque octet reçu, coupe et
-// remonte une erreur si plus rien n'arrive pendant IDLE_TIMEOUT_MS.
-const SSE_IDLE_TIMEOUT_MS = 180000
-
-function runSSE({ url, body, onStatus, onProgress, onPlaylistDone, onDone, onError }) {
-  const controller = new AbortController()
-  let idleTimer  = null
-  let cancelled  = false
-  const armIdleTimer = () => {
-    clearTimeout(idleTimer)
-    idleTimer = setTimeout(() => controller.abort(), SSE_IDLE_TIMEOUT_MS)
-  }
-  armIdleTimer()
-
-  fetch(url, {
-    method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(body),
-    signal: controller.signal,
-  }).then(async res => {
-    if (!res.ok) {
-      clearTimeout(idleTimer)
-      const data = await res.json().catch(() => ({}))
-      onError(data.error || `Erreur ${res.status}`)
-      return
-    }
-    const reader  = res.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer    = ''
-
-    while (true) {
-      const { done, value } = await reader.read()
-      armIdleTimer()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop()
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue
-        try {
-          const event = JSON.parse(line.slice(6))
-          if (event.kind === 'status'        && onStatus)       onStatus(event.message)
-          if (event.kind === 'progress'      && onProgress)     onProgress(event.done, event.total, event.phase)
-          if (event.kind === 'playlist_done' && onPlaylistDone) onPlaylistDone(event)
-          if (event.kind === 'done'          && onDone)         onDone(event)
-          if (event.kind === 'error')                           onError(event.message || 'Erreur inconnue')
-        } catch {}
-      }
-    }
-    clearTimeout(idleTimer)
-  }).catch(e => {
-    clearTimeout(idleTimer)
-    // Une annulation volontaire (bouton "Annuler") passe aussi par AbortError,
-    // mais l'appelant gère déjà sa propre remise à zéro de l'UI dans ce cas —
-    // pas la peine (et trompeur) de la lui re-signaler comme une erreur réseau.
-    if (cancelled) return
-    onError(e.name === 'AbortError' ? 'Connexion perdue avec le serveur — réessaie.' : e.message)
-  })
-
-  return {
-    cancel: () => { cancelled = true; clearTimeout(idleTimer); controller.abort() },
-  }
-}
-
-// runSSE tient une connexion ouverte pendant toute la durée de l'opération —
-// sur mobile, verrouiller le téléphone suffit à la couper (constaté en usage
-// réel : une génération de plusieurs minutes qui échouait net au verrouillage,
-// alors que le serveur continuait de travailler dans le vide). runJob évite
-// ça : la requête de départ ne fait que lancer un job côté serveur et revient
-// tout de suite avec un id, le vrai travail tourne dans un thread détaché de
-// la requête HTTP, et le front se contente d'aller consulter l'état de ce job
-// par poll — un poll raté ou en retard (verrouillage, onglet en arrière-plan)
-// n'interrompt jamais le job, il reprend juste au poll suivant, y compris si
-// celui-ci arrive plusieurs minutes plus tard.
-function runJob({ startUrl, statusUrl, body, onStatus, onProgress, onDone, onError, pollMs = 1500 }) {
-  let cancelled = false
-  let jobId     = null
-  let pollTimer = null
-
-  fetch(startUrl, {
-    method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(body || {}),
-  })
-    .then(async res => {
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok || !data.data?.job_id) { onError(data.error || `Erreur ${res.status}`); return }
-      jobId = data.data.job_id
-      if (!cancelled) poll()
-    })
-    .catch(e => onError(e.message))
-
-  function poll() {
-    fetch(statusUrl(jobId), { headers: authHeaders() })
-      .then(res => res.json())
-      .then(data => {
-        if (cancelled) return
-        const job = data.data
-        if (!job) { onError(data.error || 'Job introuvable'); return }
-        if (job.message && onStatus) onStatus(job.message)
-        if (job.progress && onProgress) onProgress(job.progress.done, job.progress.total, job.progress.phase)
-        if (job.status === 'done')  { onDone(job.result); return }
-        if (job.status === 'error') { onError(job.error || 'Erreur inconnue'); return }
-        pollTimer = setTimeout(poll, pollMs)
-      })
-      // Un poll qui échoue (blip réseau, tab qui reprend la main) n'est pas
-      // fatal — contrairement à runSSE, il n'y a pas de connexion à perdre,
-      // juste une lecture à refaire au prochain tick.
-      .catch(() => { if (!cancelled) pollTimer = setTimeout(poll, pollMs) })
-  }
-
-  return {
-    cancel: () => {
-      cancelled = true
-      clearTimeout(pollTimer)
-      if (jobId) fetch(statusUrl(jobId), { method: 'DELETE', headers: authHeaders() }).catch(() => {})
-    },
-  }
-}
-
-// ── Playlist tabs (Générer) ─────────────────────────────────────────────
-let _playlistSlots   = [{ id: 0, name: '', prompt: '', anchors: new Map() }]
-let _nextSlotId      = 1
-let _activeTab       = 0
-let _anchorTracks    = []
-let _anchorLoadedFor = ''
-
-function _activeSlot() { return _playlistSlots[_activeTab] }
-
-function updateGenHint() {
-  const hint   = document.getElementById('gen-hint')
-  const source = document.getElementById('source-id').value.trim()
-  const slot   = _activeSlot()
-  const started = source || (slot && (slot.name.trim() || slot.prompt.trim())) || _playlistSlots.length > 1
-  hint.classList.toggle('hidden', !!started)
-}
-
-function onSourceInput() {
-  clearError('field-source')
-  resetAnchors()
-  updateGenHint()
-}
-
-function renderTabs() {
-  const tabsEl = document.getElementById('playlist-tabs')
-  tabsEl.innerHTML = ''
-  _playlistSlots.forEach((slot, i) => {
-    const label  = slot.name.trim() || `Playlist ${i + 1}`
-    const active = i === _activeTab ? ' active' : ''
-    const btn    = document.createElement('button')
-    btn.className = `pl-tab${active}`
-    btn.innerHTML = `<span>${esc(label)}</span>`
-    if (_playlistSlots.length > 1) {
-      const x = document.createElement('span')
-      x.className = 'tab-close'
-      x.textContent = '×'
-      x.title = 'Supprimer'
-      x.addEventListener('click', e => { e.stopPropagation(); removePlaylist(slot.id) })
-      btn.appendChild(x)
-    }
-    btn.addEventListener('click', () => switchTab(i))
-    tabsEl.appendChild(btn)
-  })
-  document.getElementById('btn-add-playlist').disabled = _playlistSlots.length >= 3
-}
-
-function renderActivePanel() {
-  const slot  = _activeSlot()
-  const panel = document.getElementById('playlist-panel')
-
-  const anchorBody = _anchorTracks.length === 0
-    ? `<span class="muted-note">Entre d'abord une playlist source pour charger les morceaux.</span>`
-    : ''
-
-  panel.innerHTML = `
-    <div class="field" id="field-pl-name-${slot.id}">
-      <label>Nom</label>
-      <input type="text" id="pl-name-${slot.id}" placeholder="Chill Soir" oninput="onNameInput(${slot.id})" />
-      <span class="field-error">Ce champ est requis</span>
-    </div>
-    <div class="field" id="field-pl-prompt-${slot.id}">
-      <label>Prompt</label>
-      <textarea id="pl-prompt-${slot.id}" rows="3"
-        placeholder="Musiques calmes et introspectives pour la fin de soirée"
-        oninput="onPromptInput(${slot.id})"></textarea>
-      <span class="field-error">Ce champ est requis</span>
-    </div>
-    <div class="anchor-section field">
-      <div class="anchor-head">
-        <label>Ancres — morceaux de référence</label>
-        <span class="anchor-count"><span class="n" id="anchor-count-num">0</span> sélectionné(s)</span>
-      </div>
-      <p class="helper-text">Choisis des morceaux qui correspondent <strong>exactement</strong> à ce que tu veux : GPT s'en sert d'étalon pour les cas limites. Recommandé : au moins 5.</p>
-      <div id="anchor-recap" class="anchor-recap hidden"></div>
-      <input type="text" id="anchor-search" placeholder="Rechercher un titre ou un artiste…" oninput="filterAnchorGrid(this.value)" />
-      <div id="anchor-grid" class="anchor-grid">${anchorBody}</div>
-    </div>`
-
-  document.getElementById(`pl-name-${slot.id}`).value   = slot.name
-  document.getElementById(`pl-prompt-${slot.id}`).value = slot.prompt
-
-  if (_anchorTracks.length) {
-    renderAnchorGrid(_anchorTracks)
-    _renderRecap()
-    _updateAnchorMeta()
-  }
-}
-
-function onNameInput(slotId) {
-  const slot = _playlistSlots.find(s => s.id === slotId)
-  if (!slot) return
-  slot.name = document.getElementById(`pl-name-${slotId}`).value
-  clearError(`field-pl-name-${slotId}`)
-  renderTabs()
-  updateGenHint()
-}
-
-function onPromptInput(slotId) {
-  const slot = _playlistSlots.find(s => s.id === slotId)
-  if (!slot) return
-  slot.prompt = document.getElementById(`pl-prompt-${slotId}`).value
-  clearError(`field-pl-prompt-${slotId}`)
-  updateGenHint()
-}
-
-function switchTab(tabIdx) {
-  _activeTab = tabIdx
-  renderTabs()
-  renderActivePanel()
-}
-
-function addPlaylist() {
-  if (_playlistSlots.length >= 3) return
-  const id = _nextSlotId++
-  _playlistSlots.push({ id, name: '', prompt: '', anchors: new Map() })
-  _activeTab = _playlistSlots.length - 1
-  renderTabs()
-  renderActivePanel()
-  updateGenHint()
-}
-
-function removePlaylist(slotId) {
-  const idx = _playlistSlots.findIndex(s => s.id === slotId)
-  if (idx === -1) return
-  _playlistSlots.splice(idx, 1)
-  _activeTab = Math.min(_activeTab, _playlistSlots.length - 1)
-  renderTabs()
-  renderActivePanel()
-}
-
-// ── Anchors ──────────────────────────────────────────────────────────────
-function resetAnchors() {
-  _anchorLoadedFor = ''
-  _anchorTracks    = []
-  _playlistSlots.forEach(s => s.anchors.clear())
-  renderActivePanel()
-}
-
-async function onSourceBlur() {
-  const source = document.getElementById('source-id').value.trim()
-  if (!source || source === _anchorLoadedFor) return
-  _anchorLoadedFor = source
-  _playlistSlots.forEach(s => s.anchors.clear())
-
-  const grid = document.getElementById('anchor-grid')
-  if (grid) grid.innerHTML = '<span class="muted-note">Chargement des morceaux…</span>'
-
-  try {
-    const res  = await fetch(`${API}/source-tracks?source_id=${encodeURIComponent(source)}`, { headers: authHeaders() })
-    const data = await res.json()
-    if (!res.ok || !data.data?.length) {
-      if (grid) grid.innerHTML = '<span class="muted-note">Aucun morceau trouvé</span>'
-      return
-    }
-    _anchorTracks = data.data
-    renderAnchorGrid(_anchorTracks)
-    _renderRecap()
-    _updateAnchorMeta()
-  } catch {
-    const g = document.getElementById('anchor-grid')
-    if (g) g.innerHTML = '<span class="muted-note">Erreur de chargement</span>'
-  }
-}
-
-function renderAnchorGrid(tracks) {
-  const slot      = _activeSlot()
-  const selectedM = slot ? slot.anchors : new Map()
-  const grid      = document.getElementById('anchor-grid')
-  if (!grid) return
-  grid.innerHTML = ''
-  if (!tracks.length) {
-    grid.innerHTML = '<span class="muted-note">Aucun résultat</span>'
-    return
-  }
-  tracks.forEach(t => {
-    const card = document.createElement('div')
-    card.className = 'anchor-card' + (selectedM.has(t.id) ? ' selected' : '')
-    card.id        = `ac-${t.id}`
-    card.innerHTML = t.cover_url
-      ? `<img src="${t.cover_url}" alt="" loading="lazy" />`
-      : `<div class="ph"></div>`
-    card.innerHTML += `<span class="ac-title" title="${esc(t.title)}">${esc(t.title)}</span>`
-    card.innerHTML += `<span class="ac-artist" title="${esc(t.artists)}">${esc(t.artists)}</span>`
-    card.addEventListener('click', () => toggleAnchor(t))
-    grid.appendChild(card)
-  })
-}
-
-function filterAnchorGrid(query) {
-  const q = query.trim().toLowerCase()
-  renderAnchorGrid(q
-    ? _anchorTracks.filter(t => t.title.toLowerCase().includes(q) || t.artists.toLowerCase().includes(q))
-    : _anchorTracks
-  )
-}
-
-function toggleAnchor(t) {
-  const slot = _activeSlot()
-  if (!slot) return
-  if (slot.anchors.has(t.id)) slot.anchors.delete(t.id)
-  else slot.anchors.set(t.id, { id: t.id, title: t.title, artists: t.artists })
-  const card = document.getElementById(`ac-${t.id}`)
-  if (card) card.classList.toggle('selected', slot.anchors.has(t.id))
-  _updateAnchorMeta()
-  _renderRecap()
-}
-
-function _updateAnchorMeta() {
-  const slot = _activeSlot()
-  const n    = slot ? slot.anchors.size : 0
-  const cnt  = document.getElementById('anchor-count-num')
-  if (!cnt) return
-  cnt.textContent = n
-  cnt.className   = 'n' + (n > 0 && n < 5 ? ' warn' : '')
-}
-
-function _renderRecap() {
-  const slot  = _activeSlot()
-  const recap = document.getElementById('anchor-recap')
-  if (!recap) return
-  if (!slot || slot.anchors.size === 0) {
-    recap.classList.add('hidden')
-    recap.innerHTML = ''
-    return
-  }
-  recap.classList.remove('hidden')
-  recap.innerHTML = ''
-  for (const t of slot.anchors.values()) {
-    const chip = document.createElement('div')
-    chip.className = 'anchor-chip'
-    chip.title     = `${t.title} — ${t.artists}`
-    const raw  = _anchorTracks.find(a => a.id === t.id)
-    chip.innerHTML = raw?.cover_url
-      ? `<img src="${raw.cover_url}" alt="" />`
-      : `<div class="chip-placeholder"></div>`
-    chip.innerHTML += `<span class="chip-name">${esc(t.title)}</span><span class="chip-x">×</span>`
-    chip.addEventListener('click', () => toggleAnchor(t))
-    recap.appendChild(chip)
-  }
-}
-
-// ── Generate ─────────────────────────────────────────────────────────────
-let _genSSE = null
-
-function cancelGenerate() {
-  if (!_genSSE) return
-  _genSSE.cancel()
-  _genSSE = null
-  document.getElementById('gen-loader').classList.add('hidden')
-  document.getElementById('gen-progress-bar').className = 'progress-bar'
-  const btn = document.getElementById('btn-generate')
-  btn.disabled    = false
-  btn.textContent = 'Générer'
-  toast('Génération annulée', 'ok')
-}
-
-function generate() {
-  const sourceId  = document.getElementById('source-id').value.trim()
-  const multiPass = document.getElementById('toggle-multipass').checked
-
-  let valid         = validateFields([{ fieldId: 'field-source', value: sourceId }])
-  let firstErrorTab = -1
-
-  const playlists = _playlistSlots.map((slot, i) => {
-    if (!slot.name.trim() || !slot.prompt.trim()) {
-      if (firstErrorTab === -1) firstErrorTab = i
-      valid = false
-    }
-    return { name: slot.name.trim(), prompt: slot.prompt.trim(), anchors: Array.from(slot.anchors.values()) }
-  })
-
-  if (!valid) {
-    if (firstErrorTab !== -1) {
-      switchTab(firstErrorTab)
-      const slot = _playlistSlots[firstErrorTab]
-      if (!slot.name.trim())   document.getElementById(`field-pl-name-${slot.id}`)?.classList.add('error')
-      if (!slot.prompt.trim()) document.getElementById(`field-pl-prompt-${slot.id}`)?.classList.add('error')
-    }
-    return
-  }
-
-  const btn        = document.getElementById('btn-generate')
-  const loader     = document.getElementById('gen-loader')
-  const progressEl = document.getElementById('gen-progress-bar')
-  const statusEl   = document.getElementById('gen-status-line')
-  const phaseEl    = document.getElementById('gen-phase-label')
-  const resultEl   = document.getElementById('gen-result')
-
-  resultEl.classList.add('hidden')
-  resultEl.innerHTML = ''
-  btn.disabled          = true
-  btn.textContent       = 'En cours…'
-  loader.classList.remove('hidden')
-  progressEl.className  = 'progress-bar indeterminate'
-  statusEl.textContent  = 'Connexion…'
-  phaseEl.textContent   = ''
-
-  _genSSE = runJob({
-    startUrl:  `${API}/generate`,
-    statusUrl: jobId => `${API}/generate/${jobId}`,
-    body: { source_id: sourceId, playlists, multi_pass: multiPass },
-
-    onStatus: msg => { statusEl.textContent = msg },
-
-    onProgress: (done, total, phase) => {
-      progressEl.className   = 'progress-bar'
-      progressEl.style.width = total > 0 ? Math.round((done / total) * 100) + '%' : '0%'
-      if (phase === 1) phaseEl.textContent = 'Passe 1 — filtrage large'
-      else if (phase === 2) phaseEl.textContent = 'Passe 2 — sélection fine'
-      else if (phase === 'context') phaseEl.textContent = `Analyse des morceaux — ${done}/${total}`
-      else phaseEl.textContent = ''
-    },
-
-    onDone: data => {
-      _genSSE = null
-      loader.classList.add('hidden')
-      btn.disabled    = false
-      btn.textContent = 'Générer'
-      const results = data.results || []
-      resultEl.innerHTML = results.map(r =>
-        `<div class="result-row"><span class="rn">IA-${esc(r.playlist_name)}</span><span class="rc mono">${r.selected_songs}/${r.checked_songs}</span></div>`
-      ).join('')
-      resultEl.classList.remove('hidden')
-      toast(`${results.length > 1 ? results.length + ' playlists créées' : 'Playlist créée'} ✓`, 'ok')
-      loadPlaylists()
-      loadHistory()
-    },
-
-    onError: err => {
-      _genSSE = null
-      progressEl.className = 'progress-bar'
-      loader.classList.add('hidden')
-      btn.disabled          = false
-      btn.textContent       = 'Générer'
-      toast(err, 'err')
-    },
-  })
-}
-
-// ── Sync accordion & picker ─────────────────────────────────────────────
-function toggleSyncAccordion() {
-  const acc = document.getElementById('sync-accordion')
-  acc.classList.toggle('open')
-}
-
-let _syncPlaylists   = []
-let _syncSelectedIds = null
-let _syncPickerOpen  = false
-
-async function ensureSyncPlaylists() {
-  // loadPlaylists() a déjà chargé exactement ces données pour l'écran Accueil
-  // au boot de l'app — inutile de refaire le même fetch (et son temps de
-  // chargement) juste pour remplir le picker.
-  await ensureCachedPlaylists()
-  _syncPlaylists = _cachedPlaylists.map(p => ({ id: p.id, name: p.name }))
-}
-
-async function toggleSyncPicker() {
-  _syncPickerOpen = !_syncPickerOpen
-  const listEl = document.getElementById('sync-picker-list')
-  const btnEl  = document.getElementById('btn-sync-picker')
-  if (_syncPickerOpen) {
-    listEl.classList.remove('hidden')
-    btnEl.textContent = 'Masquer'
-    await ensureSyncPlaylists()
-    renderSyncPickerItems()
-  } else {
-    listEl.classList.add('hidden')
-    btnEl.textContent = 'Choisir'
-  }
-}
-
-function renderSyncPickerItems() {
-  const container = document.getElementById('sync-playlist-items')
-  if (!_syncPlaylists.length) {
-    container.innerHTML = '<span class="muted-note">Aucune playlist IA- trouvée</span>'
-    return
-  }
-  container.innerHTML = ''
-  _syncPlaylists.forEach(p => {
-    const checked = _syncSelectedIds === null || _syncSelectedIds.has(p.id)
-    const item = document.createElement('div')
-    item.className = 'sync-pl-item'
-    const cb = document.createElement('input')
-    cb.type    = 'checkbox'
-    cb.id      = `sp-${p.id}`
-    cb.checked = checked
-    cb.addEventListener('change', () => toggleSyncPlaylist(p.id, cb.checked))
-    const lbl = document.createElement('label')
-    lbl.htmlFor     = `sp-${p.id}`
-    lbl.textContent = p.name
-    item.append(cb, lbl)
-    item.addEventListener('click', e => { if (e.target !== cb) cb.click() })
-    container.appendChild(item)
-  })
-  updateSyncTargetInfo()
-}
-
-function toggleSyncPlaylist(id, checked) {
-  if (_syncSelectedIds === null) _syncSelectedIds = new Set(_syncPlaylists.map(p => p.id))
-  if (checked) _syncSelectedIds.add(id)
-  else _syncSelectedIds.delete(id)
-  if (_syncSelectedIds.size === _syncPlaylists.length) _syncSelectedIds = null
-  updateSyncTargetInfo()
-}
-
-function syncSelectAll(check) {
-  _syncSelectedIds = check ? null : new Set()
-  renderSyncPickerItems()
-}
-
-function updateSyncTargetInfo() {
-  const el = document.getElementById('sync-target-info')
-  if (!el) return
-  if (_syncSelectedIds === null) {
-    el.innerHTML = 'Cibles : <strong>toutes</strong>'
-  } else {
-    const n = _syncSelectedIds.size
-    el.innerHTML = `Cibles : <strong>${n} sélectionnée${n > 1 ? 's' : ''}</strong>`
-  }
-}
-
-// ── Sync ─────────────────────────────────────────────────────────────────
-let _syncSSE = null
-
-function cancelSync() {
-  if (!_syncSSE) return
-  _syncSSE.cancel()
-  _syncSSE = null
-  document.getElementById('sync-loader').classList.add('hidden')
-  document.getElementById('sync-progress-bar').className = 'progress-bar'
-  const btn = document.getElementById('btn-sync')
-  btn.disabled    = false
-  btn.textContent = 'Synchroniser'
-  toast('Synchronisation annulée', 'ok')
-}
-
-function sync() {
-  const destructive = document.getElementById('toggle-destructive').checked
-
-  if (_syncSelectedIds !== null && _syncSelectedIds.size === 0) {
-    toast('Aucune playlist sélectionnée pour le sync', 'err')
-    return
-  }
-
-  const btn        = document.getElementById('btn-sync')
-  const loader     = document.getElementById('sync-loader')
-  const progressEl = document.getElementById('sync-progress-bar')
-  const statusEl   = document.getElementById('sync-status-line')
-
-  btn.disabled          = true
-  btn.textContent       = 'En cours…'
-  loader.classList.remove('hidden')
-  progressEl.className  = 'progress-bar indeterminate'
-  statusEl.textContent  = 'Connexion…'
-
-  _syncSSE = runSSE({
-    url:  `${API}/sync`,
-    body: {
-      destructive,
-      target_playlist_ids: _syncSelectedIds !== null ? Array.from(_syncSelectedIds) : null,
-    },
-    onStatus: msg => { statusEl.textContent = msg },
-    onProgress: (done, total) => {
-      progressEl.className   = 'progress-bar'
-      progressEl.style.width = total > 0 ? Math.round((done / total) * 100) + '%' : '0%'
-    },
-    onDone: data => {
-      _syncSSE = null
-      loader.classList.add('hidden')
-      btn.disabled    = false
-      btn.textContent = 'Synchroniser'
-      const results = data.results || {}
-      let added = 0, removed = 0
-      for (const v of Object.values(results)) { added += v.added||0; removed += v.removed||0 }
-      toast(`Sync terminée — +${added} / -${removed} morceaux`, 'ok')
-      loadPlaylists()
-      loadHistory()
-    },
-    onError: err => {
-      _syncSSE = null
-      progressEl.className = 'progress-bar'
-      loader.classList.add('hidden')
-      btn.disabled          = false
-      btn.textContent       = 'Synchroniser'
-      toast(err, 'err')
-    },
-  })
-}
-
-// ── Merge ────────────────────────────────────────────────────────────────
-// Contrairement au sync (qui ne regarde que les nouveautés d'UNE source
-// fixe, comparées par date), le merge est un import ponctuel et complet du
-// contenu d'une playlist quelconque dans une playlist IA- existante — sans
-// notion de "depuis la dernière fois". Cible unique par design (le nom du
-// champ le dit : fusionner CE contenu DANS CETTE playlist).
-let _mergePlaylists = []
-let _mergeTargetId  = null
-let _mergeSSE       = null
-
-function toggleMergeAccordion() {
-  const acc     = document.getElementById('merge-accordion')
-  const wasOpen = acc.classList.contains('open')
-  acc.classList.toggle('open')
-  if (!wasOpen) ensureMergeTargets()
-}
-
-async function ensureMergeTargets() {
-  // Même cache partagé que le picker de sync — pas de fetch en double.
-  await ensureCachedPlaylists()
-  _mergePlaylists = _cachedPlaylists.map(p => ({ id: p.id, name: p.name }))
-  renderMergeTargets()
-}
-
-function renderMergeTargets() {
-  const container = document.getElementById('merge-target-items')
-  if (!_mergePlaylists.length) {
-    container.innerHTML = '<span class="muted-note">Aucune playlist IA- trouvée</span>'
-    return
-  }
-  container.innerHTML = ''
-  _mergePlaylists.forEach(p => {
-    const item = document.createElement('div')
-    item.className = 'sync-pl-item'
-    const rb = document.createElement('input')
-    rb.type    = 'radio'
-    rb.name    = 'merge-target'
-    rb.id      = `mt-${p.id}`
-    rb.checked = _mergeTargetId === p.id
-    rb.addEventListener('change', () => {
-      _mergeTargetId = p.id
-      clearError('field-merge-target')
-    })
-    const lbl = document.createElement('label')
-    lbl.htmlFor     = `mt-${p.id}`
-    lbl.textContent = p.name
-    item.append(rb, lbl)
-    item.addEventListener('click', e => { if (e.target !== rb) rb.click() })
-    container.appendChild(item)
-  })
-}
-
-function cancelMerge() {
-  if (!_mergeSSE) return
-  _mergeSSE.cancel()
-  _mergeSSE = null
-  document.getElementById('merge-loader').classList.add('hidden')
-  document.getElementById('merge-progress-bar').className = 'progress-bar'
-  const btn = document.getElementById('btn-merge')
-  btn.disabled    = false
-  btn.textContent = 'Fusionner'
-  toast('Fusion annulée', 'ok')
-}
-
-function mergePlaylists() {
-  const fromId = document.getElementById('merge-from-id').value.trim()
-  if (!validateFields([{ fieldId: 'field-merge-from', value: fromId }])) return
-  if (!_mergeTargetId) {
-    document.getElementById('field-merge-target').classList.add('error')
-    return
-  }
-
-  const btn        = document.getElementById('btn-merge')
-  const loader     = document.getElementById('merge-loader')
-  const progressEl = document.getElementById('merge-progress-bar')
-  const statusEl   = document.getElementById('merge-status-line')
-
-  btn.disabled          = true
-  btn.textContent       = 'En cours…'
-  loader.classList.remove('hidden')
-  progressEl.className  = 'progress-bar indeterminate'
-  statusEl.textContent  = 'Connexion…'
-
-  _mergeSSE = runSSE({
-    url:  `${API}/merge`,
-    body: { from_id: fromId, target_playlist_id: _mergeTargetId },
-    onStatus: msg => { statusEl.textContent = msg },
-    onProgress: (done, total) => {
-      progressEl.className   = 'progress-bar'
-      progressEl.style.width = total > 0 ? Math.round((done / total) * 100) + '%' : '0%'
-    },
-    onDone: data => {
-      _mergeSSE = null
-      loader.classList.add('hidden')
-      btn.disabled    = false
-      btn.textContent = 'Fusionner'
-      const r = data.result || {}
-      toast(r.added ? `Fusion terminée — +${r.added} morceau(x)` : 'Fusion terminée — rien à ajouter', 'ok')
-      loadPlaylists()
-      loadHistory()
-    },
-    onError: err => {
-      _mergeSSE = null
-      progressEl.className = 'progress-bar'
-      loader.classList.add('hidden')
-      btn.disabled          = false
-      btn.textContent       = 'Fusionner'
-      toast(err, 'err')
-    },
-  })
-}
-
-// ── Playlists (Accueil) ──────────────────────────────────────────────────
-// Cache partagé avec le picker de sync (ensureSyncPlaylists) et l'historique
-// (pour retrouver la cover d'une entrée par playlist_id) — un seul fetch de
-// /playlists sert les trois écrans au lieu d'un par écran.
-let _cachedPlaylists      = []
-let _playlistsFetchInFlight = null
-
-// loadPlaylists() (Accueil) et loadHistory() (via ensureCachedPlaylists) sont
-// déclenchés en même temps au boot de l'app — sans ce verrou sur la requête
-// en vol, les deux partaient chacun sur leur propre fetch /playlists (deux
-// fois plus lent, deux fois plus d'appels Spotify en même temps).
-function _fetchPlaylists() {
-  if (!_playlistsFetchInFlight) {
-    _playlistsFetchInFlight = fetch(`${API}/playlists`, { headers: authHeaders() })
-      .then(res => res.json())
-      .then(data => { _cachedPlaylists = data.data || []; return _cachedPlaylists })
-      .catch(() => { _cachedPlaylists = []; throw new Error('fetch failed') })
-      .finally(() => { _playlistsFetchInFlight = null })
-  }
-  return _playlistsFetchInFlight
-}
-
-async function ensureCachedPlaylists() {
-  if (_cachedPlaylists.length) return
-  try { await _fetchPlaylists() } catch {}
-}
-
-function coverThumb(url, cls = 'pi-cover') {
-  return url ? `<img class="${cls}" src="${url}" alt="" loading="lazy" />` : `<div class="${cls} ph"></div>`
-}
-
-async function loadPlaylists() {
-  const container = document.getElementById('playlist-list')
-  try {
-    await _fetchPlaylists()
-    if (!_cachedPlaylists.length) {
-      container.innerHTML = `
-        <div class="empty-state">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-          <span>Tu n'as pas encore de playlist.<br/>Va dans <strong style="color:var(--text)">Générer</strong> pour créer la première.</span>
-        </div>`
-      return
-    }
-    container.innerHTML = ''
-    _cachedPlaylists.forEach(p => {
-      const el = document.createElement('div')
-      el.className = 'playlist-item clickable'
-      el.innerHTML = `
-        <div class="pi-row">
-          ${coverThumb(p.cover_url)}
-          <div class="pi-head">
-            <span class="pi-name">${esc(p.name)}</span>
-            <p class="pi-prompt" id="pi-prompt-${p.id}">${esc(p.prompt) || '—'}</p>
-          </div>
-          <button class="icon-btn" id="pi-refilter-${p.id}" title="Ré-appliquer le prompt aux morceaux existants">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 4v5h-5" /></svg>
-          </button>
-          <button class="icon-btn" id="pi-edit-btn-${p.id}" title="Modifier le prompt">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-          </button>
-        </div>
-        <div class="pi-meta">
-          <span class="mono">${p.track_count} morceaux</span>
-          <span>sync ${p.last_sync ? formatDate(p.last_sync) : 'jamais'}</span>
-        </div>
-        <div class="pi-progress hidden progress-card" id="pi-progress-${p.id}">
-          <div class="progress-wrap"><div class="progress-bar" id="pi-progress-bar-${p.id}"></div></div>
-          <div class="progress-head">
-            <div class="status-line" id="pi-status-${p.id}"></div>
-            <button class="btn-text" id="pi-cancel-${p.id}" type="button">Annuler</button>
-          </div>
-        </div>
-        <div class="pi-edit" id="pi-edit-${p.id}">
-          <div class="field" id="pi-field-${p.id}">
-            <label>Nouveau prompt</label>
-            <textarea rows="2" id="pi-input-${p.id}">${esc(p.prompt || '')}</textarea>
-            <span class="field-error">Le prompt ne peut pas être vide</span>
-          </div>
-          <div class="field" id="pi-source-field-${p.id}">
-            <label>Playlist source</label>
-            <input type="text" id="pi-source-${p.id}" value="${esc(p.source_id || '')}" placeholder="Lien Spotify ou « liked »" />
-            <span class="field-error">Cette playlist source est introuvable</span>
-          </div>
-          <div class="btn-row">
-            <button class="btn btn-primary btn-inline" data-action="save">Sauvegarder</button>
-            <button class="btn btn-secondary btn-inline" data-action="cancel">Annuler</button>
-          </div>
-        </div>`
-      el.querySelector(`#pi-refilter-${p.id}`).addEventListener('click', e => { e.stopPropagation(); refilterPlaylist(p.id, p.name) })
-      el.querySelector(`#pi-cancel-${p.id}`).addEventListener('click', e => { e.stopPropagation(); cancelRefilter(p.id) })
-      el.querySelector(`#pi-edit-btn-${p.id}`).addEventListener('click', e => { e.stopPropagation(); toggleEditPrompt(p.id) })
-      el.querySelector('[data-action="save"]').addEventListener('click', e => { e.stopPropagation(); savePrompt(p.id) })
-      el.querySelector('[data-action="cancel"]').addEventListener('click', e => { e.stopPropagation(); toggleEditPrompt(p.id) })
-      el.querySelector('.pi-edit').addEventListener('click', e => e.stopPropagation())
-      el.addEventListener('click', () => openAnchors(p.id, p.name, p.prompt))
-      container.appendChild(el)
-    })
-    // Un ré-filtrage encore en cours sur une AUTRE playlist ne doit pas
-    // disparaître juste parce que celui-ci vient de terminer et a déclenché
-    // ce rebuild — plusieurs peuvent tourner en parallèle (rien ne l'empêche
-    // côté front), donc on réaffiche l'état "actif" de tous ceux en vol après
-    // avoir reconstruit la liste, sans quoi leur barre resterait figée sur
-    // des noeuds DOM qui viennent d'être remplacés.
-    _activeRefilters.forEach((sse, id) => setRefilterUI(id, true))
-  } catch {
-    container.innerHTML = '<span class="muted-note">Erreur de chargement</span>'
-  }
-}
-
-// Plusieurs ré-filtrages peuvent tourner en même temps (un par playlist) —
-// chacun a sa propre barre de progression adressée par id, indépendante des
-// autres. Le seul plafond réel est côté serveur : gunicorn tourne avec 2
-// workers en prod, donc au-delà de 2 en vol simultanément, les suivants
-// patientent en file avant de démarrer plutôt que d'échouer.
-// Map plutôt que Set : il faut pouvoir retrouver le handle SSE d'une playlist
-// précise pour l'annuler individuellement sans toucher aux autres en vol.
-const _activeRefilters = new Map()
-
-function setRefilterUI(id, active) {
-  const btn        = document.getElementById(`pi-refilter-${id}`)
-  const progressEl = document.getElementById(`pi-progress-${id}`)
-  const barEl      = document.getElementById(`pi-progress-bar-${id}`)
-  const statusEl   = document.getElementById(`pi-status-${id}`)
-  if (btn) btn.disabled = active
-  if (progressEl) progressEl.classList.toggle('hidden', !active)
-  if (active && barEl) { barEl.className = 'progress-bar indeterminate' }
-  if (active && statusEl) statusEl.textContent = 'Connexion…'
-}
-
-async function refilterPlaylist(id, name) {
-  setRefilterUI(id, true)
-
-  const sse = runSSE({
-    url:  `${API}/playlists/${id}/refilter`,
-    body: {},
-    onStatus: msg => {
-      const statusEl = document.getElementById(`pi-status-${id}`)
-      if (statusEl) statusEl.textContent = msg
-    },
-    onProgress: (done, total, phase) => {
-      const barEl = document.getElementById(`pi-progress-bar-${id}`)
-      if (barEl) {
-        barEl.className   = 'progress-bar'
-        barEl.style.width = total > 0 ? Math.round((done / total) * 100) + '%' : '0%'
-      }
-      if (phase === 'context') {
-        const statusEl = document.getElementById(`pi-status-${id}`)
-        if (statusEl) statusEl.textContent = `Analyse des morceaux — ${done}/${total}`
-      }
-    },
-    onDone: data => {
-      _activeRefilters.delete(id)
-      const r = data.result || {}
-      toast(r.removed ? `« ${name} » — ${r.removed} morceau(x) retiré(s)` : `« ${name} » — rien à changer`, 'ok')
-      loadPlaylists()
-      loadHistory()
-    },
-    onError: err => {
-      _activeRefilters.delete(id)
-      setRefilterUI(id, false)
-      toast(err, 'err')
-    },
-  })
-  _activeRefilters.set(id, sse)
-}
-
-function cancelRefilter(id) {
-  const sse = _activeRefilters.get(id)
-  if (!sse) return
-  sse.cancel()
-  _activeRefilters.delete(id)
-  setRefilterUI(id, false)
-  toast('Ré-filtrage annulé', 'ok')
-}
-
-function toggleEditPrompt(id) {
-  document.getElementById(`pi-edit-${id}`).classList.toggle('open')
-  document.getElementById(`pi-field-${id}`).classList.remove('error')
-  document.getElementById(`pi-source-field-${id}`)?.classList.remove('error')
-}
-
-async function savePrompt(id) {
-  const prompt   = document.getElementById(`pi-input-${id}`).value.trim()
-  const sourceId = document.getElementById(`pi-source-${id}`).value.trim()
-  document.getElementById(`pi-source-field-${id}`).classList.remove('error')
-  if (!prompt) { document.getElementById(`pi-field-${id}`).classList.add('error'); return }
-  try {
-    const res  = await fetch(`${API}/playlists/${id}/prompt`, {
-      method: 'PUT', headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ prompt, source_id: sourceId }),
-    })
-    const data = await res.json().catch(() => null)
-    if (res.ok) {
-      document.getElementById(`pi-prompt-${id}`).textContent = prompt
-      toggleEditPrompt(id)
-      toast('Prompt mis à jour', 'ok')
-      loadPlaylists()
-    } else if (res.status === 404) {
-      document.getElementById(`pi-source-field-${id}`).classList.add('error')
-    } else {
-      toast(data?.error || 'Erreur lors de la mise à jour du prompt', 'err')
-    }
-  } catch (e) { toast(e.message, 'err') }
-}
-
-// ── History ──────────────────────────────────────────────────────────────
-let _allHistory       = []
-let _historyLimit     = 10
-let _hideEmptySyncs   = true
-const HISTORY_LIMITS  = [10, 20, 40, null] // null = tout
-
-async function loadHistory() {
-  try {
-    const res  = await fetch(`${API}/history`, { headers: authHeaders() })
-    const data = await res.json()
-    _allHistory = (res.ok && data.data?.length) ? data.data : []
-  } catch {
-    _allHistory = []
-  }
-  await ensureCachedPlaylists() // pour retrouver la cover de chaque entrée par playlist_id
-  renderHistory()
-}
-
-function onToggleHideEmptySyncs(checked) {
-  _hideEmptySyncs = checked
-  renderHistory()
-}
-
-function _isEmptySync(h) {
-  return h.action === 'sync' && !(h.selected_songs || 0) && !(h.removed_songs || 0)
-}
-
-function renderHistory() {
-  const container = document.getElementById('history-list')
-  const bar       = document.getElementById('history-limit-bar')
-  const visible   = _hideEmptySyncs ? _allHistory.filter(h => !_isEmptySync(h)) : _allHistory
-
-  if (visible.length > 10) {
-    bar.innerHTML = HISTORY_LIMITS.map(n => {
-      const label  = n === null ? 'Tout' : n
-      const active = n === _historyLimit ? ' active' : ''
-      return `<button class="limit-btn${active}" onclick="setHistoryLimit(${n})">${label}</button>`
-    }).join('')
-  } else {
-    bar.innerHTML = ''
-  }
-
-  if (!visible.length) {
-    container.innerHTML = `
-      <div class="empty-state">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-        <span>${_allHistory.length
-          ? 'Rien à afficher — que des sync sans changement, masquées.'
-          : "Aucune activité pour l'instant.<br/>Génère ta première playlist pour la voir ici."}</span>
-      </div>`
-    return
-  }
-
-  const items = _historyLimit === null ? visible : visible.slice(0, _historyLimit)
-  container.innerHTML = ''
-  items.forEach(h => {
-    const isGen   = h.action === 'generate'
-    const isMerge = h.action === 'merge'
-    const name    = h.playlist_name || h.playlist_id || '—'
-    const count   = isGen ? `${h.selected_songs}/${h.checked_songs}`
-      : isMerge ? `+${h.selected_songs||0}`
-      : `+${h.selected_songs||0} / -${h.removed_songs||0}`
-    const detail  = isGen ? (h.prompt || '')
-      : isMerge ? `fusion depuis « ${h.prompt||'?'} » — ${h.checked_songs||0} vérifiés`
-      : `sync — ${h.checked_songs||0} vérifiés`
-    const title   = isGen ? `IA-${name}` : name
-    const cover  = _cachedPlaylists.find(p => p.id === h.playlist_id)?.cover_url
-
-    const el = document.createElement('div')
-    el.className = 'history-item clickable'
-    el.innerHTML = `
-      ${coverThumb(cover, 'hi-cover')}
-      <div class="hi-body">
-        <div class="hi-top">
-          <span class="hi-name">${isGen ? 'IA-' : ''}${esc(name)}</span>
-          <span class="hi-count mono">${count}</span>
-        </div>
-        <p class="hi-detail">${esc(detail)}</p>
-        <p class="hi-date">${formatDate(h.created_at)}</p>
-      </div>`
-    el.addEventListener('click', () => openDecisions(h.id, title, detail))
-    container.appendChild(el)
-  })
-}
-
-function setHistoryLimit(n) {
-  _historyLimit = n
-  renderHistory()
-}
-
-// ── Bottom sheet (decisions & anchors) ──────────────────────────────────
-const ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'
-const ICON_X     = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>'
-
-let _sheetMode  = 'decisions' // 'decisions' | 'anchors'
-let _sheetItems = []
-const _decisionsCache = new Map() // history_id -> decisions[]
-const _anchorsCache   = new Map() // playlist_id -> { anchors, source_id }
-
-function openSheet(title, subtitle) {
-  document.getElementById('decisions-title').textContent = title
-  document.getElementById('decisions-subtitle').textContent = subtitle || ''
-  document.getElementById('decisions-search').value = ''
-  document.getElementById('decisions-overlay').classList.add('open')
-  document.querySelector('.screens')?.classList.add('locked')
-}
-
-function closeSheet() {
-  document.getElementById('decisions-overlay').classList.remove('open')
-  document.querySelector('.screens')?.classList.remove('locked')
-}
-
-async function openDecisions(historyId, title, subtitle) {
-  _sheetMode = 'decisions'
-  openSheet(title, subtitle)
-  const body = document.getElementById('decisions-body')
-
-  if (_decisionsCache.has(historyId)) {
-    _sheetItems = _decisionsCache.get(historyId)
-    renderSheetBody(_sheetItems)
-    return
-  }
-  body.innerHTML = '<span class="muted-note">Chargement…</span>'
-  try {
-    const res  = await fetch(`${API}/history/${historyId}/decisions`, { headers: authHeaders() })
-    const data = await res.json()
-    if (!res.ok || !data.data?.length) {
-      _sheetItems = []
-      body.innerHTML = '<div class="empty-state"><span>Aucun détail enregistré pour cette entrée.</span></div>'
-      return
-    }
-    _sheetItems = data.data
-    _decisionsCache.set(historyId, _sheetItems)
-    renderSheetBody(_sheetItems)
-  } catch {
-    body.innerHTML = '<div class="empty-state"><span>Erreur de chargement</span></div>'
-  }
-}
-
-async function openAnchors(playlistId, name, prompt) {
-  _sheetMode = 'anchors'
-  openSheet(name, prompt || '')
-  const body = document.getElementById('decisions-body')
-
-  const fill = ({ anchors, source_id }) => {
-    _sheetItems = anchors || []
-    const label = source_id === 'liked' ? 'Titres likés' : (source_id ? 'Playlist source' : null)
-    document.getElementById('decisions-subtitle').textContent = [prompt, label].filter(Boolean).join(' · ')
-    renderSheetBody(_sheetItems)
-  }
-
-  if (_anchorsCache.has(playlistId)) { fill(_anchorsCache.get(playlistId)); return }
-  body.innerHTML = '<span class="muted-note">Chargement…</span>'
-  try {
-    const res  = await fetch(`${API}/playlists/${playlistId}/anchors`, { headers: authHeaders() })
-    const data = await res.json()
-    if (!res.ok) { body.innerHTML = '<div class="empty-state"><span>Erreur de chargement</span></div>'; return }
-    _anchorsCache.set(playlistId, data.data)
-    fill(data.data)
-  } catch {
-    body.innerHTML = '<div class="empty-state"><span>Erreur de chargement</span></div>'
-  }
-}
-
-const ANCHORS_BANNER = `<div class="sheet-banner">Morceaux donnés en <strong>référence</strong> à GPT pour créer cette playlist — pas la liste complète de ses titres.</div>`
-
-function renderSheetBody(list) {
-  const body = document.getElementById('decisions-body')
-  if (!list.length) {
-    body.innerHTML = _sheetMode === 'anchors'
-      ? ANCHORS_BANNER + '<div class="empty-state"><span>Aucune ancre n\'a été utilisée pour cette playlist.</span></div>'
-      : '<div class="empty-state"><span>Aucun résultat</span></div>'
-    return
-  }
-  body.innerHTML = _sheetMode === 'anchors'
-    ? ANCHORS_BANNER + list.map(t => `
-        <div class="decision-row">
-          ${coverThumb(t.cover_url, 'd-cover')}
-          <div class="d-body">
-            <div class="d-title">${esc(t.title)}</div>
-            <div class="d-reason">${esc(t.artists || '')}</div>
-          </div>
-        </div>`).join('')
-    : list.map(d => `
-        <div class="decision-row ${d.include ? 'include' : 'exclude'}">
-          ${coverThumb(d.cover_url, 'd-cover')}
-          <span class="d-mark">${d.include ? ICON_CHECK : ICON_X}</span>
-          <div class="d-body">
-            <div class="d-title">${esc(d.title)}</div>
-            <div class="d-reason">${esc(d.reason || '')}</div>
-          </div>
-        </div>`).join('')
-}
-
-function filterSheet(query) {
-  const q = query.trim().toLowerCase()
-  renderSheetBody(q ? _sheetItems.filter(d => d.title.toLowerCase().includes(q)) : _sheetItems)
-}
-
-// Drag-to-dismiss (grab handle or header)
-;(function setupSheetDrag() {
-  const sheet = document.querySelector('.sheet')
-  const grips = document.querySelectorAll('.sheet-handle, .sheet-head')
-  if (!sheet || !grips.length) return
-  let startY = 0, dy = 0, dragging = false
-
-  grips.forEach(grip => {
-    grip.addEventListener('touchstart', e => {
-      dragging = true; startY = e.touches[0].clientY; dy = 0
-      sheet.style.transition = 'none'
-    }, { passive: true })
-
-    grip.addEventListener('touchmove', e => {
-      if (!dragging) return
-      dy = Math.max(0, e.touches[0].clientY - startY)
-      sheet.style.transform = `translate(-50%, ${dy}px)`
-    }, { passive: true })
-
-    grip.addEventListener('touchend', () => {
-      dragging = false
-      sheet.style.transition = ''
-      sheet.style.transform = ''
-      if (dy > 90) closeSheet()
-    })
-  })
+const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
+const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'deep_cut', 'new_artist']
+const STATUS_FR = { normal: 'Normal', deepen: 'À approfondir', favorite: 'Favori', must: 'Incontournable', avoid: 'À éviter' }
+const CTX_FR = { focus: 'Travail', drive: 'Voiture', workout: 'Sport', chill: 'Détente', social: 'Invités', party: 'Fête', commute: 'Trajet', morning: 'Matin' }
+
+const S = { status: null, questions: null, answers: {}, qIndex: 0, prepJob: null, genJob: null, vocab: null, libTab: 'track', screen: 'today' }
+
+// ── utils ────────────────────────────────────────────────────────────────
+const $ = (id) => document.getElementById(id)
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
+const mins = (ms) => Math.round((ms || 0) / 60000)
+const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+
+;(function captureToken() {
+  const m = location.hash.match(/token=([^&]+)/)
+  if (m) { localStorage.setItem(TOKEN_KEY, decodeURIComponent(m[1])); history.replaceState({}, '', location.pathname) }
 })()
 
-// ── Helpers ──────────────────────────────────────────────────────────────
-function formatDate(iso) {
-  if (!iso) return '—'
-  const d   = new Date(iso)
-  const now = new Date()
-  const time = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
-  const sameDay = d.toDateString() === now.toDateString()
-  const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1)
-  if (sameDay) return `Aujourd'hui ${time}`
-  if (d.toDateString() === yesterday.toDateString()) return `Hier ${time}`
-  return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' }) + ` ${time}`
+async function api(path, opts = {}) {
+  const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem(TOKEN_KEY) || ''}` }
+  const res = await fetch(API + path, { ...opts, headers, body: opts.body ? JSON.stringify(opts.body) : undefined })
+  let data = {}
+  try { data = await res.json() } catch {}
+  if (res.status === 401) { localStorage.removeItem(TOKEN_KEY); showLogin(); throw new Error('Session expirée') }
+  if (!res.ok || data.error) throw new Error(data.error || `Erreur ${res.status}`)
+  return data.data
 }
 
-const params = new URLSearchParams(window.location.search)
-if (params.get('error')) {
-  const err = params.get('error')
-  const messages = {
-    auth_failed: 'La connexion à Spotify a échoué. Réessaie.',
+function toast(msg, err = false) {
+  const el = document.createElement('div')
+  el.className = 'toast' + (err ? ' err' : '')
+  el.textContent = msg
+  $('toasts').appendChild(el)
+  setTimeout(() => el.remove(), 4000)
+}
+
+function openSheet(html) { $('sheet-body').innerHTML = html; $('sheet').classList.remove('hidden'); $('sheet-backdrop').classList.remove('hidden'); $('sheet').scrollTop = 0 }
+function closeSheet() { $('sheet').classList.add('hidden'); $('sheet-backdrop').classList.add('hidden') }
+
+// ── boot ─────────────────────────────────────────────────────────────────
+function showLogin() { $('view-loading').classList.add('hidden'); $('app').classList.add('hidden'); $('view-login').classList.remove('hidden') }
+function login() { location.href = `${API}/auth/login` }
+
+async function boot() {
+  if (!localStorage.getItem(TOKEN_KEY)) return showLogin()
+  const slow = setTimeout(() => { $('loading-text').textContent = 'Le serveur se réveille (jusqu\'à 1 min)…' }, 3500)
+  try {
+    await api('/auth/me')
+    $('view-loading').classList.add('hidden')
+    $('app').classList.remove('hidden')
+    await refreshStatus()
+    renderToday()
+    maybeStartPrep()
+    loadQuestions()
+  } catch (e) {
+    if (localStorage.getItem(TOKEN_KEY)) { $('loading-text').textContent = 'Serveur injoignable — réessaie dans un instant.'; setTimeout(boot, 4000) }
+  } finally { clearTimeout(slow) }
+}
+
+async function refreshStatus() {
+  S.status = await api(`/api/status?day=${today()}`)
+  return S.status
+}
+
+function go(name) {
+  S.screen = name
+  document.querySelectorAll('.screen').forEach(s => s.classList.add('hidden'))
+  $(`screen-${name}`).classList.remove('hidden')
+  document.querySelectorAll('.bottom-nav button').forEach(b => b.classList.toggle('active', b.dataset.screen === name))
+  window.scrollTo(0, 0)
+  if (name === 'today') renderToday()
+  if (name === 'library') renderLibrary()
+  if (name === 'history') renderHistory()
+  if (name === 'settings') renderSettings()
+}
+
+// ── jobs ─────────────────────────────────────────────────────────────────
+async function pollJob(id, onUpdate) {
+  for (;;) {
+    let j
+    try { j = await api(`/api/jobs/${id}`) } catch (e) { await sleep(3000); continue }
+    onUpdate && onUpdate(j)
+    if (j.status !== 'running') return j
+    if (j.stale) return { ...j, status: 'error', error: 'Tâche interrompue (redémarrage serveur) — relance-la.' }
+    await sleep(1500)
   }
-  toast(messages[err] || `Erreur Spotify : ${err}`, 'err')
-  history.replaceState({}, '', '/')
 }
 
-checkAuth()
+function isLibraryReady() {
+  const c = S.status?.counts
+  return c && c.liked > 0 && c.classified_liked / c.liked >= 0.9
+}
+
+async function maybeStartPrep(force = false) {
+  const last = S.status?.last_prep ? new Date(S.status.last_prep) : null
+  const fresh = last && (Date.now() - last.getTime()) < 45 * 60 * 1000
+  if (!force && fresh && isLibraryReady() && !S.status.prep_job) return
+  try {
+    const { job_id } = await api('/api/prep', { method: 'POST', body: { force } })
+    S.prepJob = { id: job_id, message: 'Préparation…' }
+    updatePrepPill()
+    const j = await pollJob(job_id, (j) => { S.prepJob = j; updatePrepPill(); if (!isLibraryReady() && S.screen === 'today' && !S.genJob) renderPrepCard() })
+    S.prepJob = null
+    updatePrepPill()
+    if (j.status === 'error') toast('Préparation : ' + (j.error || 'erreur'), true)
+    await refreshStatus()
+    if (S.screen === 'today' && !S.genJob) renderToday()
+  } catch (e) { toast(e.message, true) }
+}
+
+function updatePrepPill() {
+  const p = $('prep-pill')
+  if (!S.prepJob) { p.classList.add('hidden'); return }
+  p.classList.remove('hidden')
+  p.innerHTML = `<span class="spinner"></span>${isLibraryReady() ? 'mise à jour' : 'analyse'}`
+}
+
+// ── Aujourd'hui ──────────────────────────────────────────────────────────
+async function loadQuestions() {
+  try {
+    S.questions = await api(`/api/today?day=${today()}&hour=${new Date().getHours()}`)
+    const d = S.questions.defaults || {}
+    S.answers = { contexts: [...(d.contexts || [])], vibe: d.vibe || 'auto', discovery: d.discovery || 'balanced', universes: [...(d.universes || [])], free_text: '' }
+    if (S.screen === 'today' && !S.inQuestions && !S.genJob) renderToday()
+  } catch (e) { console.warn(e) }
+}
+
+function renderPrepCard() {
+  const el = $('screen-today')
+  const c = S.status?.counts || {}
+  const j = S.prepJob || {}
+  const p = j.progress || {}
+  const pct = p.total ? Math.round(100 * (p.done || 0) / p.total) : (c.liked ? Math.round(100 * c.classified_liked / c.liked) : 5)
+  el.innerHTML = `
+    <h2>On fait connaissance</h2>
+    <p class="muted">Première analyse de ta bibliothèque : likes, albums, écoutes, puis chaque morceau est classé (ambiance, énergie, contextes…). Ça prend quelques minutes, une seule fois — tu peux fermer l'app, ça reprendra où ça s'est arrêté.</p>
+    <div class="card">
+      <div class="row"><span class="spinner"></span><span class="grow small">${esc(j.message || 'Préparation…')}</span></div>
+      <div class="progress"><div style="width:${pct}%"></div></div>
+      <div class="small muted mono">${c.classified_liked || 0} / ${c.liked || '?'} likes classés</div>
+    </div>
+    ${c.classified_liked >= 30 ? `<button class="btn block" onclick="forceToday()">Générer quand même avec ce qui est prêt</button>` : ''}`
+}
+
+function forceToday() { S.forceReady = true; renderToday() }
+
+function renderToday() {
+  const el = $('screen-today')
+  if (S.genJob) return renderGenerating()
+  if (S.inQuestions) return renderQuestion()
+  const st = S.status
+  if (!st) return
+  if (!isLibraryReady() && !S.forceReady && !(st.generation)) return renderPrepCard()
+  const scopeBanner = st.missing_scopes?.length ? `
+    <div class="card accent small">Nouvelles autorisations Spotify nécessaires (historique d'écoute, tops). <a href="#" onclick="login();return false">Se reconnecter</a></div>` : ''
+  const gen = st.generation
+  const q = S.questions
+  const greet = q?.greeting || 'Salut !'
+  if (gen && gen.summary) {
+    el.innerHTML = `${scopeBanner}<h2>${esc(greet)}</h2><p class="muted small">${new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}</p><div id="today-playlists"></div>`
+    renderTodayPlaylists()
+    return
+  }
+  const d = q?.defaults || {}
+  const autoCtx = (d.contexts || []).map(c => CTX_FR[c] || c).join(' · ')
+  el.innerHTML = `${scopeBanner}
+    <h2>${esc(greet)}</h2>
+    <p class="muted small">${new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
+    <div class="big-choice">
+      <button class="primary" onclick="startQuestions()"><span class="t">Quelques questions</span><span class="s">${q ? q.questions.length + 1 : '…'} questions, ~30 s, tout est prérempli</span></button>
+      <button onclick="generate('auto')"><span class="t">Mode auto</span><span class="s">${autoCtx ? esc(autoCtx) : 'D\'après tes habitudes'}</span></button>
+    </div>
+    ${!isLibraryReady() ? `<p class="warn">Analyse encore en cours : ${st.counts.classified_liked}/${st.counts.liked} likes classés.</p>` : ''}
+    <p class="muted small" style="margin-top:18px">${st.counts.liked} likes · ${st.counts.pool} titres en réserve de découverte</p>`
+}
+
+// ── questions ────────────────────────────────────────────────────────────
+function startQuestions() {
+  if (!S.questions) { toast('Questions en cours de préparation…'); loadQuestions(); return }
+  S.inQuestions = true; S.qIndex = 0; renderQuestion()
+}
+
+function renderQuestion() {
+  const el = $('screen-today')
+  const qs = S.questions.questions
+  const total = qs.length + 1
+  const dots = Array.from({ length: total }, (_, i) => `<i class="${i <= S.qIndex ? 'on' : ''}"></i>`).join('')
+  if (S.qIndex >= qs.length) {
+    el.innerHTML = `<div class="qcard"><div class="dots">${dots}</div>
+      <div class="q">Autre chose à me dire ?</div>
+      <textarea id="free" placeholder="Facultatif — ex. « pas de rap aujourd'hui », « 2 h de route », « soirée jeux avec des potes »…">${esc(S.answers.free_text || '')}</textarea>
+      <div class="foot"><button class="btn" onclick="S.qIndex--;renderQuestion()">←</button>
+      <button class="btn primary grow" onclick="S.answers.free_text=$('free').value;S.inQuestions=false;generate('guided')">Générer mes playlists</button></div></div>`
+    return
+  }
+  const q = qs[S.qIndex]
+  const cur = S.answers[q.dimension]
+  const isOn = (v) => q.multi ? (cur || []).includes(v) : cur === v
+  el.innerHTML = `<div class="qcard"><div class="dots">${dots}</div>
+    <div class="q">${esc(q.text)}</div>
+    <div class="chips">${q.options.map(o => `<button class="chip ${isOn(o.value) ? 'on' : ''}" onclick="pick('${q.dimension}','${o.value}',${q.multi})">${esc(o.label)}</button>`).join('')}</div>
+    ${q.dimension === 'contexts' ? '<p class="muted small" style="margin-top:12px">Une playlist par contexte, 4 max.</p>' : ''}
+    ${q.dimension === 'universes' ? '<p class="muted small" style="margin-top:12px">Aucun = laisse faire. Simple préférence : le contexte passe avant.</p>' : ''}
+    <div class="foot">
+      ${S.qIndex > 0 ? `<button class="btn" onclick="S.qIndex--;renderQuestion()">←</button>` : `<button class="btn" onclick="S.inQuestions=false;renderToday()">✕</button>`}
+      <button class="btn primary grow" onclick="nextQ()">Suivant</button>
+    </div></div>`
+}
+
+function pick(dim, val, multi) {
+  if (multi) {
+    const arr = S.answers[dim] || []
+    S.answers[dim] = arr.includes(val) ? arr.filter(x => x !== val) : [...arr, val]
+    if (dim === 'contexts' && S.answers[dim].length > 4) { S.answers[dim].shift(); toast('4 playlists maximum') }
+  } else S.answers[dim] = val
+  renderQuestion()
+}
+
+function nextQ() {
+  const q = S.questions.questions[S.qIndex]
+  if (q.dimension === 'contexts' && !(S.answers.contexts || []).length) { toast('Choisis au moins un contexte'); return }
+  S.qIndex++; renderQuestion()
+}
+
+// ── génération ───────────────────────────────────────────────────────────
+async function generate(mode, context = null) {
+  try {
+    const body = { day: today(), mode, context }
+    if (mode === 'guided') body.answers = S.answers
+    const { job_id } = await api('/api/generate', { method: 'POST', body })
+    S.genJob = { id: job_id, message: 'C\'est parti…' }
+    if (S.screen !== 'today') go('today'); else renderGenerating()
+    const j = await pollJob(job_id, (j) => { S.genJob = j; if (S.screen === 'today') renderGenerating() })
+    S.genJob = null
+    if (j.status === 'error') toast(j.error || 'Erreur de génération', true)
+    else if (j.result?.errors?.length) j.result.errors.forEach(e => toast(e, true))
+    await refreshStatus()
+    renderToday()
+  } catch (e) { S.genJob = null; toast(e.message, true); renderToday() }
+}
+
+function renderGenerating() {
+  $('screen-today').innerHTML = `<h2>Je compose…</h2>
+    <div class="card"><div class="row"><span class="spinner"></span><span class="grow">${esc(S.genJob?.message || '…')}</span></div></div>`
+}
+
+function mixBar(mix) {
+  const tot = Object.values(mix || {}).reduce((a, b) => a + b, 0) || 1
+  return `<div class="mixbar">${CAT_ORDER.filter(c => mix?.[c]).map(c => `<span style="width:${100 * mix[c] / tot}%;background:var(--c-${c})"></span>`).join('')}</div>
+    <div class="legend">${CAT_ORDER.filter(c => mix?.[c]).map(c => `<span><i style="background:var(--c-${c})"></i>${CAT_FR[c]} ${mix[c]}</span>`).join('')}</div>`
+}
+
+async function renderTodayPlaylists() {
+  const box = $('today-playlists')
+  const gen = S.status.generation
+  const sum = gen.summary || {}
+  let pls = []
+  try { pls = await api(`/api/playlists?day=${today()}`) } catch (e) { toast(e.message, true) }
+  const extra = []
+  if (sum.free_summary) extra.push(`<div class="small muted">Compris : « ${esc(sum.free_summary)} »</div>`)
+  ;(sum.unplaced_musts || []).forEach(m => extra.push(`<div class="small muted">Incontournable non placé : ${esc(m.label)} — ${esc(m.reason)}</div>`))
+  ;(sum.errors || []).forEach(e => extra.push(`<div class="err">${esc(e)}</div>`))
+  box.innerHTML = pls.map(p => `
+    <div class="card pl">
+      <div class="row between"><div class="grow"><div class="name">${esc(p.name.split(' — ')[0])}</div>
+        <div class="small muted">${mins(p.duration_ms)} min · ${p.count} titres${p.regen_count ? ` · régénérée ${p.regen_count}×` : ''}</div></div>
+        <a class="btn small primary" href="https://open.spotify.com/playlist/${p.spotify_id}" target="_blank" rel="noopener">Écouter</a></div>
+      ${mixBar(p.mix)}
+      ${(p.warnings || []).map(w => `<div class="warn">${esc(w)}</div>`).join('')}
+      ${(p.musts || []).length ? `<div class="small muted" style="margin-top:6px">★ ${p.musts.map(m => esc(m.label)).join(', ')}</div>` : ''}
+      <div class="row" style="margin-top:12px">
+        <button class="btn small" onclick="showPlaylist('${p.spotify_id}')">Détail & pourquoi</button>
+        <button class="btn small ghost" onclick="regen('${p.context}')">↻ Régénérer</button>
+      </div>
+    </div>`).join('') + (extra.length ? `<div class="card stack">${extra.join('')}</div>` : '') + `
+    <div class="row" style="margin-top:6px">
+      <button class="btn small grow" onclick="startQuestions()">Changer mes réponses</button>
+      <button class="btn small grow" onclick="regenAll()">↻ Tout régénérer</button>
+    </div>`
+}
+
+function regen(ctx) { if (confirm('Régénérer cette playlist ? Son contenu sera remplacé.')) generate('again', ctx) }
+function regenAll() { if (confirm('Régénérer toutes les playlists du jour avec les mêmes réponses ?')) generate('again') }
+
+async function showPlaylist(id) {
+  openSheet('<div class="row"><span class="spinner"></span>Chargement…</div>')
+  const all = await api(`/api/playlists?day=${today()}&detail=1`)
+  const p = all.find(x => x.spotify_id === id)
+  if (!p) return closeSheet()
+  openSheet(`<h3 style="margin-top:0">${esc(p.name)}</h3>
+    <div class="small muted">Thème : ${esc(p.theme)} · ${p.pool_size} titres compatibles disponibles</div>
+    ${mixBar(p.mix)}
+    <div class="small muted" style="margin:6px 0 10px">Cibles : ${Object.entries(p.targets || {}).map(([k, v]) => `${CAT_FR[k]} ${Math.round(v * 100)}%`).join(' · ')}</div>
+    ${p.tracks.map(trackRow).join('')}`)
+}
+
+function trackRow(t) {
+  const why = t.cat ? `fit ${t.fit} · cohérence ${t.coh} · score ${t.util}${t.reason ? ' · ' + t.reason : ''}${t.prio && t.prio !== 'normal' ? ' · ' + STATUS_FR[t.prio] : ''}` : ''
+  return `<div class="track" onclick="showTrack('${t.id}')">
+    ${t.cover ? `<img src="${esc(t.cover)}" loading="lazy" alt="">` : '<div class="ph"></div>'}
+    <div class="grow"><div class="tt">${esc(t.name)}</div><div class="ta">${esc((t.artists || []).join(', '))}${t.subgenre ? ' · ' + esc(t.subgenre) : ''}</div>
+    ${why ? `<div class="why">${esc(why)}</div>` : ''}</div>
+    ${t.cat ? `<span class="badge" style="background:var(--c-${t.cat})">${CAT_FR[t.cat].split(',')[0]}</span>` : ''}
+  </div>`
+}
+
+// ── fiche morceau ────────────────────────────────────────────────────────
+async function getVocab() { if (!S.vocab) S.vocab = await api('/api/vocab'); return S.vocab }
+
+async function showTrack(id) {
+  openSheet('<div class="row"><span class="spinner"></span>Chargement…</div>')
+  try {
+    const [t, v] = await Promise.all([api(`/api/track/${id}`), getVocab()])
+    const f = t.features || {}
+    const opts = {
+      family: v.families, family2: ['none', ...v.families], energy: [1, 2, 3, 4, 5], valence: [1, 2, 3, 4, 5], heaviness: [1, 2, 3, 4, 5],
+      danceability: [1, 2, 3, 4, 5], tempo: v.tempos, vocals: v.vocals, lyrics_focus: [0, 1, 2], texture: v.textures,
+    }
+    const FEAT_FR = { family: 'Famille', family2: 'Famille 2', energy: 'Énergie', valence: 'Luminosité', heaviness: 'Lourdeur', danceability: 'Dansant', tempo: 'Tempo perçu', vocals: 'Voix', lyrics_focus: 'Importance paroles', texture: 'Texture' }
+    const featRows = Object.keys(opts).filter(k => f[k]).map(k => {
+      const m = f[k]
+      return `<div class="feat"><div><div class="small">${FEAT_FR[k]}</div><div class="src ${m.source}">${m.source} · ${Math.round(m.confidence * 100)}%${m.source !== 'ai' ? ` · IA : ${esc(m.ai_value)}` : ''}</div></div>
+        <div class="row"><select onchange="setFeature('${id}','${k}',this.value)">${opts[k].map(o => `<option ${String(o) === String(m.value) ? 'selected' : ''}>${o}</option>`).join('')}</select>
+        ${m.source === 'ai' ? `<button class="btn small ghost" title="Confirmer" onclick="setFeature('${id}','${k}','${m.value}',true)">✓</button>` : `<button class="btn small ghost" title="Revenir à l'IA" onclick="resetFeature('${id}','${k}')">↺</button>`}</div></div>`
+    }).join('')
+    const ex = t.explain || {}
+    const ctxRows = Object.entries(ex.contexts || {}).map(([c, r]) => {
+      const human = f['ctx:' + c]
+      return `<div class="feat"><div><div class="small">${v.contexts[c]}</div><div class="src ${human ? human.source : ''}">fit ${r.fit} · ${r.status}${r.veto ? ' · ' + esc(r.veto) : ''}</div></div>
+        <select onchange="setFeature('${id}','ctx:${c}',parseInt(this.value))">${[0, 1, 2, 3].map(o => `<option value="${o}" ${o === (human ? human.value : f.contexts?.value?.[c]) ? 'selected' : ''}>${['Non', 'Possible', 'Bien', 'Idéal'][o]}</option>`).join('')}</select></div>`
+    }).join('')
+    openSheet(`
+      <div class="row">${t.cover ? `<img src="${esc(t.cover)}" style="width:64px;height:64px;border-radius:8px">` : ''}
+        <div class="grow"><h3 style="margin:0">${esc(t.name)}</h3><div class="muted small">${esc(t.artists.join(', '))} · ${esc(t.album || '')}</div></div></div>
+      <div class="kv" style="margin-top:12px">
+        <span class="k">Statut</span><span>${t.liked ? `Liké le ${t.added_at?.slice(0, 10)}` : t.discovery ? `Découverte — ${esc(t.discovery.reason || t.discovery.source)}` : 'Hors bibliothèque'}</span>
+        ${ex.category ? `<span class="k">Catégorie</span><span>${CAT_FR[ex.category]}</span>` : ''}
+        ${t.wave ? `<span class="k">Vague</span><span>${t.wave.start} → ${t.wave.end} (${t.wave.size} titres, poids ${t.wave.weight})</span>` : ''}
+        <span class="k">Priorité</span><span>${STATUS_FR[ex.priority?.[0] || 'normal']}${ex.priority?.[1] ? ` (niveau ${ex.priority[1]})` : ''}</span>
+        ${t.enrich?.bpm ? `<span class="k">BPM (Deezer)</span><span>${Math.round(t.enrich.bpm)}</span>` : ''}
+        ${t.enrich?.language ? `<span class="k">Langue</span><span>${esc(t.enrich.language)}</span>` : ''}
+        ${t.enrich?.instrumental === 1 ? `<span class="k">Paroles</span><span>Instrumental (confirmé)</span>` : ''}
+        <span class="k">Écoutes</span><span>${t.plays.length ? t.plays.length + ' récentes, dernière le ' + t.plays[0].slice(0, 10) : 'aucune remontée'}</span>
+        <span class="k">Proposé</span><span>${t.proposals.length ? t.proposals.length + ' fois, dernière ' + t.proposals[0].day : 'jamais'}</span>
+        ${ex.blocked ? `<span class="k">Bloqué</span><span class="err">${esc(ex.blocked)}</span>` : ''}
+      </div>
+      <h3>Priorité personnelle</h3>
+      <div class="chips">${['track', 'album', 'artist'].map(sc => `<button class="chip" onclick="pickStatus('${sc}','${sc === 'track' ? id : sc === 'album' ? t.album_id : t.artist_ids?.[0]}','${esc(sc === 'track' ? t.name : sc === 'album' ? t.album : t.artists[0]).replace(/'/g, '')}')">${{ track: 'Ce morceau', album: 'Cet album', artist: 'Cet artiste' }[sc]}…</button>`).join('')}</div>
+      ${ex.components ? `<h3>Signaux</h3><div class="why">${Object.entries(ex.components).map(([k, v]) => `${k} ${v}`).join(' · ')}</div>` : ''}
+      <h3>Contextes</h3>${ctxRows || '<p class="muted small">Pas encore classé.</p>'}
+      <h3>Caractéristiques</h3>${featRows || '<p class="muted small">Pas encore classé.</p>'}
+      <p class="muted small" style="margin-top:10px">Tes corrections priment toujours sur l'IA et ne sont jamais écrasées.</p>
+      <a class="btn block" style="margin-top:14px" href="https://open.spotify.com/track/${id}" target="_blank" rel="noopener">Ouvrir dans Spotify</a>`)
+  } catch (e) { openSheet(`<p class="err">${esc(e.message)}</p>`) }
+}
+
+async function setFeature(id, feature, value, confirm = false) {
+  if (/^\d+$/.test(String(value))) value = parseInt(value)
+  try { await api(`/api/track/${id}/feature`, { method: 'PUT', body: { feature, value, confirm } }); toast(confirm ? 'Confirmé' : 'Corrigé'); showTrack(id) } catch (e) { toast(e.message, true) }
+}
+async function resetFeature(id, feature) {
+  try { await api(`/api/track/${id}/feature`, { method: 'DELETE', body: { feature } }); showTrack(id) } catch (e) { toast(e.message, true) }
+}
+
+function pickStatus(scope, itemId, label) {
+  openSheet(`<h3 style="margin-top:0">${esc(label)}</h3><p class="muted small">Priorité au niveau ${{ track: 'du morceau', album: 'de l\'album', artist: 'de l\'artiste' }[scope]}. Le plus précis l'emporte (morceau > album > artiste).</p>
+    <div class="stack" style="margin-top:12px">${Object.entries(STATUS_FR).map(([k, v]) => `<button class="btn block" onclick="setStatus('${scope}','${itemId}','${k}','${esc(label)}')">${v}</button>`).join('')}</div>
+    <p class="muted small" style="margin-top:12px"><b>Incontournable</b> : garanti dans au moins une playlist compatible du jour, jamais forcé ailleurs. <b>À approfondir</b> : plus d'occasions d'apparaître et exploration de ses albums.</p>`)
+}
+
+async function setStatus(scope, itemId, status, label) {
+  try { await api('/api/priority', { method: 'PUT', body: { scope, item_id: itemId, status, label } }); toast(`${label} : ${STATUS_FR[status]}`); closeSheet(); if (S.screen === 'library') renderLibrary() } catch (e) { toast(e.message, true) }
+}
+
+// ── bibliothèque ─────────────────────────────────────────────────────────
+function renderLibrary() {
+  const el = $('screen-library')
+  el.innerHTML = `<h2>Bibliothèque</h2>
+    <input type="search" id="lib-q" placeholder="Chercher un morceau, artiste, album…" oninput="debouncedSearch()" />
+    <div class="tabs">${[['track', 'Morceaux'], ['artist', 'Artistes'], ['album', 'Albums']].map(([k, l]) => `<button class="${S.libTab === k ? 'on' : ''}" onclick="S.libTab='${k}';renderLibrary()">${l}</button>`).join('')}</div>
+    <div id="lib-results"></div>
+    <h3>Mes priorités</h3><div id="lib-prios" class="card"></div>
+    <h3>Vagues de likes</h3><div id="lib-waves"></div>
+    <h3>Réserve de découverte</h3><div id="lib-disc"></div>`
+  loadPriorities(); loadWaves(); loadDiscovery()
+}
+
+let _st
+function debouncedSearch() { clearTimeout(_st); _st = setTimeout(doSearch, 300) }
+async function doSearch() {
+  const q = $('lib-q').value.trim()
+  const box = $('lib-results')
+  if (q.length < 2) { box.innerHTML = ''; return }
+  const res = await api(`/api/search?kind=${S.libTab}&q=${encodeURIComponent(q)}`)
+  if (!res.length) { box.innerHTML = '<p class="muted small">Rien trouvé.</p>'; return }
+  box.innerHTML = `<div class="card">${res.map(r => {
+    if (S.libTab === 'track') return `<div class="track" onclick="showTrack('${r.id}')">${r.cover ? `<img src="${esc(r.cover)}" loading="lazy">` : '<div class="ph"></div>'}<div class="grow"><div class="tt">${esc(r.name)}</div><div class="ta">${esc(r.artists.join(', '))}${r.liked ? '' : ' · découverte'}</div></div><span class="status-pill ${r.status}">${STATUS_FR[r.status]}</span></div>`
+    const label = r.name.replace(/'/g, '')
+    return `<div class="track" onclick="pickStatus('${S.libTab}','${r.id}','${esc(label)}')">${(r.image || r.cover) ? `<img src="${esc(r.image || r.cover)}" loading="lazy">` : '<div class="ph"></div>'}<div class="grow"><div class="tt">${esc(r.name)}</div><div class="ta">${esc((r.genres || r.artists || []).slice(0, 3).join(', '))}</div></div><span class="status-pill ${r.status}">${STATUS_FR[r.status]}</span></div>`
+  }).join('')}</div>`
+}
+
+async function loadPriorities() {
+  const rows = await api('/api/priorities')
+  $('lib-prios').innerHTML = rows.length ? rows.map(r => `<div class="list-item"><div class="grow"><div class="small">${esc(r.label || r.item_id)}</div><div class="src">${r.scope}</div></div>
+    <button class="status-pill ${r.status}" onclick="pickStatus('${r.scope}','${r.item_id}','${esc((r.label || r.item_id).replace(/'/g, ''))}')">${STATUS_FR[r.status]}</button></div>`).join('')
+    : '<p class="muted small">Aucune. Cherche un artiste (ex. Hans Zimmer) pour le marquer incontournable, à approfondir…</p>'
+}
+
+async function loadWaves() {
+  const ws = await api('/api/waves')
+  $('lib-waves').innerHTML = ws.slice(0, 10).map(w => `<details class="card"><summary class="row between"><div><b>${w.start === w.end ? w.start : w.start + ' → ' + w.end}</b><div class="small muted">${w.size} titres · il y a ${Math.round(w.age_days)} j</div></div>
+    <div class="mono small">poids ${w.weight}</div></summary>${(w.sample || []).map(trackRow).join('')}</details>`).join('') || '<p class="muted small">Pas encore de likes analysés.</p>'
+}
+
+async function loadDiscovery() {
+  const d = await api('/api/discovery')
+  const SRC = { saved_album: 'Albums enregistrés', deepen: 'À approfondir', artist_top: 'Titres phares', similar_artist: 'Artistes proches', ai_bridge: 'Passerelles IA' }
+  const agg = {}
+  d.counts.forEach(c => { agg[c.source] = agg[c.source] || {}; agg[c.source][c.status] = c.n })
+  $('lib-disc').innerHTML = `<div class="card small">${Object.entries(agg).map(([s, v]) => `<div class="row between"><span>${SRC[s] || s}</span><span class="mono muted">${v.active || 0} actifs${v.adopted ? ` · ${v.adopted} adoptés ♥` : ''}${v.resting ? ` · ${v.resting} en pause` : ''}</span></div>`).join('') || 'Réserve vide pour l\'instant — elle se remplit une fois ta bibliothèque analysée.'}</div>
+    <details class="card"><summary><b>Derniers ajouts</b></summary>${d.items.filter(i => i.status === 'active').slice(0, 40).map(i => `
+      <div class="track"><div class="grow" onclick="showTrack('${i.track_id}')"><div class="tt">${esc(i.name || i.track_id)}</div><div class="ta">${esc((i.artists || []).join(', '))}</div><div class="why">${esc(i.reason || '')}</div></div>
+      <button class="btn small ghost" onclick="rejectDisc('${i.track_id}',this)">✕</button></div>`).join('')}</details>`
+}
+
+async function rejectDisc(id, btn) {
+  await api(`/api/discovery/${id}`, { method: 'DELETE' }); btn.closest('.track').remove(); toast('Retiré de la réserve')
+}
+
+// ── historique ───────────────────────────────────────────────────────────
+async function renderHistory() {
+  const el = $('screen-history')
+  el.innerHTML = '<h2>Historique</h2><div class="row"><span class="spinner"></span></div>'
+  const [h, pls] = await Promise.all([api('/api/history'), api('/api/playlists')])
+  const heard = h.proposals?.proposed ? Math.round(100 * (h.proposals.heard || 0) / h.proposals.proposed) : 0
+  const byDay = {}
+  pls.forEach(p => { (byDay[p.day] = byDay[p.day] || []).push(p) })
+  el.innerHTML = `<h2>Historique</h2>
+    <div class="card small"><div class="row between"><span>Titres proposés</span><b class="mono">${h.proposals?.proposed || 0}</b></div>
+      <div class="row between"><span>…effectivement écoutés ensuite</span><b class="mono">${heard}%</b></div>
+      <div class="row between"><span>Découvertes adoptées (likées)</span><b class="mono">${h.adopted}</b></div>
+      <p class="muted" style="margin-top:6px">« Écouté » = remonté par Spotify (≥ 30 s), pas une preuve que ça t'a plu.</p></div>
+    ${Object.entries(byDay).map(([day, ps]) => `<h3>${new Date(day + 'T12:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
+      <div class="card">${ps.map(p => `<div class="list-item"><div class="grow"><div class="small"><b>${esc(p.name.split(' — ')[0])}</b></div>
+      <div class="src">${mins(p.duration_ms)} min · ${p.count} titres · ${p.status === 'active' ? 'active' : p.status === 'expired' ? 'supprimée (rétention)' : p.status === 'replaced' ? 'remplacée' : p.status}</div></div>
+      ${p.status === 'active' ? `<a class="btn small" href="https://open.spotify.com/playlist/${p.spotify_id}" target="_blank">▶</a>` : ''}</div>`).join('')}</div>`).join('') || '<p class="muted">Rien encore.</p>'}`
+}
+
+// ── réglages ─────────────────────────────────────────────────────────────
+async function renderSettings() {
+  const el = $('screen-settings')
+  const s = await api('/api/settings')
+  const c = S.status?.counts || {}
+  el.innerHTML = `<h2>Réglages</h2>
+    <div class="card small stack">
+      <div class="row between"><span>Likes</span><b class="mono">${c.liked} (${c.classified_liked} classés)</b></div>
+      <div class="row between"><span>Réserve de découverte</span><b class="mono">${c.pool} (${c.classified_pool} classés)</b></div>
+      <div class="row between"><span>Dernière préparation</span><span class="mono">${S.status?.last_prep ? new Date(S.status.last_prep).toLocaleString('fr-FR') : '—'}</span></div>
+      <button class="btn block" onclick="maybeStartPrep(true);toast('Resynchronisation complète lancée')">Tout resynchroniser maintenant</button>
+    </div>
+    <h3>Moteur</h3>
+    <p class="muted small">Surcharges des paramètres (JSON). Vide = valeurs par défaut. Exemple : <span class="mono">{"weights": {"wave": 1.2}, "durations": {"focus": 90}}</span></p>
+    <textarea id="engine-json" class="mono" style="min-height:140px;font-size:12.5px">${esc(JSON.stringify(s.overrides, null, 2))}</textarea>
+    <div class="row" style="margin-top:8px"><button class="btn primary grow" onclick="saveEngine()">Enregistrer</button><button class="btn" onclick="$('engine-json').value='{}';saveEngine()">Réinitialiser</button></div>
+    <details class="card"><summary><b>Paramètres effectifs</b></summary><pre class="mono small" style="white-space:pre-wrap;margin-top:8px">${esc(JSON.stringify(s.effective, null, 2))}</pre></details>
+    <h3>Compte</h3>
+    <div class="row"><button class="btn grow" onclick="login()">Reconnecter Spotify</button><button class="btn grow danger" onclick="logout()">Déconnexion</button></div>
+    <p class="muted small center" style="margin-top:20px">Musester 5.0.0</p>`
+}
+
+async function saveEngine() {
+  let v
+  try { v = JSON.parse($('engine-json').value || '{}') } catch { toast('JSON invalide', true); return }
+  try { await api('/api/settings', { method: 'PUT', body: { engine: v } }); toast('Enregistré'); renderSettings() } catch (e) { toast(e.message, true) }
+}
+
+async function logout() {
+  if (!confirm('Se déconnecter ?')) return
+  try { await api('/auth/logout') } catch {}
+  localStorage.removeItem(TOKEN_KEY); showLogin()
+}
+
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'visible' && localStorage.getItem(TOKEN_KEY) && !$('app').classList.contains('hidden')) {
+    try { await refreshStatus(); if (S.screen === 'today' && !S.genJob && !S.inQuestions) renderToday() } catch {}
+  }
+})
+
+boot()

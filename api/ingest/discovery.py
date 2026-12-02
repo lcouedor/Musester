@@ -1,0 +1,318 @@
+"""Alimentation du pool de découverte (brief §9).
+
+Niveau 1 — nouveaux titres d'artistes connus :
+  · titres non likés des albums enregistrés
+  · albums des artistes/albums « à approfondir » (catalogue Spotify)
+  · titres phares (Deezer) des artistes les plus écoutés
+Niveau 2 — nouveaux artistes proches : artistes similaires Deezer des artistes
+  favoris, leurs titres phares.
+Niveau 3 — élargissement progressif : l'IA propose des artistes « passerelles »
+  dans des univers voisins (pas éloignés) de ceux que l'on écoute.
+
+Toute suggestion externe (Deezer, IA) est vérifiée sur Spotify avant usage :
+par ISRC quand on l'a (correspondance exacte), sinon par recherche avec
+contrôle strict de l'artiste et du titre normalisés — on évite ainsi les
+morceaux inexistants, les homonymes et les mauvaises versions (live, remix,
+karaoké…).
+"""
+import logging
+import random
+import re
+
+import config
+from db import fetchall, executemany, execute
+from engine.vocab import FAMILIES, UNIVERSES
+from ingest.library import store_tracks
+from services import deezer, llm
+from services.spotify import Spotify, SpotifyError
+from util import jloads, now_iso, norm, norm_title, state_get, state_set, days_since
+
+logger = logging.getLogger(__name__)
+
+_BAD_VERSION = re.compile(r"\b(live|karaoke|instrumental version|remix|acoustic version|cover|8-bit|lullaby|piano version)\b", re.I)
+
+
+def _bad_version(candidate: str, wanted: str) -> bool:
+    m = _BAD_VERSION.search(candidate or "")
+    return bool(m) and not _BAD_VERSION.search(wanted or "")
+
+
+def verify_on_spotify(sp: Spotify, artist: str, title: str, isrc: str = None):
+    """→ objet track Spotify ou None."""
+    try:
+        if isrc:
+            for t in sp.search_tracks(f"isrc:{isrc}", limit=3):
+                if any(norm(a["name"]) == norm(artist) for a in t.get("artists", [])):
+                    return t
+        for q in (f'track:"{title}" artist:"{artist}"', f"{artist} {title}"):
+            for t in sp.search_tracks(q, limit=10):
+                if not any(norm(a["name"]) == norm(artist) for a in t.get("artists", [])):
+                    continue
+                if norm_title(t["name"]) != norm_title(title):
+                    continue
+                if _bad_version(t["name"], title) or _bad_version((t.get("album") or {}).get("name"), title):
+                    continue
+                return t
+    except SpotifyError as e:
+        logger.debug("verify failed for %s - %s: %s", artist, title, e)
+    return None
+
+
+class _Pool:
+    def __init__(self, user_id):
+        self.user_id = user_id
+        self.liked = {r["track_id"] for r in fetchall(
+            "SELECT track_id FROM library WHERE user_id = ? AND removed_at IS NULL", (user_id,))}
+        self.existing = {r["track_id"] for r in fetchall(
+            "SELECT track_id FROM discovery WHERE user_id = ?", (user_id,))} | self.liked
+        # Clés artiste+titre pour repérer les autres éditions d'un morceau déjà liké
+        self.keys = set()
+        for r in fetchall("""SELECT t.name, t.artist_names FROM library l JOIN tracks t ON t.id = l.track_id
+                             WHERE l.user_id = ?""", (user_id,)):
+            names = jloads(r["artist_names"], [])
+            if names:
+                self.keys.add((norm(names[0]), norm_title(r["name"])))
+        self.rows, self.tracks = [], []
+
+    def has(self, artist: str, title: str) -> bool:
+        return (norm(artist), norm_title(title)) in self.keys
+
+    def add(self, t: dict, source: str, reason: str, seed: str, quality: float) -> bool:
+        if not t or not t.get("id") or t["id"] in self.existing:
+            return False
+        a = (t.get("artists") or [{}])[0].get("name", "")
+        key = (norm(a), norm_title(t.get("name")))
+        if key in self.keys:
+            return False
+        self.existing.add(t["id"])
+        self.keys.add(key)
+        self.tracks.append(t)
+        self.rows.append((self.user_id, t["id"], source, reason, seed, quality, now_iso()))
+        return True
+
+    def flush(self):
+        store_tracks([t for t in self.tracks if t.get("album")])
+        executemany("""INSERT INTO discovery (user_id, track_id, source, reason, seed, quality, status, added_at)
+                       VALUES (?, ?, ?, ?, ?, ?, 'active', ?) ON CONFLICT DO NOTHING""", self.rows)
+        n = len(self.rows)
+        self.rows, self.tracks = [], []
+        return n
+
+
+def _seed_artists(user_id: str, catalog: dict, n: int = 25) -> list:
+    aff = catalog["artist_aff"]
+    names = {}
+    for t in catalog["tracks"].values():
+        for aid, name in zip(t["artist_ids"], t["artist_names"]):
+            names[aid] = name
+    ranked = sorted(((a, v) for a, v in aff.items() if a in names), key=lambda x: -x[1])
+    return [(a, names[a], v) for a, v in ranked[:n]]
+
+
+def _deezer_artist_id(spotify_artist_id: str, name: str):
+    row = fetchall("SELECT deezer_id FROM artists WHERE id = ?", (spotify_artist_id,))
+    if row and row[0]["deezer_id"]:
+        return row[0]["deezer_id"]
+    for a in deezer.search_artist(name):
+        if norm(a.get("name")) == norm(name):
+            execute("UPDATE artists SET deezer_id = ? WHERE id = ?", (str(a["id"]), spotify_artist_id))
+            return str(a["id"])
+    return None
+
+
+def refresh(sp: Spotify, user_id: str, catalog: dict, job=None, budget: int = 70) -> dict:
+    rng = random.Random()
+    pool = _Pool(user_id)
+    stats = {}
+
+    def step(msg):
+        if job:
+            job.check_cancel()
+            job.update(f"Découverte : {msg}", {"step": "discovery"}, force=True)
+
+    _hygiene(user_id, catalog)
+
+    # --- 1a. albums enregistrés : titres non likés
+    step("albums enregistrés")
+    rows = fetchall("""SELECT t.id, t.name, t.artist_names, t.album_name, t.album_id FROM saved_albums s
+                       JOIN tracks t ON t.album_id = s.album_id
+                       WHERE s.user_id = ?""", (user_id,))
+    rng.shuffle(rows)
+    n = 0
+    for r in rows:
+        if n >= budget * 0.15:
+            break
+        names = jloads(r["artist_names"], [])
+        if r["id"] in pool.existing or (names and pool.has(names[0], r["name"])):
+            continue
+        # Ligne déjà en base (tracks) : on ajoute directement au pool
+        pool.existing.add(r["id"])
+        pool.rows.append((user_id, r["id"], "saved_album", f"Album enregistré « {r['album_name']} »",
+                          r["album_id"], 0.7, now_iso()))
+        n += 1
+    stats["saved_album"] = n
+
+    # --- 1b. à approfondir : explorer les albums
+    step("artistes à approfondir")
+    deepen = fetchall("""SELECT scope, item_id, label FROM priorities WHERE user_id = ? AND status = 'deepen'
+                         AND scope IN ('artist', 'album')""", (user_id,))
+    n = 0
+    rng.shuffle(deepen)
+    for d in deepen[:4]:
+        try:
+            if d["scope"] == "artist":
+                albums = sp.artist_albums(d["item_id"], limit=20)
+                rng.shuffle(albums)
+                albums = albums[:2]
+            else:
+                albums = [{"id": d["item_id"]}]
+            for al in albums:
+                full = sp.album(al["id"])
+                for t in rng.sample(full.get("tracks", {}).get("items", []),
+                                    k=min(6, len(full.get("tracks", {}).get("items", [])))):
+                    t["album"] = {k: full.get(k) for k in ("id", "name", "album_type", "release_date", "images")}
+                    if pool.add(t, "deepen", f"Exploration de « {full.get('name')} »", d["item_id"], 0.75):
+                        n += 1
+        except SpotifyError as e:
+            logger.info("deepen %s failed: %s", d["item_id"], e)
+    stats["deepen"] = n
+
+    seeds = _seed_artists(user_id, catalog)
+    known_names = {norm(name) for t in catalog["tracks"].values() if t["liked"] for name in t["artist_names"]}
+
+    # --- 1c. titres phares d'artistes connus (hors likes)
+    step("titres phares de tes artistes")
+    n = 0
+    for aid, name, _aff in rng.sample(seeds, k=min(10, len(seeds))):
+        if n >= budget * 0.25:
+            break
+        got = 0
+        sp_top = sp.artist_top_tracks(aid)
+        if sp_top is not None:
+            for st in sp_top:
+                if got >= 2:
+                    break
+                if pool.has(name, st.get("name", "")) or _bad_version(st.get("name"), ""):
+                    continue
+                if pool.add(st, "artist_top", f"Titre phare de {name}", aid, 0.65):
+                    got += 1
+                    n += 1
+            continue
+        dz = _deezer_artist_id(aid, name)
+        if not dz:
+            continue
+        for t in deezer.artist_top(dz, limit=10):
+            if got >= 2:
+                break
+            if pool.has(name, t.get("title", "")):
+                continue
+            full = deezer.track(t["id"]) or t
+            st = verify_on_spotify(sp, name, t.get("title", ""), full.get("isrc"))
+            if st and pool.add(st, "artist_top", f"Titre phare de {name}", aid, 0.65):
+                got += 1
+                n += 1
+    stats["artist_top"] = n
+
+    # --- 2. artistes similaires
+    step("artistes proches")
+    n = 0
+    for aid, name, _aff in rng.sample(seeds[:15], k=min(6, len(seeds[:15]))):
+        if n >= budget * 0.3:
+            break
+        dz = _deezer_artist_id(aid, name)
+        if not dz:
+            continue
+        rel = [a for a in deezer.related_artists(dz, limit=15) if norm(a.get("name")) not in known_names]
+        for pos, a in enumerate(rel[:8]):
+            if pos >= 3 or n >= budget * 0.3:
+                break
+            tops = deezer.artist_top(a["id"], limit=3)
+            for t in tops[:2]:
+                full = deezer.track(t["id"]) or t
+                st = verify_on_spotify(sp, a["name"], t.get("title", ""), full.get("isrc"))
+                q = 0.75 - 0.06 * pos
+                if st and pool.add(st, "similar_artist", f"Proche de {name}", aid, q):
+                    n += 1
+                    break
+    stats["similar_artist"] = n
+
+    # --- 3. élargissement par l'IA (hebdomadaire)
+    last_ai = state_get(user_id, "last_ai_discovery")
+    if not last_ai or days_since(last_ai) >= 6:
+        step("élargissement des goûts (IA)")
+        try:
+            stats["ai_bridge"] = _ai_bridges(sp, user_id, catalog, seeds, pool, known_names)
+            state_set(user_id, "last_ai_discovery", now_iso())
+        except Exception as e:
+            logger.warning("AI discovery failed: %s", e)
+
+    stats["added"] = pool.flush()
+    state_set(user_id, "last_discovery", now_iso())
+    return stats
+
+
+_AI_SCHEMA = {
+    "type": "object",
+    "properties": {"suggestions": {"type": "array", "items": {
+        "type": "object",
+        "properties": {
+            "artist": {"type": "string"},
+            "tracks": {"type": "array", "items": {"type": "string"}},
+            "bridge_from": {"type": "string"},
+            "why": {"type": "string"},
+        },
+        "required": ["artist", "tracks", "bridge_from", "why"], "additionalProperties": False}}},
+    "required": ["suggestions"], "additionalProperties": False,
+}
+
+_AI_SYSTEM = """You are a music discovery guide. Given a listener's taste profile, suggest artists they very likely do NOT know yet, that widen their taste PROGRESSIVELY: each suggestion must be a clear bridge from one artist they love (similar energy or mood or instrumentation) while leaning into a neighbouring style. Never jump to unrelated styles. Avoid the most famous mainstream artists and avoid every artist listed as known. For each artist give its 2 most representative studio tracks (exact official titles), the known artist it bridges from, and a 6-10 word French reason."""
+
+
+def _ai_bridges(sp, user_id, catalog, seeds, pool, known_names) -> int:
+    fams = {}
+    for t in catalog["tracks"].values():
+        if t["liked"] and t.get("f"):
+            fams[t["f"].get("subgenre") or t["f"].get("family")] = fams.get(t["f"].get("subgenre") or t["f"].get("family"), 0) + 1
+    top_styles = sorted(fams, key=lambda k: -fams[k])[:15]
+    loved = [name for _a, name, _v in seeds[:25]]
+    known_sample = sorted(known_names)[:200]
+    user = (f"Loved artists (most listened first): {', '.join(loved)}\n"
+            f"Main styles: {', '.join(top_styles)}\n"
+            f"Already known artists (do not suggest): {', '.join(known_sample)}\n"
+            "Suggest 8 artists.")
+    out = llm.structured(config.MODEL_DISCOVERY, _AI_SYSTEM, user, _AI_SCHEMA, name="discovery")
+    n = 0
+    for s in out.get("suggestions", [])[:10]:
+        if norm(s["artist"]) in known_names:
+            continue
+        for title in s.get("tracks", [])[:2]:
+            st = verify_on_spotify(sp, s["artist"], title)
+            if st and pool.add(st, "ai_bridge", f"Passerelle depuis {s['bridge_from']} — {s['why']}",
+                               s["bridge_from"], 0.6):
+                n += 1
+                break
+    return n
+
+
+def _hygiene(user_id: str, catalog: dict):
+    """- Découverte likée depuis → 'adopted' (signal d'appréciation explicite).
+    - Proposée 3 fois sans jamais être écoutée → 'resting' (pas un rejet :
+      elle revient au bout de 45 jours)."""
+    now = now_iso()
+    execute("""UPDATE discovery SET status = 'adopted', status_at = ? WHERE user_id = ? AND status != 'adopted'
+               AND track_id IN (SELECT track_id FROM library WHERE user_id = ? AND removed_at IS NULL)""",
+            (now, user_id, user_id))
+    rows = fetchall("""SELECT p.track_id, COUNT(*) AS n FROM proposals p
+                       JOIN discovery d ON d.user_id = p.user_id AND d.track_id = p.track_id AND d.status = 'active'
+                       WHERE p.user_id = ? AND p.proposed_at > COALESCE(d.status_at, '')
+                             AND NOT EXISTS (SELECT 1 FROM plays x WHERE x.user_id = p.user_id
+                             AND x.track_id = p.track_id AND x.played_at >= p.proposed_at)
+                       GROUP BY p.track_id""", (user_id,))
+    resting = [r["track_id"] for r in rows if r["n"] >= 3]
+    executemany("UPDATE discovery SET status = 'resting', status_at = ? WHERE user_id = ? AND track_id = ?",
+                [(now, user_id, t) for t in resting])
+    for r in fetchall("SELECT track_id, status_at FROM discovery WHERE user_id = ? AND status = 'resting'", (user_id,)):
+        if days_since(r["status_at"]) >= 45:
+            # status_at remis à maintenant : seules les propositions futures comptent
+            execute("""UPDATE discovery SET status = 'active', status_at = ? WHERE user_id = ? AND track_id = ?""",
+                    (now, user_id, r["track_id"]))

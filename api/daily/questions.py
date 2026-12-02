@@ -1,0 +1,187 @@
+"""Questions du jour + mode automatique.
+
+Les DIMENSIONS sont fixes (le moteur a besoin de valeurs structurées) ; la
+formulation, le choix des questions posées et les libellés changent chaque
+jour (petit appel LLM, mis en cache pour la journée). Si l'IA échoue, une
+banque de formulations prend le relais : l'app ne bloque jamais là-dessus.
+
+Les réponses par défaut sont préremplies à partir des habitudes : contextes
+fréquents le même jour de la semaine, dernier niveau de découverte, etc.
+"""
+import logging
+import random
+from datetime import date
+
+import config
+from db import fetchall, fetchone, execute
+from engine.vocab import CONTEXTS, VIBES, DISCOVERY_LEVELS, UNIVERSES
+from services import llm
+from util import jloads, jdumps, days_since
+
+logger = logging.getLogger(__name__)
+
+WEEKDAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+
+DIMENSIONS = {
+    "contexts": {"multi": True, "options": {k: v["desc"] for k, v in CONTEXTS.items()}},
+    "vibe": {"multi": False, "options": VIBES},
+    "discovery": {"multi": False, "options": {
+        "comfort": "Valeurs sûres", "balanced": "Un peu des deux",
+        "explore": "Envie de nouveautés", "adventure": "Surprends-moi"}},
+    "universes": {"multi": True, "options": UNIVERSES},
+}
+
+FALLBACK = {
+    "contexts": ["Qu'est-ce qui t'attend aujourd'hui ?", "Au programme de la journée ?",
+                 "Tu écouteras de la musique pendant… ?", "On prépare la bande-son de quoi ?"],
+    "vibe": ["Quelle humeur aujourd'hui ?", "Plutôt quel genre d'ambiance ?", "Tu te sens comment ?"],
+    "discovery": ["Découvertes ou valeurs sûres ?", "On sort des sentiers battus ?",
+                  "Envie de nouveauté aujourd'hui ?"],
+    "universes": ["Des univers qui te tentent particulièrement ?", "Une couleur musicale pour la journée ?"],
+}
+
+
+# ----------------------------------------------------------------- habits
+def habits(user_id: str, day: str) -> dict:
+    """Réponses par défaut déduites des générations passées."""
+    wd = date.fromisoformat(day).weekday()
+    gens = fetchall("""SELECT day, answers FROM generations WHERE user_id = ? AND status = 'done'
+                       ORDER BY created_at DESC LIMIT 60""", (user_id,))
+    ctx_score, n_days = {}, set()
+    last_disc, last_univ = None, []
+    for g in gens:
+        a = jloads(g["answers"], {})
+        if g["day"] in n_days:
+            continue
+        n_days.add(g["day"])
+        age = days_since(g["day"] + "T12:00:00Z")
+        w = 0.5 ** (age / 21) * (1.0 if date.fromisoformat(g["day"]).weekday() == wd else 0.35)
+        for c in a.get("contexts", []):
+            ctx_score[c] = ctx_score.get(c, 0) + w
+        if last_disc is None and a.get("discovery"):
+            last_disc = a["discovery"]
+    if ctx_score:
+        top = max(ctx_score.values())
+        contexts = [c for c, s in sorted(ctx_score.items(), key=lambda x: -x[1]) if s >= 0.45 * top][:3]
+    else:
+        contexts = ["focus", "drive"] if wd < 5 else ["chill", "drive"]
+    return {"contexts": contexts, "vibe": "auto", "discovery": last_disc or "balanced",
+            "universes": last_univ, "_learned": bool(ctx_score)}
+
+
+# ---------------------------------------------------------------- phrasing
+_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "greeting": {"type": "string"},
+        "questions": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "dimension": {"type": "string", "enum": list(DIMENSIONS)},
+                "text": {"type": "string"},
+                "options": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {"value": {"type": "string"}, "label": {"type": "string"}},
+                    "required": ["value", "label"], "additionalProperties": False}},
+            },
+            "required": ["dimension", "text", "options"], "additionalProperties": False}},
+    },
+    "required": ["greeting", "questions"], "additionalProperties": False,
+}
+
+_SYSTEM = """Tu écris le mini-questionnaire quotidien d'une app perso qui prépare des playlists Spotify. Ton : complice, léger, varié, jamais niais, tutoiement, français. Pour chaque dimension demandée : une question courte (max 60 caractères) formulée différemment des jours précédents, et pour CHAQUE valeur fournie un NOUVEAU libellé court et imagé (max 22 caractères, commence par un emoji) qui ne recopie pas le libellé par défaut mais garde le même sens sans ambiguïté — garde exactement les mêmes "value". Tu peux t'inspirer du jour, de la saison et du moment de la journée. Une phrase d'accueil courte (max 70 caractères)."""
+
+
+def _season(d: date) -> str:
+    return ["hiver", "hiver", "printemps", "printemps", "printemps", "été", "été", "été",
+            "automne", "automne", "automne", "hiver"][d.month - 1]
+
+
+def build_questions(user_id: str, day: str, hour: int = 9) -> dict:
+    row = fetchone("SELECT data FROM daily_questions WHERE user_id = ? AND day = ?", (user_id, day))
+    defaults = habits(user_id, day)
+    if row:
+        data = jloads(row["data"])
+        data["defaults"] = defaults
+        return data
+
+    rng = random.Random(f"{user_id}-{day}")
+    d = date.fromisoformat(day)
+    # Les contextes sont toujours demandés ; parmi le reste, on varie.
+    extra = ["vibe", "discovery", "universes"]
+    rng.shuffle(extra)
+    asked = ["contexts"] + sorted(extra[: rng.choice([1, 2, 2, 3])], key=["vibe", "discovery", "universes"].index)
+
+    questions = None
+    try:
+        dims = "\n".join(f"- {k}: " + ", ".join(f"{v}={lbl}" for v, lbl in DIMENSIONS[k]["options"].items())
+                         for k in asked)
+        moment = "matin" if hour < 12 else "après-midi" if hour < 18 else "soir"
+        user = (f"Nous sommes {WEEKDAYS[d.weekday()]} {d.day}/{d.month}, {_season(d)}, le {moment}.\n"
+                f"Dimensions à demander, dans cet ordre (value=libellé par défaut) :\n{dims}")
+        out = llm.structured(config.MODEL_LIGHT, _SYSTEM, user, _SCHEMA, name="questions", effort="none")
+        questions = _validate(out, asked)
+        greeting = out.get("greeting", "")[:90]
+    except Exception as e:
+        logger.warning("Question phrasing failed, fallback: %s", e)
+    if not questions:
+        greeting = f"Bon {WEEKDAYS[d.weekday()]} !"
+        questions = [{"dimension": k, "text": rng.choice(FALLBACK[k]), "multi": DIMENSIONS[k]["multi"],
+                      "options": [{"value": v, "label": l} for v, l in DIMENSIONS[k]["options"].items()]}
+                     for k in asked]
+    data = {"day": day, "greeting": greeting, "questions": questions}
+    execute("""INSERT INTO daily_questions (user_id, day, data) VALUES (?, ?, ?)
+               ON CONFLICT (user_id, day) DO UPDATE SET data = excluded.data""", (user_id, day, jdumps(data)))
+    data["defaults"] = defaults
+    return data
+
+
+def _validate(out: dict, asked: list):
+    qs = []
+    by_dim = {q["dimension"]: q for q in out.get("questions", [])}
+    for k in asked:
+        q = by_dim.get(k)
+        if not q:
+            return None
+        valid = DIMENSIONS[k]["options"]
+        labels = {o["value"]: o["label"][:28] for o in q["options"] if o["value"] in valid}
+        opts = [{"value": v, "label": labels.get(v, l)} for v, l in valid.items()]
+        qs.append({"dimension": k, "text": q["text"][:80], "multi": DIMENSIONS[k]["multi"], "options": opts})
+    return qs
+
+
+# --------------------------------------------------------------- free text
+_FT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "add_contexts": {"type": "array", "items": {"type": "string", "enum": list(CONTEXTS)}},
+        "remove_contexts": {"type": "array", "items": {"type": "string", "enum": list(CONTEXTS)}},
+        "vibe": {"type": "string", "enum": list(VIBES)},
+        "discovery": {"type": "string", "enum": ["unchanged"] + list(DISCOVERY_LEVELS)},
+        "prefer_universes": {"type": "array", "items": {"type": "string", "enum": list(UNIVERSES)}},
+        "avoid_universes": {"type": "array", "items": {"type": "string", "enum": list(UNIVERSES)}},
+        "energy_shift": {"type": "integer", "enum": [-1, 0, 1]},
+        "durations": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"context": {"type": "string", "enum": list(CONTEXTS)},
+                           "minutes": {"type": "integer"}},
+            "required": ["context", "minutes"], "additionalProperties": False}},
+        "summary": {"type": "string"},
+    },
+    "required": ["add_contexts", "remove_contexts", "vibe", "discovery", "prefer_universes",
+                 "avoid_universes", "energy_shift", "durations", "summary"],
+    "additionalProperties": False,
+}
+
+_FT_SYSTEM = """Traduis la demande libre d'un utilisateur (en français) en ajustements structurés pour un générateur de playlists. Contextes: """ + \
+    ", ".join(f"{k}={v['desc']}" for k, v in CONTEXTS.items()) + \
+    ". Univers: " + ", ".join(f"{k}={v}" for k, v in UNIVERSES.items()) + \
+    """. vibe='auto' si rien n'est dit sur l'ambiance. N'invente rien qui n'est pas demandé. durations seulement si une durée est explicitement mentionnée. summary: reformulation en 8 mots max."""
+
+
+def interpret_free_text(text: str) -> dict:
+    try:
+        return llm.structured(config.MODEL_LIGHT, _FT_SYSTEM, text[:500], _FT_SCHEMA, name="adjust")
+    except Exception as e:
+        logger.warning("free text interpretation failed: %s", e)
+        return {}

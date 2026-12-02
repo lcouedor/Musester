@@ -1,0 +1,257 @@
+"""Schéma de la base — créé/migré automatiquement au démarrage (SQLite comme
+Postgres), donc aucune étape manuelle côté Neon.
+
+Séparation des données (cf. brief §20.3) :
+- Données Spotify brutes : tracks, artists, albums, library, saved_albums,
+  followed_artists, top_items, plays.
+- Enrichissements externes (partagés entre utilisateurs) : track_enrich
+  (Deezer : BPM/gain/rang/genres, + paroles lrclib), track_ai (classification IA).
+- Corrections humaines : feature_overrides, priorities.
+- Calculs / décisions : generations, managed_playlists, proposals,
+  discovery, settings, user_state.
+"""
+import logging
+
+from db import db_conn, DATABASE_URL
+
+logger = logging.getLogger(__name__)
+
+TABLES = [
+    # --- auth (table historique, conservée telle quelle + colonne scope) ---
+    """CREATE TABLE IF NOT EXISTS tokens (
+        user_id       TEXT PRIMARY KEY,
+        access_token  TEXT NOT NULL,
+        refresh_token TEXT NOT NULL,
+        expires_at    INTEGER NOT NULL,
+        session_token TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS jobs (
+        id         TEXT PRIMARY KEY,
+        status     TEXT NOT NULL,
+        message    TEXT,
+        progress   TEXT,
+        result     TEXT,
+        error      TEXT,
+        cancelled  INTEGER NOT NULL DEFAULT 0,
+        updated_at REAL NOT NULL
+    )""",
+    # --- catalogue Spotify (partagé) ---
+    """CREATE TABLE IF NOT EXISTS tracks (
+        id           TEXT PRIMARY KEY,
+        name         TEXT NOT NULL,
+        artist_ids   TEXT NOT NULL,
+        artist_names TEXT NOT NULL,
+        album_id     TEXT,
+        album_name   TEXT,
+        album_type   TEXT,
+        release_date TEXT,
+        duration_ms  INTEGER,
+        explicit     INTEGER,
+        isrc         TEXT,
+        popularity   INTEGER,
+        track_number INTEGER,
+        cover_url    TEXT,
+        updated_at   TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS artists (
+        id         TEXT PRIMARY KEY,
+        name       TEXT NOT NULL,
+        genres     TEXT,
+        image_url  TEXT,
+        deezer_id  TEXT,
+        nb_fan     INTEGER,
+        fetched_at TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS albums (
+        id           TEXT PRIMARY KEY,
+        name         TEXT NOT NULL,
+        artist_ids   TEXT,
+        artist_names TEXT,
+        album_type   TEXT,
+        release_date TEXT,
+        total_tracks INTEGER,
+        cover_url    TEXT,
+        tracks_fetched INTEGER DEFAULT 0
+    )""",
+    # --- bibliothèque utilisateur ---
+    """CREATE TABLE IF NOT EXISTS library (
+        user_id    TEXT NOT NULL,
+        track_id   TEXT NOT NULL,
+        added_at   TEXT NOT NULL,
+        removed_at TEXT,
+        PRIMARY KEY (user_id, track_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS saved_albums (
+        user_id  TEXT NOT NULL,
+        album_id TEXT NOT NULL,
+        added_at TEXT,
+        PRIMARY KEY (user_id, album_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS followed_artists (
+        user_id   TEXT NOT NULL,
+        artist_id TEXT NOT NULL,
+        PRIMARY KEY (user_id, artist_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS top_items (
+        user_id TEXT NOT NULL,
+        kind    TEXT NOT NULL,
+        term    TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        rank    INTEGER NOT NULL,
+        fetched_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, kind, term, item_id)
+    )""",
+    # Écoutes remontées par Recently Played. Dédup par (user, played_at) :
+    # deux écoutes ne peuvent pas démarrer à la même milliseconde.
+    """CREATE TABLE IF NOT EXISTS plays (
+        user_id     TEXT NOT NULL,
+        played_at   TEXT NOT NULL,
+        track_id    TEXT NOT NULL,
+        context_uri TEXT,
+        PRIMARY KEY (user_id, played_at)
+    )""",
+    # --- enrichissements (partagés entre utilisateurs) ---
+    """CREATE TABLE IF NOT EXISTS track_enrich (
+        track_id     TEXT PRIMARY KEY,
+        deezer_id    TEXT,
+        deezer_artist_id TEXT,
+        genres       TEXT,
+        rank         INTEGER,
+        bpm          REAL,
+        gain         REAL,
+        lyrics       TEXT,
+        language     TEXT,
+        instrumental INTEGER,
+        fetched_at   TEXT NOT NULL
+    )""",
+    # Classification IA brute : un JSON par morceau, jamais modifié par
+    # l'humain (les corrections vivent dans feature_overrides).
+    """CREATE TABLE IF NOT EXISTS track_ai (
+        track_id      TEXT PRIMARY KEY,
+        data          TEXT NOT NULL,
+        model         TEXT,
+        version       INTEGER,
+        classified_at TEXT NOT NULL
+    )""",
+    # --- corrections / préférences humaines ---
+    """CREATE TABLE IF NOT EXISTS feature_overrides (
+        user_id    TEXT NOT NULL,
+        track_id   TEXT NOT NULL,
+        feature    TEXT NOT NULL,
+        value      TEXT NOT NULL,
+        source     TEXT NOT NULL,
+        confidence REAL NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, track_id, feature)
+    )""",
+    """CREATE TABLE IF NOT EXISTS priorities (
+        user_id    TEXT NOT NULL,
+        scope      TEXT NOT NULL,
+        item_id    TEXT NOT NULL,
+        status     TEXT NOT NULL,
+        label      TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, scope, item_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS settings (
+        user_id TEXT NOT NULL,
+        key     TEXT NOT NULL,
+        value   TEXT NOT NULL,
+        PRIMARY KEY (user_id, key)
+    )""",
+    """CREATE TABLE IF NOT EXISTS user_state (
+        user_id TEXT NOT NULL,
+        key     TEXT NOT NULL,
+        value   TEXT,
+        PRIMARY KEY (user_id, key)
+    )""",
+    # --- découverte ---
+    """CREATE TABLE IF NOT EXISTS discovery (
+        user_id   TEXT NOT NULL,
+        track_id  TEXT NOT NULL,
+        source    TEXT NOT NULL,
+        reason    TEXT,
+        seed      TEXT,
+        quality   REAL,
+        status    TEXT NOT NULL DEFAULT 'active',
+        status_at TEXT,
+        added_at  TEXT NOT NULL,
+        PRIMARY KEY (user_id, track_id)
+    )""",
+    # --- générations quotidiennes ---
+    """CREATE TABLE IF NOT EXISTS generations (
+        id         TEXT PRIMARY KEY,
+        user_id    TEXT NOT NULL,
+        day        TEXT NOT NULL,
+        mode       TEXT NOT NULL,
+        answers    TEXT,
+        intent     TEXT,
+        status     TEXT NOT NULL,
+        summary    TEXT,
+        attempt    INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS managed_playlists (
+        spotify_id    TEXT PRIMARY KEY,
+        user_id       TEXT NOT NULL,
+        day           TEXT NOT NULL,
+        context       TEXT NOT NULL,
+        name          TEXT NOT NULL,
+        status        TEXT NOT NULL,
+        generation_id TEXT,
+        regen_count   INTEGER NOT NULL DEFAULT 0,
+        duration_ms   INTEGER,
+        track_ids     TEXT,
+        explain       TEXT,
+        sync_status   TEXT,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL,
+        deleted_at    TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS proposals (
+        user_id     TEXT NOT NULL,
+        playlist_id TEXT NOT NULL,
+        track_id    TEXT NOT NULL,
+        day         TEXT NOT NULL,
+        proposed_at TEXT NOT NULL,
+        category    TEXT,
+        PRIMARY KEY (user_id, playlist_id, track_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS daily_questions (
+        user_id    TEXT NOT NULL,
+        day        TEXT NOT NULL,
+        data       TEXT NOT NULL,
+        PRIMARY KEY (user_id, day)
+    )""",
+]
+
+INDEXES = [
+    "CREATE INDEX IF NOT EXISTS idx_plays_user_track ON plays (user_id, track_id)",
+    "CREATE INDEX IF NOT EXISTS idx_proposals_user_track ON proposals (user_id, track_id)",
+    "CREATE INDEX IF NOT EXISTS idx_managed_user_day ON managed_playlists (user_id, day)",
+    "CREATE INDEX IF NOT EXISTS idx_generations_user_day ON generations (user_id, day)",
+]
+
+# Colonnes ajoutées après coup à des tables qui existent déjà en prod.
+COLUMNS = [
+    ("tokens", "scope", "TEXT"),
+]
+
+
+def init_schema():
+    with db_conn() as conn:
+        for sql in TABLES:
+            conn.execute(sql)
+        for sql in INDEXES:
+            conn.execute(sql)
+    for table, col, typ in COLUMNS:
+        try:
+            with db_conn() as conn:
+                if DATABASE_URL:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {typ}")
+                else:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        except Exception:
+            pass  # colonne déjà présente (SQLite)
+    logger.info("Schéma prêt")

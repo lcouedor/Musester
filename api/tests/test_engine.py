@@ -1,0 +1,226 @@
+"""Tests du moteur, indépendants de Spotify et de l'IA (brief §20.9)."""
+import os
+import random
+from datetime import datetime, timezone, timedelta
+
+os.environ.setdefault("MUSESTER_TESTING", "1")
+
+from engine.compose import compose_day, resolve_priority
+from engine.params import merged
+from engine.retention import playlists_to_delete
+from engine.waves import detect
+
+NOW = datetime(2026, 12, 2, 12, tzinfo=timezone.utc)
+
+PROFILES = {
+    # famille, énergie, valence, lourdeur, tempo, voix, paroles, danse, contextes IA
+    "score":  ("film score", 2, 3, 1, "slow", "instrumental", 0, 1, dict(focus=3, chill=3, drive=1, workout=0, social=1, party=0, commute=2, morning=1)),
+    "metal":  ("metal", 5, 2, 5, "fast", "vocal", 1, 3, dict(focus=0, chill=0, drive=3, workout=3, social=0, party=1, commute=2, morning=0)),
+    "rock":   ("rock", 4, 3, 3, "fast", "vocal", 1, 3, dict(focus=0, chill=0, drive=3, workout=3, social=1, party=2, commute=3, morning=2)),
+    "lofi":   ("lo-fi/chill beats", 2, 3, 1, "mid", "instrumental", 0, 2, dict(focus=3, chill=3, drive=1, workout=0, social=2, party=0, commute=2, morning=2)),
+    "pop":    ("pop", 3, 4, 1, "mid", "vocal", 1, 4, dict(focus=0, chill=1, drive=3, workout=2, social=3, party=3, commute=3, morning=3)),
+    "chanson": ("chanson française", 2, 3, 1, "mid", "vocal", 2, 2, dict(focus=0, chill=2, drive=2, workout=0, social=2, party=0, commute=2, morning=2)),
+}
+
+
+def feat(kind):
+    fam, e, v, h, tempo, vox, lyr, dance, ctx = PROFILES[kind]
+    return {"family": fam, "family2": "none", "energy": e, "valence": v, "heaviness": h, "tempo": tempo,
+            "vocals": vox, "lyrics_focus": lyr, "danceability": dance, "texture": "mixed",
+            "moods": [], "contexts": dict(ctx), "_confidence": 0.75, "known": True}
+
+
+def make_catalog(spec, seed=1):
+    """spec: [(kind, n_tracks, n_artists, liked)]"""
+    rng = random.Random(seed)
+    tracks, known = {}, set()
+    for kind, n, n_art, liked in spec:
+        for i in range(n):
+            aid = f"{kind}_a{i % n_art}"
+            tid = f"{kind}_{'l' if liked else 'd'}{i}"
+            days = rng.randint(1, 700)
+            tracks[tid] = {
+                "id": tid, "name": tid, "artist_ids": [aid], "artist_names": [aid],
+                "album_id": f"{aid}_alb", "duration_ms": 210000, "f": feat(kind),
+                "liked": liked, "liked_days": days,
+                "plays_decay": rng.random() * 3 if liked else 0, "top_track": 0,
+                "last_play_days": rng.choice([None, 3, 40, 200]) if liked else None,
+            }
+            if liked:
+                known.add(aid)
+            else:
+                tracks[tid]["disc"] = {"quality": 0.6}
+    liked = [(t, (NOW - timedelta(days=x["liked_days"])).isoformat()) for t, x in tracks.items() if x["liked"]]
+    params = merged()
+    waves, tw = detect(liked, params, NOW)
+    return {"tracks": tracks, "artist_aff": {}, "known_artists": known, "priorities": {},
+            "track_wave": tw, "wave_weight": {w["id"]: w["weight"] for w in waves}, "labels": {}}
+
+
+BASE = [("score", 40, 6, True), ("metal", 40, 8, True), ("rock", 40, 10, True),
+        ("lofi", 40, 8, True), ("pop", 40, 10, True), ("chanson", 30, 6, True),
+        ("rock", 40, 15, False), ("pop", 30, 15, False), ("score", 20, 8, False)]
+
+
+def add_time(cat):
+    cat["tracks"]["time"] = {
+        "id": "time", "name": "Time", "artist_ids": ["zimmer"], "artist_names": ["Hans Zimmer"],
+        "album_id": "inception", "duration_ms": 275000, "f": feat("score"), "liked": True,
+        "liked_days": 900, "plays_decay": 0, "top_track": 0,
+    }
+    cat["known_artists"].add("zimmer")
+
+
+def by_ctx(res):
+    return {r["context"]: r for r in res}
+
+
+def test_must_have_only_in_compatible_playlist():
+    cat = make_catalog(BASE)
+    add_time(cat)
+    cat["priorities"][("track", "time")] = "must"
+    p = merged()
+    # Journée rock/sport uniquement : Time ne doit apparaître nulle part
+    res = compose_day(cat, {"contexts": ["workout"], "discovery": 0.4}, p, seed=3)
+    assert all("time" not in r["tracks"] for r in res)
+    assert res[0]["unplaced_musts"] and res[0]["unplaced_musts"][0]["id"] == "time"
+    # Journée avec travail : Time garanti dans le travail, pas dans le sport
+    for seed in range(8):
+        cat = make_catalog(BASE, seed)
+        add_time(cat)
+        cat["priorities"][("track", "time")] = "must"
+        r = by_ctx(compose_day(cat, {"contexts": ["focus", "workout"], "discovery": 0.4}, p, seed=seed))
+        assert "time" in r["focus"]["tracks"]
+        assert "time" not in r["workout"]["tracks"]
+
+
+def test_avoid_and_conflict_rules():
+    t = {"id": "x", "album_id": "al", "artist_ids": ["a1", "a2"]}
+    assert resolve_priority(t, {("artist", "a1"): "must", ("track", "x"): "avoid"})[0] == "avoid"
+    assert resolve_priority(t, {("artist", "a1"): "avoid", ("track", "x"): "favorite"})[0] == "favorite"
+    assert resolve_priority(t, {("artist", "a1"): "avoid", ("album", "al"): "deepen"})[0] == "deepen"
+    # « à éviter » sur un artiste invité n'exclut pas le morceau
+    assert resolve_priority(t, {("artist", "a2"): "avoid"})[0] == "normal"
+    assert resolve_priority(t, {("artist", "a1"): "avoid"})[0] == "avoid"
+
+    cat = make_catalog(BASE)
+    cat["priorities"][("artist", "rock_a0")] = "avoid"
+    res = compose_day(cat, {"contexts": ["drive", "workout"], "discovery": 0.4}, merged(), seed=1)
+    for r in res:
+        assert not any("rock_a0" in cat["tracks"][t]["artist_ids"] for t in r["tracks"])
+
+
+def test_context_coherence():
+    cat = make_catalog(BASE)
+    res = by_ctx(compose_day(cat, {"contexts": ["focus", "workout", "chill"], "discovery": 0.4}, merged(), seed=2))
+    fams = lambda ctx: {cat["tracks"][t]["f"]["family"] for t in res[ctx]["tracks"]}
+    assert "metal" not in fams("focus") and "metal" not in fams("chill")
+    assert "film score" not in fams("workout") and "lo-fi/chill beats" not in fams("workout")
+
+
+def test_duration_and_short_warning():
+    cat = make_catalog(BASE)
+    res = compose_day(cat, {"contexts": ["drive"], "discovery": 0.4}, merged(), seed=1)
+    assert res[0]["duration_ms"] >= 45 * 60000
+    assert not res[0]["warnings"]
+    small = make_catalog([("score", 6, 3, True), ("metal", 60, 10, True)])
+    res = compose_day(small, {"contexts": ["focus"], "discovery": 0.4}, merged(), seed=1)
+    assert res[0]["duration_ms"] < 45 * 60000
+    assert res[0]["warnings"]
+    assert all(small["tracks"][t]["f"]["family"] == "film score" for t in res[0]["tracks"])
+
+
+def test_artist_diversity_cap():
+    cat = make_catalog([("rock", 80, 3, True), ("rock", 40, 20, True)])
+    res = compose_day(cat, {"contexts": ["drive"], "discovery": 0.2}, merged(), seed=1)
+    counts = {}
+    for t in res[0]["tracks"]:
+        a = cat["tracks"][t]["artist_ids"][0]
+        counts[a] = counts.get(a, 0) + 1
+    assert max(counts.values()) <= 4
+
+
+def test_discovery_dial_changes_mix():
+    def new_share(d):
+        tot = new = 0
+        for s in range(5):
+            cat = make_catalog(BASE, s)
+            r = compose_day(cat, {"contexts": ["drive"], "discovery": d}, merged(), seed=s)[0]
+            tot += len(r["tracks"])
+            new += sum(1 for t in r["tracks"] if not cat["tracks"][t]["liked"])
+        return new / tot
+    assert new_share(0.9) > new_share(0.1) + 0.15
+
+
+def test_duplicates_across_day_limited_when_discovering():
+    cat = make_catalog(BASE)
+    res = compose_day(cat, {"contexts": ["drive", "commute"], "discovery": 0.8}, merged(), seed=4)
+    a, b = set(res[0]["tracks"]), set(res[1]["tracks"])
+    assert len(a & b) <= 0.25 * min(len(a), len(b))
+
+
+def test_regeneration_varies():
+    cat = make_catalog(BASE)
+    a = compose_day(cat, {"contexts": ["drive"], "discovery": 0.4}, merged(), seed=1)[0]["tracks"]
+    cat = make_catalog(BASE)
+    b = compose_day(cat, {"contexts": ["drive"], "discovery": 0.4}, merged(), seed=2)[0]["tracks"]
+    assert set(a) != set(b)
+
+
+def test_waves_grouping_and_decay():
+    p = merged()
+    likes = [("a", "2026-01-02T10:00:00Z"), ("b", "2026-01-02T11:00:00Z"), ("c", "2026-01-02T20:00:00Z"),
+             ("d", "2026-01-02T21:00:00Z"), ("e", "2026-01-03T09:00:00Z"), ("f", "2026-01-03T10:00:00Z"),
+             ("g", "2026-01-03T12:00:00Z"), ("h", "2025-12-03T10:00:00Z"), ("i", "2025-12-03T18:00:00Z")]
+    waves, tw = detect(likes, p, datetime(2026, 1, 10, tzinfo=timezone.utc))
+    assert len(waves) == 2
+    assert tw["a"] == tw["g"] != tw["h"]
+    assert waves[0]["size"] == 7 and waves[1]["size"] == 2
+    assert waves[0]["weight"] > waves[1]["weight"] > p["waves"]["floor"]
+    # Une vague très ancienne garde une importance résiduelle
+    old, _ = detect([("z", "2020-01-01T00:00:00Z")], p, NOW)
+    assert old[0]["weight"] >= p["waves"]["floor"]
+    # Taille ≠ importance : une grosse vague ancienne pèse moins qu'une petite récente
+    big_old = [(f"o{i}", "2026-06-01T10:00:00Z") for i in range(30)]
+    small_new = [("n1", "2026-11-28T10:00:00Z")]
+    w, tw = detect(big_old + small_new, p, NOW)
+    weights = {x["id"]: x["weight"] for x in w}
+    assert weights[tw["n1"]] > weights[tw["o0"]]
+
+
+def test_waves_do_not_merge_forever():
+    p = merged()
+    likes = [(f"t{i}", (datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(days=2 * i)).isoformat()) for i in range(40)]
+    waves, _ = detect(likes, p, NOW)
+    assert len(waves) >= 3
+
+
+def _pl(day, n=3):
+    return [{"spotify_id": f"{day}-{i}", "day": day} for i in range(n)]
+
+
+def test_retention_daily_use():
+    active = _pl("2026-11-28") + _pl("2026-11-29") + _pl("2026-11-30") + _pl("2026-12-01")
+    dele = playlists_to_delete(active, "2026-12-02")
+    # On garde J-1 et J-2 (3 jours avec aujourd'hui) ; J-3 et J-4 partent
+    assert set(dele) == {p["spotify_id"] for p in _pl("2026-11-28") + _pl("2026-11-29")}
+
+
+def test_retention_after_interruption_keeps_two_salvos():
+    active = _pl("2026-11-20") + _pl("2026-11-25") + _pl("2026-11-26") + _pl("2026-11-27")
+    dele = playlists_to_delete(active, "2026-12-02")
+    assert set(dele) == {p["spotify_id"] for p in _pl("2026-11-20") + _pl("2026-11-25")}
+    # Les deux salves les plus récentes survivent
+    assert not set(dele) & {p["spotify_id"] for p in _pl("2026-11-26") + _pl("2026-11-27")}
+
+
+def test_retention_never_touches_today_or_future():
+    active = _pl("2026-12-02") + _pl("2026-12-03") + _pl("2026-10-01")
+    assert playlists_to_delete(active, "2026-12-02") == []  # 10-01 est l'une des 2 dernières salves précédentes
+    active += _pl("2026-09-01") + _pl("2026-08-01")
+    assert set(playlists_to_delete(active, "2026-12-02")) == {p["spotify_id"] for p in _pl("2026-08-01")}
+
+
+def test_retention_idempotent_when_regenerating_same_day():
+    active = _pl("2026-12-01") + _pl("2026-12-02")
+    assert playlists_to_delete(active, "2026-12-02") == []

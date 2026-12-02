@@ -1,0 +1,155 @@
+"""Compatibilité morceau ↔ contexte, ambiance du jour, cohérence de thème.
+
+Règle fondamentale du brief : le contexte prime sur les préférences. Le fit
+est calculé ici SANS aucune notion de priorité personnelle ; le moteur exclut
+tout morceau sous le seuil, quel que soit son statut.
+"""
+from engine.vocab import FAMILIES, universe_affinity
+
+# Profils : plages idéales (ordinales) + préférences catégorielles + vetos.
+# Plage [lo, hi] : 1.0 dedans, -0.45 par unité hors plage.
+PROFILES = {
+    "focus": {
+        "ranges": {"energy": (1, 3), "heaviness": (1, 2), "lyrics_focus": (0, 0), "danceability": (1, 3)},
+        "cats": {"vocals": {"instrumental": 1.0, "sparse": 0.75, "vocal": 0.3},
+                 "tempo": {"slow": 0.9, "mid": 1.0, "fast": 0.55}},
+        "veto": lambda f: f["heaviness"] >= 4 or f["energy"] >= 5 or (f["vocals"] == "vocal" and f["lyrics_focus"] >= 2),
+    },
+    "drive": {
+        "ranges": {"energy": (3, 5), "heaviness": (1, 5), "danceability": (2, 5)},
+        "cats": {"vocals": {"instrumental": 0.6, "sparse": 0.8, "vocal": 1.0},
+                 "tempo": {"slow": 0.45, "mid": 1.0, "fast": 1.0}},
+        "veto": lambda f: f["energy"] <= 1,
+    },
+    "workout": {
+        "ranges": {"energy": (4, 5), "danceability": (3, 5)},
+        "cats": {"tempo": {"slow": 0.1, "mid": 0.7, "fast": 1.0},
+                 "vocals": {"instrumental": 0.8, "sparse": 0.9, "vocal": 1.0}},
+        "veto": lambda f: f["energy"] <= 2 or f["tempo"] == "slow",
+    },
+    "chill": {
+        "ranges": {"energy": (1, 3), "heaviness": (1, 2), "danceability": (1, 3)},
+        "cats": {"tempo": {"slow": 1.0, "mid": 0.85, "fast": 0.35}},
+        "veto": lambda f: f["heaviness"] >= 4 or f["energy"] >= 5,
+    },
+    "social": {
+        "ranges": {"energy": (2, 4), "heaviness": (1, 2), "danceability": (2, 5), "valence": (2, 5)},
+        "cats": {"tempo": {"slow": 0.6, "mid": 1.0, "fast": 0.8}},
+        "veto": lambda f: f["heaviness"] >= 4 or "aggressive" in f["moods"],
+    },
+    "party": {
+        "ranges": {"energy": (4, 5), "danceability": (4, 5), "valence": (3, 5)},
+        "cats": {"tempo": {"slow": 0.1, "mid": 0.7, "fast": 1.0}},
+        "veto": lambda f: f["energy"] <= 2 or f["danceability"] <= 2,
+    },
+    "commute": {
+        "ranges": {"energy": (2, 4), "heaviness": (1, 4)},
+        "cats": {"tempo": {"slow": 0.7, "mid": 1.0, "fast": 0.9}},
+        "veto": lambda f: False,
+    },
+    "morning": {
+        "ranges": {"energy": (2, 4), "valence": (3, 5), "heaviness": (1, 3)},
+        "cats": {"tempo": {"slow": 0.6, "mid": 1.0, "fast": 0.8}},
+        "veto": lambda f: f["heaviness"] >= 5 or f["valence"] <= 1,
+    },
+}
+
+
+def _range_score(v, lo, hi):
+    if v is None:
+        return 0.6
+    if lo <= v <= hi:
+        return 1.0
+    d = lo - v if v < lo else v - hi
+    return max(0.0, 1.0 - 0.45 * d)
+
+
+def context_fit(f: dict, ctx: str, energy_shift: float = 0.0) -> tuple:
+    """(fit ∈ [0,1], raison si veto). Mélange le jugement direct de l'IA
+    (contexts[ctx] ∈ 0..3) et le profil calculé sur les caractéristiques."""
+    prof = PROFILES[ctx]
+    if prof["veto"](f):
+        return 0.0, "incompatible (veto du profil)"
+    parts = []
+    for feat, (lo, hi) in prof["ranges"].items():
+        if feat == "energy" and energy_shift:
+            lo, hi = max(1, lo + energy_shift), min(5, hi + energy_shift)
+            lo, hi = min(lo, hi), max(lo, hi)
+        parts.append(_range_score(f.get(feat), lo, hi))
+    for feat, table in prof["cats"].items():
+        parts.append(table.get(f.get(feat), 0.6))
+    profile = sum(parts) / len(parts) if parts else 0.5
+    ai = (f.get("contexts") or {}).get(ctx)
+    ai = (ai / 3.0) if isinstance(ai, (int, float)) else profile
+    fit = 0.5 * ai + 0.5 * profile
+    # Le jugement direct de l'IA à 0 est un signal fort de non-pertinence
+    if ai == 0:
+        fit = min(fit, 0.4)
+    # Faible connaissance du morceau → légère prudence
+    conf = f.get("_confidence", 0.6)
+    fit -= 0.08 * max(0.0, 0.6 - conf)
+    return max(0.0, min(1.0, fit)), None
+
+
+# Ambiance du jour : cible (valeurs idéales) + moods favorisés
+VIBE_TARGETS = {
+    "soft":        {"energy": 2, "valence": 3, "heaviness": 1, "moods": {"peaceful", "dreamy", "warm", "romantic"}},
+    "upbeat":      {"energy": 4, "valence": 4.5, "moods": {"uplifting", "euphoric", "playful", "festive", "groovy"}},
+    "intense":     {"energy": 4.7, "heaviness": 4, "moods": {"aggressive", "epic", "tense", "triumphant"}},
+    "melancholic": {"valence": 1.8, "energy": 2.5, "moods": {"melancholic", "nostalgic", "introspective", "dark"}},
+    "epic":        {"energy": 4, "moods": {"epic", "triumphant", "tense", "mysterious"}},
+}
+
+
+def vibe_score(f: dict, vibe: str) -> float:
+    """∈ [-0.5, 0.5] ; 0 si 'auto'."""
+    t = VIBE_TARGETS.get(vibe)
+    if not t:
+        return 0.0
+    s, n = 0.0, 0
+    for feat in ("energy", "valence", "heaviness"):
+        if feat in t and f.get(feat) is not None:
+            s += 1 - min(1.0, abs(f[feat] - t[feat]) / 2.5)
+            n += 1
+    base = s / n if n else 0.5
+    mood_hit = len(set(f.get("moods") or []) & t["moods"])
+    base = 0.7 * base + 0.3 * min(1.0, mood_hit / 1.5)
+    return base - 0.5
+
+
+def universe_of(f: dict) -> str:
+    return FAMILIES.get(f.get("family"), "songs")
+
+
+def universe2_of(f: dict):
+    fam2 = f.get("family2")
+    return FAMILIES.get(fam2) if fam2 and fam2 != "none" else None
+
+
+def theme_coherence(f: dict, theme: str) -> float:
+    """Compatibilité d'un morceau avec l'univers-thème d'une playlist."""
+    u1 = universe_affinity(universe_of(f), theme)
+    u2 = universe2_of(f)
+    if u2:
+        u1 = max(u1, 0.85 * universe_affinity(u2, theme))
+    return u1
+
+
+def sound_vector(f: dict) -> tuple:
+    """Petit vecteur numérique pour la cohérence sonore à l'intérieur d'un thème."""
+    tex = f.get("texture")
+    return (
+        (f.get("energy") or 3) / 5,
+        (f.get("valence") or 3) / 5,
+        (f.get("heaviness") or 2) / 5,
+        {"instrumental": 0.0, "sparse": 0.5, "vocal": 1.0}.get(f.get("vocals"), 0.7),
+        {"slow": 0.0, "mid": 0.5, "fast": 1.0}.get(f.get("tempo"), 0.5),
+        1.0 if tex == "orchestral" else 0.0,
+        1.0 if tex == "electronic" else 0.0,
+        1.0 if tex == "acoustic" else 0.0,
+    )
+
+
+def sound_similarity(v: tuple, centroid: tuple) -> float:
+    d = sum((a - b) ** 2 for a, b in zip(v, centroid)) ** 0.5
+    return max(0.0, 1.0 - d / 1.6)

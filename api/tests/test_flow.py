@@ -1,0 +1,148 @@
+"""Test d'intégration génération → Spotify (simulé) → régénération → rétention,
+sur une base SQLite temporaire."""
+import os
+import random
+
+os.environ.setdefault("MUSESTER_TESTING", "1")
+
+import pytest
+
+import db
+from util import jdumps
+
+
+class FakeJob:
+    def update(self, *a, **k):
+        pass
+
+    def check_cancel(self):
+        pass
+
+
+class FakeSpotify:
+    playlists = {}
+    deleted = []
+    created = 0
+
+    def __init__(self, token=None):
+        pass
+
+    def create_playlist(self, user_id, name, desc):
+        FakeSpotify.created += 1
+        pid = f"pl{FakeSpotify.created}"
+        FakeSpotify.playlists[pid] = {"name": name, "items": []}
+        return {"id": pid}
+
+    def update_details(self, pid, name=None, description=None):
+        from services.spotify import SpotifyError
+        if pid not in FakeSpotify.playlists:
+            raise SpotifyError(404, "not found")
+        FakeSpotify.playlists[pid]["name"] = name
+
+    def replace_items(self, pid, ids):
+        FakeSpotify.playlists[pid]["items"] = list(ids)
+
+    def delete_playlist(self, pid):
+        FakeSpotify.deleted.append(pid)
+        FakeSpotify.playlists.pop(pid, None)
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "SQLITE_PATH", str(tmp_path / "t.db"))
+    if db.DATABASE_URL:  # exécution contre un Postgres de test jetable
+        with db.db_conn() as c:
+            c.execute("DROP SCHEMA public CASCADE")
+            c.execute("CREATE SCHEMA public")
+    from schema import init_schema
+    init_schema()
+    from daily import generate as gen
+    monkeypatch.setattr(gen, "Spotify", FakeSpotify)
+    monkeypatch.setattr(gen, "get_valid_token", lambda uid: "tok")
+    FakeSpotify.playlists, FakeSpotify.deleted, FakeSpotify.created = {}, [], 0
+    _seed()
+    return gen
+
+
+KINDS = {
+    "score": ("film score", 2, 1, "slow", "instrumental", 0, dict(focus=3, chill=3, drive=1, workout=0, social=1, party=0, commute=2, morning=1)),
+    "rock": ("rock", 4, 3, "fast", "vocal", 1, dict(focus=0, chill=0, drive=3, workout=3, social=1, party=2, commute=3, morning=2)),
+    "pop": ("pop", 3, 1, "mid", "vocal", 1, dict(focus=0, chill=1, drive=3, workout=2, social=3, party=3, commute=3, morning=3)),
+}
+
+
+def _seed():
+    rng = random.Random(0)
+    tracks, lib, ai = [], [], []
+    for kind, (fam, e, h, tempo, vox, lyr, ctx) in KINDS.items():
+        for i in range(60):
+            tid = f"{kind}{i}"
+            tracks.append((tid, tid, jdumps([f"{kind}_a{i % 12}"]), jdumps([f"{kind} artist {i % 12}"]),
+                           f"alb_{kind}", "Album", 205000))
+            lib.append(("u1", tid, f"2026-{rng.randint(1, 11):02d}-{rng.randint(1, 28):02d}T10:00:00Z"))
+            ai.append((tid, jdumps({"family": fam, "family2": "none", "energy": e, "valence": 3, "heaviness": h,
+                                    "tempo": tempo, "vocals": vox, "lyrics_focus": lyr, "danceability": 3,
+                                    "texture": "mixed", "moods": [], "contexts": ctx, "known": True,
+                                    "confidence": "high", "subgenre": fam}), "test", 1, "2026-12-01T00:00:00Z"))
+    db.executemany("INSERT INTO tracks (id, name, artist_ids, artist_names, album_id, album_name, duration_ms) "
+                   "VALUES (?, ?, ?, ?, ?, ?, ?)", tracks)
+    db.executemany("INSERT INTO library (user_id, track_id, added_at) VALUES (?, ?, ?)", lib)
+    db.executemany("INSERT INTO track_ai (track_id, data, model, version, classified_at) VALUES (?, ?, ?, ?, ?)", ai)
+
+
+def test_generate_regenerate_and_retention(env):
+    gen = env
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["focus", "drive"], "discovery": "balanced"})
+    assert len(s["playlists"]) == 2 and not s["errors"]
+    assert FakeSpotify.created == 2
+    names = sorted(p["name"] for p in FakeSpotify.playlists.values())
+    assert all(n.endswith("— 01/12/2026") for n in names)
+
+    # Régénération d'une seule playlist : même playlist Spotify, contenu remplacé
+    focus_id = next(p["spotify_id"] for p in s["playlists"] if p["context"] == "focus")
+    before = list(FakeSpotify.playlists[focus_id]["items"])
+    s2 = gen.run(FakeJob(), "u1", "2026-12-01", "guided", None, "focus")
+    assert FakeSpotify.created == 2
+    assert s2["playlists"][0]["spotify_id"] == focus_id
+    assert FakeSpotify.playlists[focus_id]["items"] != before
+    row = db.fetchone("SELECT regen_count FROM managed_playlists WHERE spotify_id = ?", (focus_id,))
+    assert row["regen_count"] == 1
+
+    # Régénération complète avec d'autres réponses : focus réutilisée, drive supprimée, workout créée
+    s3 = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["focus", "workout"], "discovery": "explore"})
+    assert FakeSpotify.created == 3
+    assert any(p["spotify_id"] == focus_id for p in s3["playlists"])
+    assert len(s3["removed"]) == 1 and len(FakeSpotify.deleted) == 1
+
+    # Jours suivants : rétention 3 jours
+    for day in ("2026-12-02", "2026-12-03"):
+        gen.run(FakeJob(), "u1", day, "guided", {"contexts": ["focus"], "discovery": "balanced"})
+    assert len(FakeSpotify.deleted) == 1  # 01/12 toujours conservé le 03/12
+    s5 = gen.run(FakeJob(), "u1", "2026-12-04", "guided", {"contexts": ["focus"], "discovery": "balanced"})
+    assert len(s5["expired"]) == 2  # la salve du 01/12 (2 playlists) part le 04/12
+
+    # Interruption : rien jusqu'au 10/12 → les deux dernières salves (03 et 04) restent
+    s6 = gen.run(FakeJob(), "u1", "2026-12-10", "guided", {"contexts": ["focus"], "discovery": "balanced"})
+    expired_days = {n.split("— ")[1] for n in s6["expired"]}
+    assert expired_days == {"02/12/2026"}
+
+    # Propositions enregistrées
+    n = db.fetchone("SELECT COUNT(*) AS n FROM proposals WHERE user_id = 'u1'")["n"]
+    assert n > 0
+
+
+def test_playlist_deleted_by_user_is_recreated(env):
+    gen = env
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["focus"], "discovery": "balanced"})
+    pid = s["playlists"][0]["spotify_id"]
+    FakeSpotify.playlists.pop(pid)  # supprimée à la main dans Spotify
+    s2 = gen.run(FakeJob(), "u1", "2026-12-01", "again")
+    assert s2["playlists"][0]["spotify_id"] != pid
+    assert db.fetchone("SELECT status FROM managed_playlists WHERE spotify_id = ?", (pid,))["status"] == "gone"
+
+
+def test_auto_mode_uses_habits(env):
+    gen = env
+    gen.run(FakeJob(), "u1", "2026-11-25", "guided", {"contexts": ["focus", "drive"], "discovery": "balanced"})
+    s = gen.run(FakeJob(), "u1", "2026-12-02", "auto")
+    assert {p["context"] for p in s["playlists"]} == {"focus", "drive"}

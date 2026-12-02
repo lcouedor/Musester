@@ -3,8 +3,8 @@
 *.env
 __pycache__/
 *.pyc
-tokens.db
-history.db
+*.db
 decisions.log
 .DS_Store
-.cache
+.cache*
+.pytest_cache/

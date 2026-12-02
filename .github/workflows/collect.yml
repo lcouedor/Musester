@@ -1,0 +1,21 @@
+# Collecte périodique des écoutes Spotify (Recently Played ne garde que les
+# 50 derniers titres : sans passage régulier, des écoutes sont perdues).
+# Appelle l'API Render, qui enregistre les nouvelles écoutes et les nouveaux
+# likes. Ne génère et ne supprime aucune playlist.
+name: collect-plays
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch: {}
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Ping collect endpoint (le 1er appel peut réveiller le serveur)
+        run: |
+          for i in 1 2 3; do
+            if curl -fsS -m 150 -X POST https://musester.onrender.com/api/cron/collect; then exit 0; fi
+            sleep 20
+          done
+          exit 1

@@ -1,0 +1,444 @@
+"""Composition des playlists de la journée — algorithme déterministe (à graine
+près), sans IO, testable indépendamment de Spotify et de l'IA.
+
+Pipeline (brief §11.1) :
+1. contextes du jour (déjà décidés dans `intent`)
+2. filtrage : fit contexte ≥ seuil, statut « à éviter » exclu
+3. score par morceau = signaux personnels + compatibilité contexte + ambiance
+4. choix d'un thème (univers) par playlist pour la cohérence
+5. incontournables placés d'abord, dans la playlist compatible la plus adaptée
+6. remplissage glouton : à chaque pas on prend le meilleur morceau compte tenu
+   de ce qui est DÉJÀ dans la playlist et dans la journée (diversité
+   d'artistes, quotas découverte/familiarité, cohérence sonore, doublons)
+7. durée : on vise la durée du contexte, on signale si < minimum plutôt que
+   de forcer des morceaux incompatibles
+"""
+import math
+import random
+
+from engine.fit import (context_fit, vibe_score, universe_of, theme_coherence,
+                        sound_vector, sound_similarity)
+from engine.vocab import (CONTEXTS, UNIVERSES, FAMILIES, FAMILY_WORD, UNIVERSE_WORD,
+                          VIBE_WORD)
+
+CATEGORIES = ("familiar", "wave", "rediscovery", "deep_cut", "new_artist")
+CATEGORY_FR = {
+    "familiar": "Valeur sûre", "wave": "Like récent", "rediscovery": "Redécouverte",
+    "deep_cut": "Artiste connu, titre nouveau", "new_artist": "Nouvel artiste",
+}
+_STATUS_RANK = {"avoid": 0, "must": 1, "favorite": 2, "deepen": 3, "normal": 4}
+
+
+# --------------------------------------------------------------- priorités
+def resolve_priority(t: dict, prios: dict) -> tuple:
+    """Règle de conflit : le périmètre le plus spécifique l'emporte
+    (morceau > album > artiste). Entre plusieurs artistes d'un même morceau,
+    « à éviter » ne s'applique que s'il vise l'artiste principal ; sinon le
+    statut le plus fort parmi les artistes est retenu."""
+    s = prios.get(("track", t["id"]))
+    if s:
+        return s, "track"
+    s = prios.get(("album", t.get("album_id")))
+    if s:
+        return s, "album"
+    best = None
+    for i, aid in enumerate(t.get("artist_ids") or []):
+        s = prios.get(("artist", aid))
+        if not s:
+            continue
+        if s == "avoid" and i > 0:
+            continue
+        if s == "avoid":
+            return "avoid", "artist"
+        if best is None or _STATUS_RANK[s] < _STATUS_RANK[best]:
+            best = s
+    return (best, "artist") if best else ("normal", None)
+
+
+# -------------------------------------------------------------- catégories
+def category(t: dict, catalog: dict, params: dict) -> str:
+    if t.get("liked"):
+        ww = catalog["wave_weight"].get(catalog["track_wave"].get(t["id"]), 0)
+        if ww >= params["waves"]["recent_threshold"]:
+            return "wave"
+        rd = params["rediscovery"]
+        age = t.get("liked_days", 0)
+        unheard = t.get("last_play_days")
+        if age >= rd["min_age_days"] and (unheard is None or unheard >= rd["unheard_days"]) \
+                and t.get("top_track", 0) < 0.3:
+            return "rediscovery"
+        return "familiar"
+    if any(a in catalog["known_artists"] for a in t.get("artist_ids") or []):
+        return "deep_cut"
+    return "new_artist"
+
+
+def category_targets(discovery: float, novelty_factor: float) -> dict:
+    d = max(0.0, min(1.0, discovery))
+    new = min(0.5, d * 0.55 * novelty_factor)
+    deep = new * (0.7 - 0.35 * d)
+    wave = 0.22 * (1 - 0.3 * d)
+    redis = 0.16
+    fam = max(0.05, 1 - new - wave - redis)
+    return {"familiar": fam, "wave": wave, "rediscovery": redis,
+            "deep_cut": deep, "new_artist": new - deep}
+
+
+# ----------------------------------------------------------------- scores
+def base_components(t: dict, catalog: dict, params: dict, discovery: float) -> dict:
+    """Composantes indépendantes du contexte, chacune ~[0,1]."""
+    track_aff = 1 - math.exp(-t.get("plays_decay", 0) / 3)
+    art_aff = max([catalog["artist_aff"].get(a, 0) for a in t.get("artist_ids") or []] or [0])
+    aff = 0.45 * track_aff + 0.3 * t.get("top_track", 0) + 0.25 * art_aff
+    wave = catalog["wave_weight"].get(catalog["track_wave"].get(t["id"]), 0) if t.get("liked") else 0
+    status, _scope = t["_prio"]
+    prio = {"must": 0.8, "favorite": 0.6, "deepen": 0.45}.get(status, 0.0)
+    if status == "deepen" and not t.get("ever_proposed"):
+        prio += 0.25  # exploration progressive : titres jamais proposés d'abord
+    heard = [x for x in (t.get("last_play_days"), t.get("last_proposed_days")) if x is not None]
+    since = min(heard) if heard else t.get("liked_days", 30)
+    fresh = (1 - 0.5 ** (since / 21)) if t.get("liked") else 0.5
+    rep = min(2.0, t.get("proposals_decay", 0))
+    recent = 1.0 if t.get("played_36h") else 0.0
+    dq = (t.get("disc") or {}).get("quality", 0)
+    return {"affinity": aff, "wave": wave, "priority": prio, "freshness": fresh,
+            "repetition": rep, "recent_play": recent, "discovery_quality": dq}
+
+
+def base_score(c: dict, params: dict, discovery: float) -> float:
+    w = params["weights"]
+    fam = 1 - discovery
+    return (w["affinity"] * c["affinity"] * (0.6 + 0.8 * fam)
+            + w["wave"] * c["wave"]
+            + w["priority"] * c["priority"]
+            + w["freshness"] * c["freshness"] * (0.5 + discovery)
+            - w["repetition"] * c["repetition"] * (0.6 + 0.8 * discovery)
+            - w["recent_play"] * c["recent_play"]
+            + w["discovery_quality"] * c["discovery_quality"])
+
+
+def preference_score(t: dict, intent: dict) -> float:
+    f = t["f"]
+    u = universe_of(f)
+    s = 0.0
+    prefs = intent.get("universes") or []
+    if prefs:
+        s += 0.5 if u in prefs else -0.2
+    if u in (intent.get("avoid_universes") or []):
+        s -= 1.0
+    fam = f.get("family")
+    if fam in (intent.get("prefer_families") or []):
+        s += 0.5
+    if fam in (intent.get("avoid_families") or []):
+        s -= 1.0
+    return s
+
+
+# ------------------------------------------------------------ composition
+def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
+                today_used: dict = None, today_artists: dict = None) -> list:
+    rng = random.Random(seed)
+    w = params["weights"]
+    discovery = float(intent.get("discovery", 0.4))
+    vibe = intent.get("vibe", "auto")
+    contexts = [c for c in intent.get("contexts", []) if c in CONTEXTS][: params["max_playlists"]]
+    tracks = catalog["tracks"]
+
+    # Prétraitement indépendant du contexte
+    pool = []
+    for t in tracks.values():
+        if not t.get("f"):
+            continue
+        t["_prio"] = resolve_priority(t, catalog["priorities"])
+        if t["_prio"][0] == "avoid":
+            continue
+        t["_wave_id"] = catalog["track_wave"].get(t["id"]) if t.get("liked") else None
+        t["_cat"] = category(t, catalog, params)
+        t["_comp"] = base_components(t, catalog, params, discovery)
+        t["_base"] = base_score(t["_comp"], params, discovery)
+        t["_pref"] = preference_score(t, intent)
+        t["_vec"] = sound_vector(t["f"])
+        pool.append(t)
+
+    # Contextes les plus sélectifs d'abord : ils ont le moins d'alternatives
+    fits = {}
+    for ctx in contexts:
+        fits[ctx] = {}
+        for t in pool:
+            fit, _ = context_fit(t["f"], ctx, intent.get("energy_shift", 0))
+            if fit >= params["fit_threshold"]:
+                fits[ctx][t["id"]] = fit
+    order = sorted(contexts, key=lambda c: len(fits[c]))
+
+    day_used = dict(today_used or {})
+    day_artists = dict(today_artists or {})
+    plans = {}
+
+    # Thème de chaque playlist
+    for ctx in order:
+        plans[ctx] = _choose_theme(ctx, fits[ctx], tracks, intent, params, rng, vibe)
+
+    # Incontournables
+    must_report = _place_musts(catalog, pool, plans, fits, params)
+
+    results = []
+    for ctx in order:
+        plan = plans[ctx]
+        res = _fill(ctx, plan, fits[ctx], tracks, intent, params, rng, discovery, vibe,
+                    day_used, day_artists)
+        for tid in res["tracks"]:
+            day_used[tid] = day_used.get(tid, 0) + 1
+            for a in tracks[tid].get("artist_ids") or []:
+                day_artists[a] = day_artists.get(a, 0) + 1
+        res["musts"] = must_report.get(ctx, [])
+        results.append(res)
+
+    _name_all(results, tracks, vibe)
+    results.sort(key=lambda r: contexts.index(r["context"]))
+    for r in results:
+        r["unplaced_musts"] = must_report.get("_unplaced", [])
+    return results
+
+
+def _ctx_utility(t, fit, w, vibe):
+    return t["_base"] + w["fit"] * fit + w["vibe"] * vibe_score(t["f"], vibe) + w["universe"] * t["_pref"]
+
+
+def _choose_theme(ctx, ctx_fits, tracks, intent, params, rng, vibe):
+    w = params["weights"]
+    by_u = {u: [] for u in UNIVERSES}
+    for tid, fit in ctx_fits.items():
+        t = tracks[tid]
+        u = universe_of(t["f"])
+        by_u[u].append((max(0.0, _ctx_utility(t, fit, w, vibe)), t["duration_ms"] or 200000))
+    min_ms = params["min_minutes"] * 60000
+    masses = {}
+    for u, items in by_u.items():
+        items.sort(reverse=True)
+        top = items[:40]
+        mass = sum(s for s, _ in top)
+        avail = sum(d for _, d in items)
+        if avail < min_ms:
+            mass *= 0.6
+        if u in (intent.get("universes") or []):
+            mass *= 1.5
+        if u in (intent.get("avoid_universes") or []):
+            mass = 0
+        masses[u] = mass * rng.uniform(0.85, 1.15)
+    theme = max(masses, key=masses.get) if any(masses.values()) else "songs"
+    return {"theme": theme, "masses": {k: round(v, 2) for k, v in masses.items()}, "pre": []}
+
+
+def _place_musts(catalog, pool, plans, fits, params):
+    """Garantie conditionnelle des incontournables : placé dans au moins une
+    playlist compatible (fit ≥ seuil renforcé ET cohérent avec son thème),
+    jamais dans une playlist incompatible, jamais de playlist créée pour lui."""
+    report = {"_unplaced": []}
+    units = [(scope, iid) for (scope, iid), s in catalog["priorities"].items() if s == "must"]
+    by_id = {t["id"]: t for t in pool}
+    cap = {ctx: max(2, int(params["durations"].get(ctx, 60) / 3.6 * 0.3)) for ctx in plans}
+    for scope, iid in units:
+        if scope == "track":
+            cands = [by_id[iid]] if iid in by_id else []
+        elif scope == "album":
+            cands = [t for t in pool if t.get("album_id") == iid]
+        else:
+            cands = [t for t in pool if iid in (t.get("artist_ids") or [])]
+        cands = [t for t in cands if t["_prio"][0] != "avoid"]
+        best = None
+        for ctx, plan in plans.items():
+            if len(plan["pre"]) >= cap[ctx]:
+                continue
+            for t in cands:
+                fit = fits[ctx].get(t["id"])
+                if fit is None or fit < params["must_fit_threshold"]:
+                    continue
+                if t["id"] in plan["pre"]:
+                    continue
+                coh = theme_coherence(t["f"], plan["theme"])
+                if coh < 0.5:
+                    continue
+                score = fit * coh + 0.05 * t["_base"]
+                if best is None or score > best[0]:
+                    best = (score, ctx, t["id"])
+        label = (catalog.get("labels") or {}).get((scope, iid), iid)
+        if best:
+            plans[best[1]]["pre"].append(best[2])
+            report.setdefault(best[1], []).append({"scope": scope, "id": iid, "label": label, "track": best[2]})
+        else:
+            report["_unplaced"].append({"scope": scope, "id": iid, "label": label,
+                                        "reason": "aucune playlist du jour compatible"})
+    return report
+
+
+def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day_used, day_artists):
+    w = params["weights"]
+    theme = plan["theme"]
+    target_ms = max(params["min_minutes"], intent.get("durations", {}).get(ctx) or params["durations"].get(ctx, 60)) * 60000
+    min_ms = params["min_minutes"] * 60000
+    targets = category_targets(discovery, params["novelty_factor"].get(ctx, 0.8))
+    art_cap = max(2, round(params["artist"]["per_hour"] * target_ms / 3600000))
+    familiarity = 1 - discovery
+
+    cands = {}
+    for tid, fit in ctx_fits.items():
+        t = tracks[tid]
+        coh = theme_coherence(t["f"], theme)
+        if coh < params["coherence_floor"]:
+            continue
+        static = _ctx_utility(t, fit, w, vibe) + rng.gauss(0, w["noise"])
+        cands[tid] = (static, fit, coh)
+
+    selected, explain = [], {}
+    art_n, wave_n, cat_n = {}, {}, {c: 0 for c in CATEGORIES}
+    dur = 0
+    centroid = None
+
+    def add(tid, util, reason=None):
+        nonlocal dur, centroid
+        t = tracks[tid]
+        selected.append(tid)
+        dur += t["duration_ms"] or 200000
+        for a in t.get("artist_ids") or []:
+            art_n[a] = art_n.get(a, 0) + 1
+        wid = (t.get("_wave_id"))
+        if wid:
+            wave_n[wid] = wave_n.get(wid, 0) + 1
+        cat_n[t["_cat"]] += 1
+        n = len(selected)
+        v = t["_vec"]
+        centroid = v if centroid is None else tuple((c * (n - 1) + x) / n for c, x in zip(centroid, v))
+        static, fit, coh = cands.get(tid, (0, ctx_fits.get(tid, 0), theme_coherence(t["f"], theme)))
+        explain[tid] = {
+            "cat": t["_cat"], "fit": round(fit, 2), "coh": round(coh, 2),
+            "util": round(util, 2), "prio": t["_prio"][0],
+            "parts": {k: round(v, 2) for k, v in t["_comp"].items()},
+            **({"reason": reason} if reason else {}),
+        }
+
+    for tid in plan["pre"]:
+        if tid in cands or tid in ctx_fits:
+            add(tid, cands.get(tid, (0,))[0], reason="incontournable")
+
+    while dur < target_ms:
+        best, best_u = None, -1e9
+        n = len(selected)
+        for tid, (static, fit, coh) in cands.items():
+            if tid in explain:
+                continue
+            t = tracks[tid]
+            arts = t.get("artist_ids") or []
+            a_n = max([art_n.get(a, 0) for a in arts] or [0])
+            if a_n >= art_cap:
+                continue
+            u = static
+            sim = sound_similarity(t["_vec"], centroid) if centroid else 0.7
+            u += w["coherence"] * (0.6 * coh + 0.4 * sim)
+            u -= params["artist"]["soft_penalty"] * a_n
+            u -= params["artist"]["day_penalty"] * max([day_artists.get(a, 0) for a in arts] or [0])
+            if tid in day_used:
+                u -= params["duplicate_penalty"] * (0.35 + 0.65 * (1 - familiarity))
+            wid = t.get("_wave_id")
+            if wid and wave_n.get(wid, 0) >= params["wave_soft_cap"]:
+                u -= 0.3 * (wave_n[wid] - params["wave_soft_cap"] + 1)
+            share = cat_n[t["_cat"]] / n if n else 0
+            u += w["quota"] * max(-0.5, min(0.5, targets[t["_cat"]] - share))
+            if u > best_u:
+                best, best_u = tid, u
+        if best is None:
+            break
+        add(best, best_u)
+
+    warnings = []
+    if dur < min_ms:
+        warnings.append(f"Seulement {round(dur / 60000)} min de morceaux compatibles et cohérents "
+                        f"— playlist plus courte plutôt que forcée.")
+    ordered = _order(ctx, selected, tracks, rng)
+    mix = {c: 0 for c in CATEGORIES}
+    for tid in ordered:
+        mix[tracks[tid]["_cat"]] += 1
+    return {"context": ctx, "theme": theme, "tracks": ordered, "explain": explain,
+            "duration_ms": dur, "warnings": warnings, "mix": mix, "targets":
+            {k: round(v, 2) for k, v in targets.items()}, "theme_masses": plan["masses"],
+            "pool_size": len(cands)}
+
+
+# ------------------------------------------------------------------ ordre
+_FLOW = {"workout": "ascending", "morning": "ascending", "chill": "descending",
+         "drive": "arc", "party": "arc", "social": "arc", "commute": "arc", "focus": "flat"}
+
+
+def _order(ctx, ids, tracks, rng):
+    if not ids:
+        return []
+    e = lambda tid: (tracks[tid]["f"].get("energy") or 3) + rng.uniform(-0.6, 0.6)
+    flow = _FLOW.get(ctx, "flat")
+    if flow == "ascending":
+        seq = sorted(ids, key=e)
+    elif flow == "descending":
+        seq = sorted(ids, key=e, reverse=True)
+    elif flow == "arc":
+        s = sorted(ids, key=e)
+        seq = s[0::2] + s[1::2][::-1]
+    else:
+        seq = ids[:]
+        rng.shuffle(seq)
+    # Éviter deux titres du même artiste à la suite
+    for i in range(1, len(seq)):
+        prev = set(tracks[seq[i - 1]].get("artist_ids") or [])
+        if prev & set(tracks[seq[i]].get("artist_ids") or []):
+            for j in range(i + 1, len(seq)):
+                if not prev & set(tracks[seq[j]].get("artist_ids") or []):
+                    seq[i], seq[j] = seq[j], seq[i]
+                    break
+    return seq
+
+
+# ------------------------------------------------------------------ noms
+def _qualifier(res, tracks, vibe):
+    fams = {}
+    for tid in res["tracks"]:
+        f = tracks[tid]["f"].get("family")
+        fams[f] = fams.get(f, 0) + 1
+    n = max(1, len(res["tracks"]))
+    top = max(fams, key=fams.get) if fams else None
+    ctx = res["context"]
+    if ctx in ("focus", "chill") and vibe in VIBE_WORD:
+        return VIBE_WORD[vibe]
+    if top and fams[top] / n >= 0.4 and top in FAMILY_WORD:
+        return FAMILY_WORD[top]
+    if ctx == "focus":
+        return "calme" if res["theme"] != "cinematic" else "cinématique"
+    return UNIVERSE_WORD.get(res["theme"], "mix")
+
+
+def _name_all(results, tracks, vibe):
+    seen = set()
+    for r in results:
+        name = f"{CONTEXTS[r['context']]['label']} {_qualifier(r, tracks, vibe)}"
+        if name in seen:
+            name += " " + (VIBE_WORD.get(vibe) or "bis")
+        seen.add(name)
+        r["label"] = name
+
+
+# --------------------------------------------------------- explicabilité
+def explain_track(t: dict, catalog: dict, params: dict, intent: dict = None) -> dict:
+    """Pourquoi un morceau serait retenu ou exclu, contexte par contexte."""
+    intent = intent or {}
+    out = {"priority": resolve_priority(t, catalog["priorities"]), "contexts": {}}
+    if not t.get("f"):
+        out["blocked"] = "pas encore classifié"
+        return out
+    t["_prio"] = out["priority"]
+    out["category"] = category(t, catalog, params)
+    comp = base_components(t, catalog, params, intent.get("discovery", 0.4))
+    out["components"] = {k: round(v, 2) for k, v in comp.items()}
+    out["base"] = round(base_score(comp, params, intent.get("discovery", 0.4)), 2)
+    for ctx in CONTEXTS:
+        fit, veto = context_fit(t["f"], ctx)
+        status = "compatible" if fit >= params["fit_threshold"] else "incompatible"
+        out["contexts"][ctx] = {"fit": round(fit, 2), "status": status, **({"veto": veto} if veto else {})}
+    if out["priority"][0] == "avoid":
+        out["blocked"] = f"marqué « à éviter » (niveau {out['priority'][1]})"
+    return out

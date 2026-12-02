@@ -1,0 +1,127 @@
+"""Préparation : met la base à jour avant/pendant que l'utilisateur répond aux
+questions du jour. Reprenable à tout moment ; la première exécution (≈1500
+likes) prend quelques minutes, les suivantes quelques secondes.
+"""
+import logging
+from concurrent.futures import ThreadPoolExecutor
+
+import config
+from db import fetchone
+from engine.data import load_catalog
+from engine.params import merged
+from ingest import library, classify, discovery
+from services import llm
+from services.auth import get_valid_token
+from services.spotify import Spotify
+from util import state_get, state_set, days_since, now_iso, settings_get
+
+logger = logging.getLogger(__name__)
+
+
+def _hours_since(iso):
+    return days_since(iso) * 24 if iso else 1e9
+
+
+def enrich_and_classify(user_id: str, job=None) -> dict:
+    """Pipeline : enrichissement par blocs de 100, la classification d'un bloc
+    tourne pendant qu'on enrichit le suivant."""
+    to_enrich = classify.pending_tracks(user_id, "enrich")
+    total_ai = len(classify.pending_tracks(user_id, "ai"))
+    stats = {"enriched": 0, "classified": 0}
+    if not total_ai and not to_enrich:
+        return stats
+    done_ai = [0]
+
+    def cls(chunk):
+        n = classify.classify(chunk)
+        done_ai[0] += n
+        return n
+
+    with ThreadPoolExecutor(2) as ex:
+        futs = []
+        for i in range(0, len(to_enrich), 100):
+            chunk = to_enrich[i:i + 100]
+            stats["enriched"] += classify.enrich(chunk)
+            futs.append(ex.submit(cls, chunk))
+            if job:
+                job.check_cancel()
+                job.update(f"Analyse de ta bibliothèque : {min(i + 100, len(to_enrich))}/{len(to_enrich)} morceaux "
+                           f"(classés : {done_ai[0]})",
+                           {"step": "analyse", "done": min(i + 100, len(to_enrich)), "total": len(to_enrich),
+                            "classified": done_ai[0]}, force=True)
+        for f in futs:
+            try:
+                f.result()
+            except Exception as e:
+                logger.warning("classify chunk failed: %s", e)
+    # Morceaux déjà enrichis mais pas encore classés (reprise après coupure)
+    rest = classify.pending_tracks(user_id, "ai")
+    if rest:
+        if job:
+            job.update(f"Classification IA : {len(rest)} morceaux restants", force=True)
+        classify.classify(rest, job)
+    stats["classified"] = done_ai[0] + len(rest)
+    return stats
+
+
+def run(job, user_id: str, force: bool = False) -> dict:
+    sp = Spotify(get_valid_token(user_id))
+    out = {}
+
+    job.update("Récupération de tes écoutes récentes…", force=True)
+    out["plays"] = library.collect_plays(sp, user_id)
+
+    full = force or _hours_since(state_get(user_id, "last_full_likes_sync")) > 20
+    job.update("Synchronisation de tes titres likés…", force=True)
+    out["likes"] = library.sync_likes(sp, user_id, full=full, job=job)
+
+    if force or _hours_since(state_get(user_id, "last_top_sync")) > 12:
+        job.update("Tes tops Spotify, artistes suivis et albums…", force=True)
+        out["top"] = library.sync_top(sp, user_id)
+        out["followed"] = library.sync_followed(sp, user_id)
+        out["albums"] = library.sync_saved_albums(sp, user_id)
+
+    job.update("Détails des artistes…", force=True)
+    out["artists"] = library.fetch_artist_details(sp, job=job)
+
+    out["analyse"] = enrich_and_classify(user_id, job)
+
+    # Découverte : une fois par jour, et seulement quand la bibliothèque est
+    # assez classée pour savoir ce qu'on aime.
+    counts = library_counts(user_id)
+    if counts["liked"] and counts["classified_liked"] / counts["liked"] >= 0.9 and \
+            (force or _hours_since(state_get(user_id, "last_discovery")) > 20):
+        params = merged(settings_get(user_id).get("engine"))
+        catalog = load_catalog(user_id, params)
+        out["discovery"] = discovery.refresh(sp, user_id, catalog, job)
+        out["analyse_discovery"] = enrich_and_classify(user_id, job)
+
+    state_set(user_id, "last_prep", now_iso())
+    out["llm_usage"] = dict(llm.usage)
+    return out
+
+
+def library_counts(user_id: str) -> dict:
+    r = fetchone("""SELECT COUNT(*) AS liked, COUNT(a.track_id) AS classified_liked
+                    FROM library l LEFT JOIN track_ai a ON a.track_id = l.track_id
+                    WHERE l.user_id = ? AND l.removed_at IS NULL""", (user_id,))
+    d = fetchone("""SELECT COUNT(*) AS pool, COUNT(a.track_id) AS classified_pool
+                    FROM discovery x LEFT JOIN track_ai a ON a.track_id = x.track_id
+                    WHERE x.user_id = ? AND x.status = 'active'""", (user_id,))
+    return {**r, **d}
+
+
+def collect_all():
+    """Appelé périodiquement (GitHub Actions) : récupère les écoutes récentes
+    et les nouveaux likes de chaque utilisateur. Rapide, idempotent."""
+    from services.auth import all_user_ids
+    res = {}
+    for uid in all_user_ids():
+        try:
+            sp = Spotify(get_valid_token(uid))
+            res[uid] = {"plays": library.collect_plays(sp, uid),
+                        "likes": library.sync_likes(sp, uid, full=False)["new"]}
+        except Exception as e:
+            logger.warning("collect failed for %s: %s", uid, e)
+            res[uid] = {"error": str(e)[:200]}
+    return res

@@ -1,0 +1,155 @@
+"""Chargement depuis la base du catalogue consommé par le moteur (seule partie
+du moteur qui fait de l'IO). Toutes les données Spotify / IA / humaines sont
+ici fusionnées en un dict par morceau ; la classification humaine prime sur
+l'IA, sans jamais l'écraser en base.
+"""
+import math
+from datetime import datetime, timezone
+
+from db import fetchall
+from engine.waves import detect
+from util import jloads, days_since, parse_iso
+
+TERM_W = {"short_term": 1.0, "medium_term": 0.6, "long_term": 0.3}
+FEATURES = ["family", "family2", "subgenre", "energy", "valence", "heaviness", "tempo", "vocals",
+            "lyrics_focus", "texture", "danceability", "moods", "contexts", "known"]
+
+
+def resolve_features(ai: dict, overrides: dict, params: dict) -> tuple:
+    """→ (features, meta). meta[feature] = {value, source, confidence, ai_value}."""
+    conf_map = params["confidence"]
+    ai_conf = conf_map.get((ai or {}).get("confidence", "medium"), 0.6)
+    if not (ai or {}).get("known", True):
+        ai_conf = min(ai_conf, conf_map["low"])
+    f, meta = {}, {}
+    for k in FEATURES:
+        v, src, conf = (ai or {}).get(k), "ai", ai_conf
+        o = overrides.get(k)
+        if o:
+            v, src, conf = o["value"], o["source"], o["confidence"]
+        f[k] = v
+        meta[k] = {"value": v, "source": src, "confidence": round(conf, 2), "ai_value": (ai or {}).get(k)}
+    if isinstance(f.get("contexts"), dict) and overrides:
+        # Correction humaine contexte par contexte : clés "ctx:<nom>"
+        ctxs = dict(f["contexts"])
+        for k, o in overrides.items():
+            if k.startswith("ctx:"):
+                ctxs[k[4:]] = o["value"]
+                meta[k] = {"value": o["value"], "source": o["source"], "confidence": o["confidence"],
+                           "ai_value": ((ai or {}).get("contexts") or {}).get(k[4:])}
+        f["contexts"] = ctxs
+    f["moods"] = f.get("moods") or []
+    f["_confidence"] = ai_conf if not overrides else max(ai_conf, min(o["confidence"] for o in overrides.values()))
+    return f, meta
+
+
+def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
+    now = datetime.now(timezone.utc)
+    lib = {r["track_id"]: r["added_at"] for r in fetchall(
+        "SELECT track_id, added_at FROM library WHERE user_id = ? AND removed_at IS NULL", (user_id,))}
+    disc = {r["track_id"]: r for r in fetchall(
+        "SELECT track_id, source, reason, seed, quality FROM discovery WHERE user_id = ? AND status = 'active'",
+        (user_id,))}
+
+    rows = fetchall("""
+        SELECT t.id, t.name, t.artist_ids, t.artist_names, t.album_id, t.album_name, t.duration_ms,
+               t.release_date, t.cover_url, a.data AS ai, e.rank AS dz_rank, e.bpm AS bpm
+        FROM tracks t
+        LEFT JOIN track_ai a ON a.track_id = t.id
+        LEFT JOIN track_enrich e ON e.track_id = t.id
+        WHERE t.id IN (SELECT track_id FROM library WHERE user_id = ? AND removed_at IS NULL)
+           OR t.id IN (SELECT track_id FROM discovery WHERE user_id = ? AND status = 'active')
+    """, (user_id, user_id))
+
+    overrides = {}
+    for r in fetchall("SELECT track_id, feature, value, source, confidence FROM feature_overrides WHERE user_id = ?",
+                      (user_id,)):
+        overrides.setdefault(r["track_id"], {})[r["feature"]] = {
+            "value": jloads(r["value"]), "source": r["source"], "confidence": r["confidence"]}
+
+    hl = params["plays_half_life_days"]
+    plays = fetchall("SELECT track_id, played_at FROM plays WHERE user_id = ? AND played_at >= ?",
+                     (user_id, _iso_days_ago(now, 365)))
+    p_decay, p_last, p_36 = {}, {}, set()
+    for p in plays:
+        d = days_since(p["played_at"], now)
+        p_decay[p["track_id"]] = p_decay.get(p["track_id"], 0) + 0.5 ** (d / hl)
+        p_last[p["track_id"]] = min(p_last.get(p["track_id"], 1e9), d)
+        if d <= 1.5:
+            p_36.add(p["track_id"])
+
+    top_t, top_a = {}, {}
+    for r in fetchall("SELECT kind, term, item_id, rank FROM top_items WHERE user_id = ?", (user_id,)):
+        v = TERM_W.get(r["term"], 0.3) * (1 - (r["rank"] - 1) / 50)
+        tgt = top_t if r["kind"] == "track" else top_a
+        tgt[r["item_id"]] = max(tgt.get(r["item_id"], 0), v)
+
+    rhl = params["repetition_half_life_days"]
+    prop_decay, prop_last, ever = {}, {}, set()
+    for r in fetchall("SELECT track_id, proposed_at FROM proposals WHERE user_id = ?", (user_id,)):
+        d = days_since(r["proposed_at"], now)
+        ever.add(r["track_id"])
+        if d <= 60:
+            prop_decay[r["track_id"]] = prop_decay.get(r["track_id"], 0) + 0.5 ** (d / rhl)
+            prop_last[r["track_id"]] = min(prop_last.get(r["track_id"], 1e9), d)
+
+    prios, labels = {}, {}
+    for r in fetchall("SELECT scope, item_id, status, label FROM priorities WHERE user_id = ?", (user_id,)):
+        if r["status"] != "normal":
+            prios[(r["scope"], r["item_id"])] = r["status"]
+            labels[(r["scope"], r["item_id"])] = r["label"] or r["item_id"]
+
+    known = {r["artist_id"] for r in fetchall("SELECT artist_id FROM followed_artists WHERE user_id = ?", (user_id,))}
+    for r in fetchall("""SELECT a.artist_ids FROM saved_albums s JOIN albums a ON a.id = s.album_id
+                         WHERE s.user_id = ?""", (user_id,)):
+        known.update(jloads(r["artist_ids"], []))
+
+    tracks, metas = {}, {}
+    artist_plays, artist_likes = {}, {}
+    for r in rows:
+        tid = r["id"]
+        aids = jloads(r["artist_ids"], [])
+        liked = tid in lib
+        if liked:
+            known.update(aids)
+            for a in aids[:2]:
+                artist_likes[a] = artist_likes.get(a, 0) + 0.5 ** (days_since(lib[tid], now) / 365)
+        for a in aids[:2]:
+            artist_plays[a] = artist_plays.get(a, 0) + p_decay.get(tid, 0)
+        ai = jloads(r["ai"])
+        f, meta = (resolve_features(ai, overrides.get(tid, {}), params) if ai else (None, None))
+        t = {
+            "id": tid, "name": r["name"], "artist_ids": aids, "artist_names": jloads(r["artist_names"], []),
+            "album_id": r["album_id"], "album_name": r["album_name"], "duration_ms": r["duration_ms"] or 200000,
+            "release_date": r["release_date"], "cover_url": r["cover_url"], "f": f,
+            "liked": liked, "added_at": lib.get(tid), "liked_days": days_since(lib[tid], now) if liked else None,
+            "plays_decay": p_decay.get(tid, 0), "last_play_days": p_last.get(tid), "played_36h": tid in p_36,
+            "top_track": top_t.get(tid, 0), "proposals_decay": prop_decay.get(tid, 0),
+            "last_proposed_days": prop_last.get(tid), "ever_proposed": tid in ever,
+            "bpm": r["bpm"], "dz_rank": r["dz_rank"],
+        }
+        if not liked and tid in disc:
+            d = disc[tid]
+            t["disc"] = {"source": d["source"], "reason": d["reason"], "seed": d["seed"],
+                         "quality": d["quality"] if d["quality"] is not None else 0.5}
+        tracks[tid] = t
+        if with_meta and meta:
+            metas[tid] = meta
+
+    artist_aff = {}
+    for a in set(artist_plays) | set(top_a) | set(artist_likes):
+        artist_aff[a] = min(1.0, 0.5 * (1 - math.exp(-artist_plays.get(a, 0) / 4))
+                            + 0.35 * top_a.get(a, 0)
+                            + 0.15 * min(1.0, math.log1p(artist_likes.get(a, 0)) / math.log(15)))
+
+    waves, track_wave = detect([(t, a) for t, a in lib.items()], params, now)
+    return {
+        "tracks": tracks, "artist_aff": artist_aff, "known_artists": known, "priorities": prios,
+        "labels": labels, "waves": waves, "track_wave": track_wave,
+        "wave_weight": {w["id"]: w["weight"] for w in waves}, "meta": metas,
+    }
+
+
+def _iso_days_ago(now, days):
+    from datetime import timedelta
+    return (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")

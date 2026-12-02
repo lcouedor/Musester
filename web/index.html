@@ -12,271 +12,49 @@
   <meta name="theme-color" content="#0b0f0c" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Manrope:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=5.0.0" />
 </head>
 <body>
 
-  <!-- Loading (réveil du serveur) -->
-  <div id="view-loading" class="splash-view">
-    <div class="splash-center">
-      <div class="splash-viz">
-        <div class="splash-bars" id="splash-bars"></div>
-        <img class="splash-logo" src="/Logo.png" alt="" />
-      </div>
-      <h1 class="splash-title">Muse<span>ster</span></h1>
-      <p id="loading-text" class="splash-status">Connexion au serveur…</p>
-    </div>
-    <p class="splash-version">4.6.0</p>
+  <div id="view-loading" class="splash">
+    <img class="splash-logo" src="/Logo.png" alt="" />
+    <h1 class="wordmark big">Muse<span>ster</span></h1>
+    <p id="loading-text" class="muted">Connexion…</p>
+    <p class="version">5.0.0</p>
   </div>
 
-  <!-- Login -->
-  <div id="view-login" class="center-view hidden">
-    <div class="center-card">
-      <img class="logo-mark" src="/Logo.png" alt="" />
-      <h1>Musester</h1>
-      <p>Trie tes titres likés (ou une playlist) en plusieurs ambiances, générées par IA à partir de ce que tu décris.</p>
-      <button class="btn btn-primary" onclick="login()">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.419 1.56-.299.421-1.02.599-1.559.3z"/></svg>
-        Se connecter avec Spotify
-      </button>
-    </div>
+  <div id="view-login" class="splash hidden">
+    <img class="splash-logo" src="/Logo.png" alt="" />
+    <h1 class="wordmark big">Muse<span>ster</span></h1>
+    <p class="muted center">Tes playlists du jour, composées d'après tes envies, ton contexte et ce que tu écoutes vraiment.</p>
+    <button class="btn primary" onclick="login()">Se connecter avec Spotify</button>
   </div>
 
-  <!-- App -->
   <div id="app" class="shell hidden">
-
     <header class="topbar">
-      <span class="wordmark" onclick="tapWordmark()">Muse<span>ster</span></span>
-      <button class="account-btn" id="account-btn" onclick="handleAccountTap()" title="Se déconnecter">
-        <span class="dot"></span><span id="account-label">…</span>
-      </button>
+      <span class="wordmark">Muse<span>ster</span></span>
+      <span id="prep-pill" class="pill hidden"></span>
     </header>
 
-    <main class="screens">
-
-      <!-- ── Accueil ─────────────────────────────────────────────────── -->
-      <section class="screen" id="screen-home">
-
-        <div class="accordion" id="sync-accordion">
-          <button class="accordion-head" onclick="toggleSyncAccordion()">
-            <span class="ah-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 4v5h-5" /></svg>
-            </span>
-            <span class="ah-copy">
-              <span>Synchroniser</span>
-              <small>Garder tes playlists IA- à jour</small>
-            </span>
-            <span class="chevron"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
-          </button>
-
-          <div class="accordion-body">
-            <div class="toggle-row">
-              <div class="toggle-copy">
-                <span>Mode destructif</span>
-                <small>Supprime les morceaux retirés de la source. Désactive pour n'ajouter que les nouveaux.</small>
-              </div>
-              <label class="toggle-switch">
-                <input type="checkbox" id="toggle-destructive" checked />
-                <span class="toggle-slider"></span>
-              </label>
-            </div>
-
-            <p class="muted-note">Chaque playlist se synchronise contre sa propre source enregistrée (modifiable depuis « Modifier le prompt »).</p>
-
-            <div>
-              <div class="sync-target-row">
-                <span id="sync-target-info">Cibles : <strong>toutes</strong></span>
-                <button class="btn-text" id="btn-sync-picker" onclick="toggleSyncPicker()">Choisir</button>
-              </div>
-              <div id="sync-picker-list" class="hidden sync-picker-list" style="margin-top:10px">
-                <div class="btn-row">
-                  <button class="btn btn-secondary btn-inline" onclick="syncSelectAll(true)">Tout cocher</button>
-                  <button class="btn btn-secondary btn-inline" onclick="syncSelectAll(false)">Tout décocher</button>
-                </div>
-                <div class="sync-playlist-items" id="sync-playlist-items"><span class="muted-note">Chargement…</span></div>
-              </div>
-            </div>
-
-            <div id="sync-loader" class="hidden progress-card">
-              <div class="progress-head">
-                <span></span>
-                <button class="btn-text" id="btn-sync-cancel" type="button" onclick="cancelSync()">Annuler</button>
-              </div>
-              <div class="progress-wrap"><div class="progress-bar" id="sync-progress-bar"></div></div>
-              <div class="status-line" id="sync-status-line"></div>
-            </div>
-
-            <button class="btn btn-primary" id="btn-sync" onclick="sync()">Synchroniser</button>
-          </div>
-        </div>
-
-        <div class="accordion" id="merge-accordion">
-          <button class="accordion-head" onclick="toggleMergeAccordion()">
-            <span class="ah-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3v12"/><path d="M7 3v6a4 4 0 0 0 4 4h6"/><circle cx="17" cy="19" r="2"/><circle cx="7" cy="19" r="2"/><path d="M7 11v6"/></svg>
-            </span>
-            <span class="ah-copy">
-              <span>Fusionner</span>
-              <small>Ajouter le contenu d'une playlist dans une IA-</small>
-            </span>
-            <span class="chevron"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
-          </button>
-
-          <div class="accordion-body">
-            <div class="field" id="field-merge-from">
-              <label>Playlist à fusionner</label>
-              <input type="text" id="merge-from-id" placeholder="Lien Spotify ou « liked »" oninput="clearError('field-merge-from')" />
-              <span class="field-error">Ce champ est requis</span>
-            </div>
-
-            <div class="field" id="field-merge-target">
-              <label>Playlist IA- cible</label>
-              <div class="sync-playlist-items" id="merge-target-items"><span class="muted-note">Chargement…</span></div>
-              <span class="field-error">Choisis une playlist cible</span>
-            </div>
-
-            <div id="merge-loader" class="hidden progress-card">
-              <div class="progress-head">
-                <span></span>
-                <button class="btn-text" id="btn-merge-cancel" type="button" onclick="cancelMerge()">Annuler</button>
-              </div>
-              <div class="progress-wrap"><div class="progress-bar" id="merge-progress-bar"></div></div>
-              <div class="status-line" id="merge-status-line"></div>
-            </div>
-
-            <button class="btn btn-primary" id="btn-merge" onclick="mergePlaylists()">Fusionner</button>
-          </div>
-        </div>
-
-        <div class="section">
-          <div class="section-head">
-            <span class="section-title">Tes playlists</span>
-            <button class="icon-btn" onclick="loadPlaylists()" title="Rafraîchir">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 4v5h-5" /></svg>
-            </button>
-          </div>
-          <div class="list" id="playlist-list"><span class="muted-note">Chargement…</span></div>
-        </div>
-
-      </section>
-
-      <!-- ── Générer ─────────────────────────────────────────────────── -->
-      <section class="screen hidden" id="screen-generate">
-
-        <div class="card hint-steps" id="gen-hint">
-          <div class="hint-step">
-            <span class="hs-num">1</span>
-            <p><strong>Colle une playlist source</strong> — un lien Spotify, ou « liked » pour tes titres aimés.</p>
-          </div>
-          <div class="hint-step">
-            <span class="hs-num">2</span>
-            <p><strong>Décris l'ambiance</strong> que tu veux — GPT trie chaque morceau selon ce prompt.</p>
-          </div>
-          <div class="hint-step">
-            <span class="hs-num">3</span>
-            <p><strong>Génère</strong> — une playlist « IA-… » est créée directement dans ton Spotify.</p>
-          </div>
-        </div>
-
-        <div class="field" id="field-source">
-          <label>Playlist source</label>
-          <input type="text" id="source-id" placeholder="Lien Spotify ou « liked »"
-            oninput="onSourceInput()" onblur="onSourceBlur()" />
-          <span class="field-error">Ce champ est requis</span>
-        </div>
-
-        <div class="pl-tabs-row">
-          <div class="pl-tabs" id="playlist-tabs"></div>
-          <button class="tab-add" id="btn-add-playlist" onclick="addPlaylist()" title="Ajouter une playlist (max 3)">+</button>
-        </div>
-
-        <div id="playlist-panel"></div>
-
-        <div class="card">
-          <div class="toggle-row">
-            <div class="toggle-copy">
-              <span>Multi-passe</span>
-              <small>Passe large puis sélective — utile au-delà de 500 morceaux.</small>
-            </div>
-            <label class="toggle-switch">
-              <input type="checkbox" id="toggle-multipass" checked />
-              <span class="toggle-slider"></span>
-            </label>
-          </div>
-        </div>
-
-        <div id="gen-loader" class="hidden card progress-card">
-          <div class="progress-head">
-            <span class="phase-label" id="gen-phase-label"></span>
-            <button class="btn-text" id="btn-gen-cancel" type="button" onclick="cancelGenerate()">Annuler</button>
-          </div>
-          <div class="progress-wrap"><div class="progress-bar" id="gen-progress-bar"></div></div>
-          <div class="status-line" id="gen-status-line"></div>
-        </div>
-
-        <div id="gen-result" class="hidden card result-summary"></div>
-
-        <button class="btn btn-primary" id="btn-generate" onclick="generate()">Générer</button>
-
-      </section>
-
-      <!-- ── Historique ──────────────────────────────────────────────── -->
-      <section class="screen hidden" id="screen-history">
-        <div class="section-head">
-          <span class="section-title">Historique</span>
-          <div class="limit-row" id="history-limit-bar"></div>
-        </div>
-        <label class="hist-filter">
-          <input type="checkbox" id="toggle-hide-empty-syncs" checked onchange="onToggleHideEmptySyncs(this.checked)" />
-          Masquer les sync sans changement (+0 / -0)
-        </label>
-        <div class="list" id="history-list"><span class="muted-note">Chargement…</span></div>
-      </section>
-
+    <main id="main">
+      <section class="screen" id="screen-today"></section>
+      <section class="screen hidden" id="screen-library"></section>
+      <section class="screen hidden" id="screen-history"></section>
+      <section class="screen hidden" id="screen-settings"></section>
     </main>
 
-    <!-- Enfant flex normal de .shell (height:100dvh) : pas de position:fixed,
-         pas de calcul de safe-area à recaler, elle est juste le dernier
-         élément d'une colonne qui fait exactement la hauteur de l'écran. -->
-    <nav class="bottom-nav" id="bottom-nav">
-      <button class="nav-btn active" data-screen="home" onclick="switchScreen('home')">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11.5 12 4l8 7.5"/><path d="M6 10v9h12v-9"/></svg>
-        Accueil<span class="nav-dot"></span>
-      </button>
-      <button class="nav-btn" data-screen="generate" onclick="switchScreen('generate')">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M4 12h16"/></svg>
-        Générer<span class="nav-dot"></span>
-      </button>
-      <button class="nav-btn" data-screen="history" onclick="switchScreen('history')">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
-        Historique<span class="nav-dot"></span>
-      </button>
+    <nav class="bottom-nav">
+      <button data-screen="today" class="active" onclick="go('today')"><span>◉</span>Aujourd'hui</button>
+      <button data-screen="library" onclick="go('library')"><span>♪</span>Biblio</button>
+      <button data-screen="history" onclick="go('history')"><span>◷</span>Historique</button>
+      <button data-screen="settings" onclick="go('settings')"><span>⚙</span>Réglages</button>
     </nav>
-
   </div>
 
-  <div class="toast-stack" id="toast-stack"></div>
+  <div id="sheet-backdrop" class="sheet-backdrop hidden" onclick="closeSheet()"></div>
+  <div id="sheet" class="sheet hidden"><div class="sheet-grip"></div><div id="sheet-body"></div></div>
+  <div id="toasts"></div>
 
-  <!-- Bottom sheet (décisions / ancres) -->
-  <div class="sheet-overlay" id="decisions-overlay" onclick="if(event.target===this) closeSheet()">
-    <div class="sheet">
-      <div class="sheet-handle"></div>
-      <div class="sheet-head">
-        <div style="min-width:0">
-          <h2 id="decisions-title">—</h2>
-          <p class="helper-text" id="decisions-subtitle" style="margin-top:2px"></p>
-        </div>
-        <button class="icon-btn" onclick="closeSheet()" title="Fermer">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-        </button>
-      </div>
-      <div class="sheet-search">
-        <input type="text" id="decisions-search" placeholder="Rechercher un morceau…" oninput="filterSheet(this.value)" />
-      </div>
-      <div class="sheet-body" id="decisions-body"></div>
-    </div>
-  </div>
-
-  <script src="/app.js"></script>
+  <script src="/app.js?v=5.0.0"></script>
 </body>
 </html>
