@@ -40,11 +40,14 @@ def suggest(user_id: str, day: str, n: int = 9) -> list:
     wave_w = catalog["wave_weight"]
     recent = _recent_seeds(user_id, day)
     rng = random.Random(f"{user_id}-{day}-seeds")
+    # (repli : bibliothèque pas encore analysée → tous les titres)
+    need_emb = sum(1 for t in tracks.values() if t.get("emb") and t.get("liked")) >= 30
     cands = []
     for t in tracks.values():
         # Seulement des titres dont on a pu écouter l'extrait (analysés par
         # Essentia) : tu peux le réécouter avant de choisir
-        if not t.get("f") or not t.get("emb") or not (t.get("liked") or t.get("heard")) or t["id"] in recent:
+        if not t.get("f") or (need_emb and not t.get("emb")) or not (t.get("liked") or t.get("heard")) \
+                or t["id"] in recent:
             continue
         status = resolve_priority(t, prios)[0]
         if status == "avoid":
