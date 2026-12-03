@@ -509,6 +509,52 @@ def test_radio_from_a_track_follows_its_sound(env, monkeypatch):
     assert len(FakePlayer.queue) >= radio.LEAD_MIN
 
 
+def test_radio_mix_mine_or_discoveries(env, monkeypatch):
+    """« Mes titres » : rien d'inconnu. « Découvertes » : que de l'inconnu,
+    puis les titres trouvés exprès pour le titre de départ."""
+    import json as _json
+    from daily import radio
+    from ingest import discovery, prep
+    monkeypatch.setattr(radio, "get_valid_token", lambda uid: "tok")
+    monkeypatch.setattr(radio, "missing_scopes", lambda uid: [])
+    rock_ai = db.fetchone("SELECT data FROM track_ai WHERE track_id = 'rock0'")["data"]
+    for i in range(10):
+        tid = f"disc{i}"
+        db.execute("INSERT INTO tracks (id, name, artist_ids, artist_names, album_id, album_name, duration_ms) "
+                   "VALUES (?, ?, ?, ?, 'alb_d', 'Album', 205000)", (tid, tid, _json.dumps([f"d_a{i}"]), _json.dumps([f"d {i}"])))
+        db.execute("INSERT INTO track_ai (track_id, data, model, version, classified_at) VALUES (?, ?, 'test', 1, '2026-12-01T00:00:00Z')",
+                   (tid, rock_ai))
+        db.execute("INSERT INTO discovery (user_id, track_id, source, status, added_at) VALUES ('u1', ?, 'x', 'active', '2026-11-30T00:00:00Z')", (tid,))
+    db.execute("INSERT INTO tracks (id, name, artist_ids, artist_names, album_id, album_name, duration_ms) "
+               "VALUES ('fresh1', 'fresh1', '[\"f_a\"]', '[\"f\"]', 'alb_f', 'Album', 205000)")
+
+    later = []
+
+    class Later:  # le thread réel attend le verrou de la radio : on le lance après
+        def __init__(self, target, **kw):
+            self.target = target
+
+        def start(self):
+            later.append(self.target)
+    monkeypatch.setattr(radio.threading, "Thread", Later)
+    monkeypatch.setattr(discovery, "radio_discoveries", lambda sp, uid, cat, seed: ["fresh1"])
+    monkeypatch.setattr(prep, "enrich_and_classify", lambda uid, job=None: {})
+    from engine.data import invalidate
+    FakePlayer.queue = []
+    radio.start("u1", None, seed_track="rock1", sp=FakePlayer(), mix="mine")
+    assert FakePlayer.queue and all(not t.startswith(("disc", "fresh")) for t in FakePlayer.queue)
+    invalidate("u1")
+    FakePlayer.queue = []
+    st = radio.start("u1", None, seed_track="rock1", sp=FakePlayer(), mix="discover")
+    assert st["mix"] == "discover"
+    assert FakePlayer.queue and all(t.startswith("disc") for t in FakePlayer.queue)
+    while later:
+        later.pop(0)()
+    assert radio._state("u1")["fresh"] == ["fresh1"]
+    s = radio._state("u1")
+    assert radio._pick("u1", s, radio.cached_catalog("u1", radio.merged()), radio.merged(), 1) == ["fresh1"]
+
+
 def test_radio_skips_feed_fatigue(env):
     from engine.data import load_catalog
     from engine.params import merged
@@ -578,3 +624,13 @@ def test_unanalysed_tracks_still_used(env):
     from db import fetchall
     picked = {r["track_id"] for r in fetchall("SELECT track_id FROM proposals WHERE user_id = 'u1'")}
     assert any(p.startswith("score") and int(p[5:]) >= 30 for p in picked)  # non analysés aussi
+
+
+def test_jobs_orphaned_by_restart_are_flagged(env):
+    import time as _t
+    from services import jobs
+    db.execute("INSERT INTO jobs (id, status, message, cancelled, updated_at) VALUES ('j1', 'running', 'Composition…', 0, ?)",
+               (_t.time(),))
+    jobs.mark_orphans()
+    j = jobs.get("j1")
+    assert j["status"] == "error" and j["interrupted"]

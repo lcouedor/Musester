@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.11.1'
+const VERSION = '5.12.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -323,8 +323,8 @@ async function pollJob(id, onUpdate) {
     let j
     try { j = await api(`/api/jobs/${id}`) } catch (e) { await sleep(3000); continue }
     onUpdate && onUpdate(j)
-    if (j.status !== 'running') return j
-    if (j.stale) return { ...j, status: 'error', error: 'Tâche interrompue (redémarrage serveur) — relance-la.' }
+    if (j.status !== 'running') return j.interrupted ? { ...j, error: 'Tâche interrompue (redémarrage du serveur) : relance-la.' } : j
+    if (j.stale) return { ...j, status: 'error', interrupted: true, error: 'Tâche interrompue (redémarrage du serveur) : relance-la.' }
     await sleep(1500)
   }
 }
@@ -456,6 +456,7 @@ async function loadHome(generated) {
 // relance le serveur toutes les 20 s (il peut dormir) ; Spotify ne permet
 // que d'AJOUTER à la file, d'où une petite avance de 2-3 titres.
 const RADIO_CTX = ['chill', 'focus', 'drive', 'workout', 'social', 'party', 'morning']
+const RADIO_MIX = [['mine', 'Mes titres'], ['mix', 'Un peu des deux'], ['discover', 'Découvertes']]
 function radioCard() {
   const r = S.radio
   return `<button class="card radio-card tap ${r?.on ? 'on' : ''}" onclick="openRadio()"><span class="rc-ic">${ic('radio')}</span><span class="grow"><b>Mode radio</b><span class="small muted" style="display:block">${r?.on ? `En cours · ${esc(r.theme_label || '')}${r.current ? ' · ' + esc(r.current.name) : ''}` : 'Je choisis le titre suivant pendant que tu écoutes'}</span></span><span class="chev">${ic('chev')}</span></button>`
@@ -489,12 +490,15 @@ function drawRadio() {
     body = `<p class="small muted">${sd ? `Je pars de « ${esc(sd.label)} » et je choisis des titres qui <b>sonnent</b> comme lui (écoute audio, genre voisin), puis comme ceux que tu gardes. Deux titres passés d'affilée et je m'en éloigne.` : "Lance la lecture, je choisis la suite au fil de l'eau : si tu passes deux titres d'affilée, je change de direction (genre voisin ou autre énergie). Les titres passés comptent comme des skips."}</p>
       <div class="label" style="margin:18px 0 8px">${sd ? 'Limiter à un moment ? (facultatif)' : 'Pour quel moment ?'}</div>
       <div class="filters">${chips.map(([c, l]) => `<button class="chip filter ${S.radioCtx === c ? 'on' : ''} ${ex.includes(c) ? 'off' : ''}" onclick="S.radioCtx='${c}';drawRadio()">${c ? `<span class="dot" style="background:var(--ctx-${CTX_KEY[c]})"></span>` : ic('radio')}${esc(l)}</button>`).join('')}</div>
+      <div class="label" style="margin:18px 0 0">Quels titres ?</div>
+      <div class="seg">${RADIO_MIX.map(([k, l]) => `<button class="${(S.radioMix || 'mix') === k ? 'on' : ''}" aria-pressed="${(S.radioMix || 'mix') === k}" onclick="S.radioMix='${k}';drawRadio()">${l}</button>`).join('')}</div>
+      <p class="small muted" style="margin-top:8px">${{ mine: 'Seulement des titres que tu as likés ou déjà écoutés.', mix: 'Surtout tes titres, avec une découverte de temps en temps (environ un titre sur trois).', discover: sd ? "Que des titres que tu ne connais pas. Je cherche ceux qui sonnent comme le titre de départ : les premiers arrivent au bout d'une minute environ." : 'Que des titres que tu ne connais pas.' }[S.radioMix || 'mix']}</p>
       ${sd && ctx && ex.includes(ctx) ? `<div class="warn">« ${esc(sd.label)} » est exclu de « ${esc(CTX_FR[ctx])} » : la radio ne pourra pas rester dans son style. Choisis plutôt « D'après le titre ».</div>` : ''}
       <p class="small muted" style="margin-top:14px">Spotify doit être ouvert sur un de tes appareils (Premium).</p>
       <button class="btn primary block" style="margin-top:12px" id="radio-go" onclick="radioStart()">${ic('play')}Démarrer la radio</button>`
   } else {
     body = `${r.idle ? `<div class="warn">Autre chose joue sur Spotify : la radio attend (elle reprend dès qu'un de ses titres joue).</div>` : ''}
-      <p class="lib-sentence" style="margin-top:4px">${esc(r.theme_label || '')}${r.energy_shift ? (r.energy_shift > 0 ? ' · plus d\'énergie' : ' · plus calme') : ''} · <span class="mono">${r.played}</span> écouté${r.played > 1 ? 's' : ''}, <span class="mono">${r.skipped}</span> passé${r.skipped > 1 ? 's' : ''}</p>
+      <p class="lib-sentence" style="margin-top:4px">${esc({ mine: 'Mes titres', mix: 'Un peu des deux', discover: 'Découvertes' }[r.mix] || '')} · ${esc(r.theme_label || '')}${r.energy_shift ? (r.energy_shift > 0 ? ' · plus d\'énergie' : ' · plus calme') : ''} · <span class="mono">${r.played}</span> écouté${r.played > 1 ? 's' : ''}, <span class="mono">${r.skipped}</span> passé${r.skipped > 1 ? 's' : ''}</p>
       <div class="day-label">En ce moment</div>${tr(r.current) || '<p class="muted small">—</p>'}
       <div class="day-label">À suivre · <span class="mono">${(r.ahead || []).length}</span></div>${(r.ahead || []).map(tr).join('') || '<p class="muted small">Je choisis la suite…</p>'}
       ${(r.turns || []).length ? `<div class="info">${ic('shuffle')}<span>Changements de direction : ${r.turns.map(t => esc(t.to)).join(', ')}</span></div>` : ''}
@@ -514,7 +518,7 @@ function drawRadio() {
 async function radioStart() {
   const go = $('radio-go'); if (go) { go.disabled = true; go.innerHTML = '<span class="spinner"></span>Je lance…' }
   try {
-    S.radio = await api('/api/radio/start', { method: 'POST', body: { context: S.radioCtx || null, seed: S.radioSeed?.id } })
+    S.radio = await api('/api/radio/start', { method: 'POST', body: { context: S.radioCtx || null, seed: S.radioSeed?.id, mix: S.radioMix || 'mix' } })
     S.radioSeed = null
     radioLoop(); updateRadioPill(); drawRadio()
     if (S.screen === 'today' && !S.inQuestions && !S.genJob) renderToday()
@@ -668,11 +672,17 @@ async function generate(mode, context = null, seed = null) {
     if (mode === 'guided') body.answers = S.answers
     const sumCtx = (S.status?.generation?.summary?.playlists || []).map(p => p.context)
     S.genCtx = context ? [context] : mode === 'guided' ? [...(S.answers.contexts || [])] : mode === 'auto' ? [...(S.questions?.defaults?.contexts || [])] : sumCtx
-    const { job_id } = await api('/api/generate', { method: 'POST', body })
-    S.genJob = { id: job_id, message: 'C\'est parti…' }
-    if (S.screen !== 'today') go('today'); else renderToday()
-    window.scrollTo(0, 0)
-    const j = await pollJob(job_id, (j) => { if (!S.genJob) return; S.genJob = { ...j, id: job_id }; if (S.screen === 'today') renderGenerating() })
+    let j
+    // Un redémarrage du serveur (mise en ligne) tue la tâche : on la relance
+    // une fois toute seule (la génération est reprenable)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { job_id } = await api('/api/generate', { method: 'POST', body })
+      S.genJob = { id: job_id, message: attempt ? 'Le serveur a redémarré, je reprends…' : 'C\'est parti…' }
+      if (S.screen !== 'today') go('today'); else renderToday()
+      if (!attempt) window.scrollTo(0, 0)
+      j = await pollJob(job_id, (j) => { if (!S.genJob) return; S.genJob = { ...j, id: job_id }; if (S.screen === 'today') renderGenerating() })
+      if (!S.genJob || !j.interrupted) break
+    }
     if (!S.genJob) return  // annulée
     S.genJob = null
     document.body.classList.remove('focus-mode')

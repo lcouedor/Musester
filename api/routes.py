@@ -172,7 +172,8 @@ def radio_start(uid):
     from daily import radio
     b = request.get_json(silent=True) or {}
     try:
-        return ok(radio.start(uid, b.get("context") or (None if b.get("seed") else "chill"), b.get("seed")))
+        return ok(radio.start(uid, b.get("context") or (None if b.get("seed") else "chill"), b.get("seed"),
+                            mix=b.get("mix") or "mix"))
     except radio.RadioError as e:
         return err(str(e), 409)
 

@@ -15,7 +15,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logging.getLogger("urllib3").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-VERSION = "5.11.1"
+VERSION = "5.12.0"
 FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "..", "web")
 
 
@@ -29,6 +29,9 @@ def create_app() -> Flask:
          methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
     app.register_blueprint(bp)
     init_schema()
+    if is_prod:
+        from services import jobs as _jobs
+        _jobs.mark_orphans()
 
     @app.before_request
     def _t0():

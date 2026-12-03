@@ -61,7 +61,21 @@ def _row(job_id):
     d["progress"] = json.loads(d["progress"]) if d.get("progress") else None
     d["result"] = json.loads(d["result"]) if d.get("result") else None
     d["stale"] = d["status"] == "running" and time.time() - d["updated_at"] > STALE_SECONDS
+    d["interrupted"] = d["stale"] or (d["status"] == "error" and d.get("error") == INTERRUPTED)
     return d
+
+
+INTERRUPTED = "Interrompue par une mise à jour du serveur"
+
+
+def mark_orphans():
+    """Au démarrage du process : les tâches « running » appartenaient au
+    process précédent (redémarrage, mise en ligne) et ne finiront jamais."""
+    try:
+        execute("UPDATE jobs SET status = 'error', error = ?, updated_at = ? WHERE status = 'running'",
+                (INTERRUPTED, time.time()))
+    except Exception as e:  # la table peut ne pas exister encore
+        logger.info("mark_orphans: %s", e)
 
 
 def get(job_id: str):

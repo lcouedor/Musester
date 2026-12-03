@@ -490,6 +490,42 @@ def themed(sp: Spotify, user_id: str, catalog: dict, family: str, ctx: str, n: i
     return added
 
 
+_RADIO_SYSTEM = """You are a music discovery guide for a radio that starts from ONE seed song. Suggest songs the listener very likely does NOT know that SOUND like the seed: same sonic texture, energy, vocal style and production — not merely the same broad genre. Prefer lesser-known artists and deep cuts; never suggest the seed's artists or an artist from the known list. Give exact official studio titles (no live, remix, cover). For each song give a 4-8 word French reason relating it to the seed, e.g. "Même rage saturée que Kordhell"."""
+
+
+def radio_discoveries(sp: Spotify, user_id: str, catalog: dict, seed_id: str, n: int = 12) -> list:
+    """Découvertes pour la radio « à partir d'un titre » : des titres que tu ne
+    connais pas et qui SONNENT comme lui. → ids ajoutés au pool (vérifiés sur
+    Spotify, à classer ensuite)."""
+    t = catalog["tracks"].get(seed_id)
+    if not t:
+        return []
+    f = t.get("f") or {}
+    known = {norm(name) for x in catalog["tracks"].values() if x.get("liked") for name in x["artist_names"]}
+    known |= {norm(a) for a in t.get("artist_names") or []}
+    user = (f"Seed song: \"{t['name']}\" by {', '.join(t.get('artist_names') or [])}\n"
+            f"Style: {f.get('family')} / {f.get('subgenre')}; energy {f.get('energy')}/5; vocals {f.get('vocals')}; "
+            f"moods: {', '.join(f.get('moods') or [])}\n"
+            f"Known artists (exclude): {', '.join(sorted(known)[:300])}\n"
+            f"Suggest {n + 4} songs.")
+    out = llm.structured(config.MODEL_DISCOVERY, _RADIO_SYSTEM, user, _THEMED_SCHEMA, name="radio")
+    songs = [s for s in out.get("songs", []) if norm(s["artist"]) not in known]
+
+    def check(s):
+        return s, verify_on_spotify(sp, s["artist"], s["title"])
+    with ThreadPoolExecutor(6) as ex:
+        found = list(ex.map(check, songs[: n + 4]))
+    pool = _Pool(user_id)
+    added = []
+    for s, st in found:
+        if len(added) >= n:
+            break
+        if st and pool.add(st, "radio", s["why"][:80], seed_id, 0.7):
+            added.append(st["id"])
+    pool.flush()
+    return added
+
+
 def _hygiene(user_id: str, catalog: dict):
     """- Découverte likée depuis → 'adopted' (signal d'appréciation explicite).
     - Proposée 3 fois sans jamais être écoutée → 'resting' (pas un rejet :

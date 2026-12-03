@@ -53,6 +53,9 @@ LEAD_MIN, LEAD_MAX = 2, 3
 SKIP_RATIO = 0.5
 TURN_AFTER = 2          # skips d'affilée avant de changer de direction
 START_TRACKS = 3
+# Tes titres, un peu des deux, ou que des découvertes
+MIXES = {"mine": 0.05, "mix": 0.4, "discover": 0.9}
+FRESH_LOW, FRESH_MAX_FETCH = 3, 4
 _locks = {}
 _locks_guard = threading.Lock()
 
@@ -107,7 +110,7 @@ def public(uid, st=None) -> dict:
         "context": st.get("context"),
         "context_label": CONTEXTS.get(st.get("context"), {}).get("label", "") if st.get("context")
         else f"D'après « {st.get('seed_label') or 'ton titre'} »",
-        "seed": st.get("seed"), "seed_label": st.get("seed_label"), "seed_track": meta.get(st.get("seed")),
+        "mix": st.get("mix", "mix"), "seed": st.get("seed"), "seed_label": st.get("seed_label"), "seed_track": meta.get(st.get("seed")),
         "theme": st.get("theme"), "theme_label": FAMILY_FR.get(st.get("theme"), st.get("theme") or ""),
         "energy_shift": st.get("energy_shift", 0), "streak": st.get("streak", 0),
         "current": meta.get(st.get("current")), "ahead": [meta[x] for x in st.get("ahead", []) if x in meta],
@@ -170,13 +173,27 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
     drift = st.get("drift", 0)
     excluded = set(seq) | set(skipped) | {seed["id"]} | skipped_today(uid, local_today(params.get("tz") or "Europe/Paris"))
     rng = random.Random(rng_seed if rng_seed is not None else int(time.time()) + len(seq))
+    mix = st.get("mix", "mix")
+    known = lambda t: bool(t.get("liked") or t.get("heard"))
     out = []
     for _ in range(n):
         last_arts = {a for t in (seq + out)[-3:] if t in tracks for a in (tracks[t].get("artist_ids") or [])}
+        recent_new = [t for t in (seq + out)[-2:] if t in tracks and not known(tracks[t])] \
+            + [t for t in (seq + out)[-2:] if t in (st.get("fresh_all") or [])]
+        # Découvertes : toujours ; un peu des deux : environ un titre sur trois
+        want_new = mix == "discover" or (mix == "mix" and not recent_new)
+        if want_new:
+            fresh = [t for t in st.get("fresh", []) if t not in excluded and t not in out]
+            if fresh:
+                out.append(fresh[0])
+                st["fresh"] = [t for t in st.get("fresh", []) if t != fresh[0]]
+                continue
         best = []
         for t in pool:
             tid = t["id"]
             if tid in excluded or tid in out or any(a in last_arts for a in (t.get("artist_ids") or [])):
+                continue
+            if (mix == "mine" and not known(t)) or (want_new and known(t)):
                 continue
             fit = 1.0
             if ctx:
@@ -192,6 +209,13 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
             u = (3.0 * s + 0.8 * fam + 0.35 * t["_base"] + (0.3 * fit if ctx else 0)
                  - (1.5 + drift) * max(0.0, rep - 0.75) + rng.gauss(0, 0.05))
             best.append((u, tid))
+        if not best and mix == "mix" and want_new:
+            # Plus de découverte qui colle : un de tes titres plutôt que rien
+            st2 = {**st, "mix": "mine"}
+            more = _pick_similar(uid, {**st2, "reserve": st.get("reserve", []) + out}, catalog, params, 1, rng_seed)
+            if more:
+                out.append(more[0])
+                continue
         if not best:
             break
         best.sort(reverse=True)
@@ -265,8 +289,9 @@ def _slot(uid, sp) -> str:
     return pl["id"]
 
 
-def start(uid: str, context: str, seed_track: str = None, sp=None) -> dict:
+def start(uid: str, context: str, seed_track: str = None, sp=None, mix: str = "mix") -> dict:
     context = context or None
+    mix = mix if mix in MIXES else "mix"
     if context and context not in CONTEXTS:
         raise RadioError("Contexte inconnu")
     if not context and not seed_track:
@@ -282,19 +307,20 @@ def start(uid: str, context: str, seed_track: str = None, sp=None) -> dict:
         if seed and seed.get("f"):
             # À partir d'un titre : lui d'abord, puis ceux qui sonnent comme lui
             st0 = {"seed": seed["id"], "context": context, "current": seed["id"], "played": [], "ahead": [],
-                   "reserve": [], "skipped": []}
+                   "reserve": [], "skipped": [], "mix": mix}
             first = [seed["id"]] + _pick_similar(uid, st0, catalog, params, START_TRACKS - 1)
             theme = seed["f"].get("family") or "pop"
         else:
             if seed_track:
                 raise RadioError("Ce titre n'est pas encore classé : choisis un moment.")
-            intent = {"contexts": [context], "discovery": 0.4, "vibe": "auto", "rules": rules_mod.active(uid)}
+            intent = {"contexts": [context], "discovery": MIXES[mix], "vibe": "auto", "rules": rules_mod.active(uid)}
             plan = compose_day(catalog, intent, params, seed=int(time.time()),
                                banned={"*": skipped_today(uid, day)})[0]
             if not plan["tracks"]:
                 raise RadioError("Aucun titre ne convient à ce moment pour l'instant.")
             first, theme = plan["tracks"][:START_TRACKS], plan["theme"]
-        st = {"on": True, "context": context, "theme": theme, "energy_shift": 0, "discovery": 0.4,
+        st = {"on": True, "context": context, "theme": theme, "energy_shift": 0, "discovery": MIXES[mix],
+              "mix": mix, "fresh": [], "fresh_all": [], "fresh_fetches": 0,
               "seed": seed["id"] if seed and seed.get("f") else None, "seed_label": seed["name"] if seed else None,
               "drift": 0,
               "started_at": now_iso(), "played": [], "ahead": [], "reserve": list(first[1:]), "current": first[0],
@@ -310,8 +336,48 @@ def start(uid: str, context: str, seed_track: str = None, sp=None) -> dict:
         _record(uid, st, first, day)
         # La file passe avant la suite de la playlist : 3 titres d'avance
         _queue(uid, st, sp, _pick(uid, st, catalog, params, LEAD_MAX), day)
+        _maybe_fetch_fresh(uid, st, sp)
         _save(uid, st)
     return public(uid, st)
+
+
+def _maybe_fetch_fresh(uid, st, sp):
+    """Radio à partir d'un titre, avec découvertes : on demande en arrière-plan
+    des titres inconnus qui sonnent comme lui, puis on les fait classer. La
+    file n'attend pas : elle les prend dès qu'ils arrivent."""
+    busy = st.get("fresh_busy")
+    busy = busy and time.time() - (busy if isinstance(busy, (int, float)) else 0) < 180
+    if not st.get("seed") or st.get("mix", "mix") == "mine" or busy \
+            or len(st.get("fresh", [])) >= FRESH_LOW or st.get("fresh_fetches", 0) >= FRESH_MAX_FETCH:
+        return
+    st["fresh_busy"] = time.time()
+    st["fresh_fetches"] = st.get("fresh_fetches", 0) + 1
+    seed = st["seed"]
+
+    def run():
+        ids = []
+        try:
+            from ingest.discovery import radio_discoveries
+            params = merged(settings_get(uid).get("engine"))
+            ids = radio_discoveries(sp, uid, cached_catalog(uid, params), seed)
+        except Exception as e:
+            logger.warning("radio discoveries failed: %s", e)
+        with _lock(uid):
+            cur = _state(uid)
+            if cur.get("seed") == seed:
+                cur["fresh"] = cur.get("fresh", []) + [t for t in ids if t not in cur.get("fresh_all", [])]
+                cur["fresh_all"] = cur.get("fresh_all", []) + ids
+                cur["fresh_busy"] = False
+                _save(uid, cur)
+        if ids:
+            try:
+                from ingest.prep import enrich_and_classify
+                from engine.data import invalidate
+                enrich_and_classify(uid)
+                invalidate(uid)
+            except Exception as e:
+                logger.warning("radio classify failed: %s", e)
+    threading.Thread(target=run, daemon=True, name="radio-fresh").start()
 
 
 def stop(uid: str) -> dict:
@@ -410,5 +476,6 @@ def tick(uid: str, sp=None, now: float = None) -> dict:
         # jusqu'à 3 dès qu'il en reste moins de 2
         if len(ahead) < LEAD_MIN:
             _queue(uid, st, sp, _pick(uid, st, catalog, params, LEAD_MAX - len(ahead)), day)
+        _maybe_fetch_fresh(uid, st, sp)
         _save(uid, st)
         return public(uid, st)
