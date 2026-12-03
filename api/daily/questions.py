@@ -14,7 +14,7 @@ from datetime import date
 
 import config
 from db import fetchall, fetchone, execute
-from engine.vocab import CONTEXTS, VIBES, DISCOVERY_LEVELS, UNIVERSES, ASKED_CONTEXTS, CONTEXT_MERGE
+from engine.vocab import CONTEXTS, VIBES, DISCOVERY_LEVELS, UNIVERSES, ASKED_CONTEXTS, CONTEXT_MERGE, FAMILY_FR
 from services import llm
 from util import jloads, jdumps, days_since
 
@@ -29,7 +29,18 @@ DIMENSIONS = {
         "comfort": "Valeurs sûres", "balanced": "Un peu des deux",
         "explore": "Envie de nouveautés", "adventure": "Surprends-moi"}},
     "universes": {"multi": True, "options": UNIVERSES},
+    "energy": {"multi": False, "options": {"low": "Plutôt calme", "normal": "Normale", "high": "Pleine forme"}},
+    "time": {"multi": False, "options": {"short": "Moins d'une heure", "medium": "1 à 2 h",
+                                         "long": "2 à 4 h", "allday": "Toute la journée"}},
 }
+# Questions sans formulation IA (saisie particulière côté app)
+SPECIAL = {
+    "avoid": ["Un genre à éviter aujourd'hui ?", "Quelque chose que tu ne veux pas entendre ?"],
+    "seed": ["Un titre ou un artiste en tête ?", "Une envie précise pour démarrer ?"],
+}
+ENERGY_SHIFT = {"low": -1, "normal": 0, "high": 1}
+TIME_FACTOR = {"short": 0.6, "medium": 1.0, "long": 1.5, "allday": 2.2}
+QUESTIONS_VERSION = 2
 
 FALLBACK = {
     "contexts": ["Qu'est-ce qui t'attend aujourd'hui ?", "Au programme de la journée ?",
@@ -38,6 +49,8 @@ FALLBACK = {
     "discovery": ["Découvertes ou valeurs sûres ?", "On sort des sentiers battus ?",
                   "Envie de nouveauté aujourd'hui ?"],
     "universes": ["Des univers qui te tentent particulièrement ?", "Une couleur musicale pour la journée ?"],
+    "energy": ["Ton énergie du jour ?", "Tu te sens d'attaque ?"],
+    "time": ["Combien de temps de musique aujourd'hui ?", "Tu vas écouter longtemps ?"],
 }
 
 
@@ -49,6 +62,7 @@ def habits(user_id: str, day: str) -> dict:
                        ORDER BY created_at DESC LIMIT 60""", (user_id,))
     ctx_score, n_days = {}, set()
     last_disc, last_univ = None, []
+    last = {}
     for g in gens:
         a = jloads(g["answers"], {})
         if g["day"] in n_days:
@@ -61,13 +75,18 @@ def habits(user_id: str, day: str) -> dict:
             ctx_score[c] = ctx_score.get(c, 0) + w
         if last_disc is None and a.get("discovery"):
             last_disc = a["discovery"]
+        for k in ("energy", "time", "discovery_by_ctx"):
+            if k not in last and a.get(k):
+                last[k] = a[k]
     if ctx_score:
         top = max(ctx_score.values())
         contexts = [c for c, s in sorted(ctx_score.items(), key=lambda x: -x[1]) if s >= 0.45 * top][:3]
     else:
         contexts = ["focus", "drive"] if wd < 5 else ["chill", "drive"]
     return {"contexts": contexts, "vibe": "auto", "discovery": last_disc or "balanced",
-            "universes": last_univ, "_learned": bool(ctx_score)}
+            "universes": last_univ, "energy": last.get("energy", "normal"), "time": last.get("time", "medium"),
+            "discovery_by_ctx": last.get("discovery_by_ctx") or {}, "avoid": [], "seed": None,
+            "_learned": bool(ctx_score)}
 
 
 # ---------------------------------------------------------------- phrasing
@@ -103,15 +122,16 @@ def build_questions(user_id: str, day: str, hour: int = 9) -> dict:
     defaults = habits(user_id, day)
     if row:
         data = jloads(row["data"])
-        data["defaults"] = defaults
-        return data
+        if data.get("v") == QUESTIONS_VERSION:
+            data["defaults"] = defaults
+            data["families"] = _families(user_id)
+            return data
 
     rng = random.Random(f"{user_id}-{day}")
     d = date.fromisoformat(day)
-    # Les contextes sont toujours demandés ; parmi le reste, on varie.
-    extra = ["vibe", "discovery", "universes"]
-    rng.shuffle(extra)
-    asked = ["contexts"] + sorted(extra[: rng.choice([1, 2, 2, 3])], key=["vibe", "discovery", "universes"].index)
+    # Une petite minute : tout est prérempli d'après tes habitudes, on peut
+    # enchaîner « Suivant ». Les univers ne sont demandés qu'un jour sur deux.
+    asked = ["contexts", "vibe", "energy", "time", "discovery"] + (["universes"] if rng.random() < 0.5 else [])
 
     questions = None
     try:
@@ -130,11 +150,24 @@ def build_questions(user_id: str, day: str, hour: int = 9) -> dict:
         questions = [{"dimension": k, "text": rng.choice(FALLBACK[k]), "multi": DIMENSIONS[k]["multi"],
                       "options": [{"value": v, "label": l} for v, l in DIMENSIONS[k]["options"].items()]}
                      for k in asked]
-    data = {"day": day, "greeting": greeting, "questions": questions}
+    questions += [{"dimension": k, "text": rng.choice(SPECIAL[k]), "special": True} for k in ("avoid", "seed")]
+    data = {"day": day, "greeting": greeting, "questions": questions, "v": QUESTIONS_VERSION}
     execute("""INSERT INTO daily_questions (user_id, day, data) VALUES (?, ?, ?)
                ON CONFLICT (user_id, day) DO UPDATE SET data = excluded.data""", (user_id, day, jdumps(data)))
     data["defaults"] = defaults
+    data["families"] = _families(user_id)
     return data
+
+
+def _families(user_id: str, n: int = 12) -> list:
+    """Genres les plus présents dans tes likes (choix de « à éviter »)."""
+    cnt = {}
+    for r in fetchall("""SELECT a.data FROM library l JOIN track_ai a ON a.track_id = l.track_id
+                         WHERE l.user_id = ? AND l.removed_at IS NULL""", (user_id,)):
+        fam = (jloads(r["data"], {}) or {}).get("family")
+        if fam and fam in FAMILY_FR and fam != "other":
+            cnt[fam] = cnt.get(fam, 0) + 1
+    return [{"value": f, "label": FAMILY_FR[f]} for f in sorted(cnt, key=lambda f: -cnt[f])[:n]]
 
 
 def _validate(out: dict, asked: list):

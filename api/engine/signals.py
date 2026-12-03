@@ -201,3 +201,76 @@ def playlist_reach(proposals: list, plays: list) -> dict:
             o["heard"].add(pl["track_id"])
             o["reached"] = max(o["reached"], pos)
     return out
+
+
+# ------------------------------------------------- moment de la journée
+MOMENTS = ("morning", "day", "evening")
+MOMENT_FR = {"morning": "le matin", "day": "en journée", "evening": "le soir",
+             "weekday": "en semaine", "weekend": "le week-end"}
+# Moment où l'on écoute d'habitude chaque contexte (a priori, corrigé par tes
+# écoutes réelles depuis les playlists Musester)
+CTX_MOMENT_PRIOR = {
+    "morning": {"morning": 1.0}, "focus": {"morning": 0.3, "day": 0.7},
+    "commute": {"morning": 0.45, "day": 0.1, "evening": 0.45}, "drive": {"morning": 0.3, "day": 0.35, "evening": 0.35},
+    "workout": {"morning": 0.2, "day": 0.4, "evening": 0.4}, "chill": {"day": 0.3, "evening": 0.7},
+    "social": {"day": 0.4, "evening": 0.6}, "party": {"evening": 1.0},
+}
+CTX_DAYTYPE_PRIOR = {"party": {"weekday": 0.3, "weekend": 0.7}, "focus": {"weekday": 0.9, "weekend": 0.1},
+                     "commute": {"weekday": 0.85, "weekend": 0.15}}
+
+
+def moment_of(ts: float, tz) -> tuple:
+    """→ (moment, daytype) à l'heure locale."""
+    d = datetime.fromtimestamp(ts, tz)
+    m = "morning" if 5 <= d.hour < 12 else "day" if 12 <= d.hour < 18 else "evening"
+    return m, ("weekend" if d.weekday() >= 5 else "weekday")
+
+
+def platform_of(s: str):
+    s = (s or "").lower()
+    if not s:
+        return None
+    if "ios" in s or "android" in s or "iphone" in s:
+        return "téléphone"
+    if any(k in s for k in ("cast", "sonos", "speaker", "tv", "partner", "echo", "alexa")):
+        return "enceinte / TV"
+    if "web" in s:
+        return "navigateur"
+    if any(k in s for k in ("windows", "os x", "osx", "mac", "linux")):
+        return "ordinateur"
+    return None
+
+
+def concentrated(skips: dict, plays: dict, min_skips: int = 2) -> dict:
+    """skips / plays : {clé: n} pour UNE dimension (moments, ou semaine /
+    week-end). → {clé: force ∈ ]0,1]} pour les clés où les skips se
+    concentrent nettement (≥ 70 % des skips, taux de skip au moins double
+    d'ailleurs). Un titre skippé partout n'est concentré nulle part."""
+    S, P = sum(skips.values()), sum(plays.values())
+    out = {}
+    for k, s in skips.items():
+        if s < min_skips or s / S < 0.7:
+            continue
+        p = plays.get(k, 0)
+        rate = s / (s + p)
+        so, po = S - s, P - p
+        rest = so / (so + po) if so + po else 0.0
+        if rate >= 0.4 and (rest == 0 or rate >= 2 * rest) and po >= 1:
+            out[k] = round(min(1.0, rate) * min(1.0, s / 4), 2)
+    return out
+
+
+def ctx_moments(learned: dict) -> dict:
+    """learned : {ctx: {clé: n écoutes}} (depuis les playlists Musester) →
+    {ctx: {clé: part}} — a priori lissé par tes écoutes réelles."""
+    out = {}
+    for ctx in CTX_MOMENT_PRIOR:
+        obs = learned.get(ctx) or {}
+        res = {}
+        for keys, prior in ((MOMENTS, CTX_MOMENT_PRIOR[ctx]),
+                            (("weekday", "weekend"), CTX_DAYTYPE_PRIOR.get(ctx, {"weekday": 5 / 7, "weekend": 2 / 7}))):
+            n = sum(obs.get(k, 0) for k in keys)
+            for k in keys:
+                res[k] = round((3 * prior.get(k, 0) + obs.get(k, 0)) / (3 + n), 3)
+        out[ctx] = res
+    return out

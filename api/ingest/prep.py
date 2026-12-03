@@ -139,6 +139,22 @@ def library_counts(user_id: str) -> dict:
     return {**r, **d}
 
 
+def collect_recent(user_id: str, sp=None) -> dict:
+    """« Récupérer l'activité récente » : la même collecte que le passage
+    périodique (écoutes récentes + nouveaux likes), puis recalcul des signaux
+    (le catalogue en cache est invalidé). Les nouveaux likes à analyser
+    lancent la préparation."""
+    from engine.data import invalidate
+    sp = sp or Spotify(get_valid_token(user_id))
+    out = {"plays": library.collect_plays(sp, user_id),
+           "likes": library.sync_likes(sp, user_id, full=False)["new"]}
+    invalidate(user_id)
+    if classify.pending_tracks(user_id, "ai", limit=1):
+        from services import jobs
+        out["prep_job"] = jobs.running("prep", user_id) or jobs.start("prep", user_id, run, user_id, False)
+    return out
+
+
 def collect_all():
     """Appelé périodiquement (GitHub Actions) : récupère les écoutes récentes
     et les nouveaux likes de chaque utilisateur. Rapide, idempotent."""

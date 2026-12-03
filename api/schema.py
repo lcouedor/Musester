@@ -269,6 +269,8 @@ COLUMNS = [
     ("plays", "source", "TEXT"),          # 'api' (défaut) ou 'export'
     # Position du titre dans la playlist proposée (pour savoir s'il a été atteint)
     ("proposals", "position", "INTEGER"),
+    # Contexte de la playlist proposée (moment de la journée où tu l'écoutes)
+    ("proposals", "context", "TEXT"),
 ]
 
 
@@ -311,7 +313,12 @@ def _migrate_proposals_pk():
                 if not any(r["name"] == "day" and r["pk"] for r in info):
                     conn.execute("ALTER TABLE proposals RENAME TO proposals_old")
                     conn.execute(next(t for t in TABLES if "TABLE IF NOT EXISTS proposals" in t))
-                    conn.execute("INSERT INTO proposals SELECT * FROM proposals_old")
+                    old = [r["name"] for r in info]
+                    for table, col, typ in COLUMNS:
+                        if table == "proposals":
+                            conn.execute(f"ALTER TABLE proposals ADD COLUMN {col} {typ}")
+                    cols = ", ".join(old)
+                    conn.execute(f"INSERT INTO proposals ({cols}) SELECT {cols} FROM proposals_old")
                     conn.execute("DROP TABLE proposals_old")
                     conn.execute(INDEXES[1])
     except Exception:

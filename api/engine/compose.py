@@ -177,6 +177,17 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
     tracks = catalog["tracks"]
 
     pool = _prepare_pool(catalog, intent, params, discovery)
+    by_ctx_disc = intent.get("discovery_by_ctx") or {}
+    cur_disc = [discovery]
+
+    def disc_for(ctx):
+        """Découverte propre à une playlist : score de base recalculé."""
+        d = float(by_ctx_disc.get(ctx, discovery))
+        if d != cur_disc[0]:
+            for t in pool:
+                t["_base"] = base_score(t["_comp"], params, d)
+            cur_disc[0] = d
+        return d
 
     # Familles « rares » de ta bibliothèque : leurs titres ne deviennent presque
     # jamais le thème d'une playlist → candidats jokers
@@ -200,22 +211,41 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
 
     day_used = dict(today_used or {})
     day_artists = dict(today_artists or {})
+    # « À explorer » : distillé, quelques titres inconnus par jour seulement
+    explore_n = [sum(1 for tid in day_used if tid in tracks and _exploring(tracks[tid]))]
     plans = {}
+
+    # Playlist à partir d'un titre (ou d'un artiste) : le contexte qui lui va
+    # le mieux parmi ceux du jour
+    sd = seed_info(catalog, intent.get("seed"), contexts, intent.get("energy_shift", 0))
+    if sd:
+        ban = banned.get(sd["context"], set()) | banned.get("*", set())
+        in_pool = {t["id"] for t in pool}
+        for tid in sd["tracks"]:
+            if tid in in_pool and tid not in ban:
+                fits[sd["context"]].setdefault(tid, max(params["fit_threshold"],
+                                                        context_fit(tracks[tid]["f"], sd["context"], 0)[0]))
 
     # Thème de chaque playlist : une famille-cœur, distincte des autres du jour
     used_themes = list(today_themes or [])
     for ctx in order:
+        disc_for(ctx)
         plans[ctx] = _choose_theme(ctx, fits[ctx], tracks, intent, params, rng, vibe, used_themes)
+        if sd and ctx == sd["context"] and sd["family"] and sd["family"] not in (intent.get("avoid_families") or []):
+            plans[ctx]["theme"] = sd["family"]
+            plans[ctx]["seed"] = sd
         used_themes.append(plans[ctx]["theme"])
 
     # Incontournables
     must_report = _place_musts(catalog, pool, plans, fits, params)
+    if sd and sd["kind"] == "track" and sd["id"] in fits[sd["context"]]:
+        plans[sd["context"]]["pre"].insert(0, sd["id"])
 
     results = []
     for ctx in order:
         plan = plans[ctx]
-        res = _fill(ctx, plan, fits[ctx], tracks, intent, params, rng, discovery, vibe,
-                    day_used, day_artists, fam_n)
+        res = _fill(ctx, plan, fits[ctx], tracks, intent, params, rng, disc_for(ctx), vibe,
+                    day_used, day_artists, fam_n, explore_n)
         for tid in res["tracks"]:
             day_used[tid] = day_used.get(tid, 0) + 1
             for a in tracks[tid].get("artist_ids") or []:
@@ -223,11 +253,44 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
         res["musts"] = must_report.get(ctx, [])
         results.append(res)
 
+    disc_for(None)
     _name_all(results, tracks, vibe)
     results.sort(key=lambda r: contexts.index(r["context"]))
     for r in results:
         r["unplaced_musts"] = must_report.get("_unplaced", [])
     return results
+
+
+def seed_info(catalog, seed, contexts, energy_shift=0):
+    """Titre ou artiste de départ → {kind, id, label, context, family, tracks,
+    vec} : contexte du jour qui lui va le mieux (ou celui demandé), famille
+    (thème de la playlist) et empreinte sonore (classement par similarité)."""
+    if not seed or not contexts:
+        return None
+    tracks = catalog["tracks"]
+    if seed.get("kind") == "track":
+        t = tracks.get(seed.get("id"))
+        ids = [t["id"]] if t and t.get("f") else []
+    else:
+        ids = [tid for tid, t in tracks.items() if t.get("f") and seed.get("id") in (t.get("artist_ids") or [])
+               and (t.get("liked") or t.get("heard"))]
+        if not ids:
+            ids = [tid for tid, t in tracks.items() if t.get("f") and seed.get("id") in (t.get("artist_ids") or [])]
+    if not ids:
+        return None
+    feats = [tracks[i]["f"] for i in ids]
+    ctx = seed.get("context")
+    if ctx not in contexts:
+        ctx = max(contexts, key=lambda c: sum(context_fit(f, c, energy_shift)[0] for f in feats))
+    fams = {}
+    for f in feats:
+        if f.get("family") and f["family"] != "other":
+            fams[f["family"]] = fams.get(f["family"], 0) + 1
+    vecs = [sound_vector(f) for f in feats]
+    vec = tuple(sum(v) / len(vecs) for v in zip(*vecs))
+    return {"kind": seed["kind"], "id": seed["id"], "label": seed.get("label") or "", "context": ctx,
+            "family": max(fams, key=fams.get) if fams else None, "tracks": ids, "vec": vec,
+            "artist": seed["id"] if seed["kind"] == "artist" else (tracks[ids[0]].get("artist_ids") or [None])[0]}
 
 
 def _prepare_pool(catalog, intent, params, discovery) -> list:
@@ -245,8 +308,19 @@ def _prepare_pool(catalog, intent, params, discovery) -> list:
         t["_base"] = base_score(t["_comp"], params, discovery)
         t["_pref"] = preference_score(t, intent)
         t["_vec"] = sound_vector(t["f"])
+        t["_mpen"] = moment_penalty(t, catalog.get("ctx_moments") or {})
         pool.append(t)
     return pool
+
+
+def moment_penalty(t: dict, ctx_moments: dict) -> dict:
+    """Skips concentrés à un moment → frein seulement dans les contextes
+    écoutés à ce moment-là. → {contexte: pénalité ∈ [0,1]}."""
+    loc = t.get("moment_skip") or {}
+    if not loc:
+        return {}
+    return {ctx: round(max(f * shares.get(k, 0) for k, f in loc.items()), 3)
+            for ctx, shares in ctx_moments.items()}
 
 
 def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), day_used=None, seed=0):
@@ -309,6 +383,8 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
 
 def _ctx_utility(t, fit, w, vibe, ctx=None, rules=None):
     u = t["_base"] + w["fit"] * fit + w["vibe"] * vibe_score(t["f"], vibe) + w["universe"] * t["_pref"]
+    if ctx and t.get("_mpen"):
+        u -= w.get("moment", 1.2) * t["_mpen"].get(ctx, 0)
     if rules:
         u += R.bonus(t, ctx, rules)
     return u
@@ -419,8 +495,13 @@ def _place_musts(catalog, pool, plans, fits, params):
     return report
 
 
+def _exploring(t: dict) -> bool:
+    """Titre pas encore connu d'un artiste / album « à explorer »."""
+    return (t.get("_prio") or ("normal",))[0] == "deepen" and not t.get("liked") and not t.get("heard")
+
+
 def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day_used, day_artists,
-          fam_n=None):
+          fam_n=None, explore_n=None):
     w = params["weights"]
     rules = intent.get("rules") or []
     theme = plan["theme"]
@@ -441,6 +522,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     relaxed_floor = min(floor, params.get("coherence_relaxed", floor))
     min_tracks = params.get("min_tracks", 30)
     cands, strict = {}, set()
+    sd = plan.get("seed")
     for tid, fit in ctx_fits.items():
         t = tracks[tid]
         coh = cohs[tid]
@@ -450,6 +532,11 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             strict.add(tid)
         static = (_ctx_utility(t, fit, w, vibe, ctx, rules) + rng.gauss(0, w["noise"])
                   - w.get("length", 0.5) * length_penalty(t, ctx, params))
+        if sd:
+            # Classés par ressemblance avec le titre (ou l'artiste) de départ
+            static += w.get("seed", 1.4) * sound_similarity(t["_vec"], sd["vec"])
+            if sd["artist"] and sd["artist"] in (t.get("artist_ids") or []):
+                static += 0.3
         cands[tid] = (static, fit, coh)
 
     selected, explain = [], {}
@@ -470,6 +557,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         if wid:
             wave_n[wid] = wave_n.get(wid, 0) + 1
         cat_n[t["_cat"]] += 1
+        if explore_n is not None and _exploring(t):
+            explore_n[0] += 1
         sg = _subgenre(t["f"])
         if sg:
             sub_n[sg] = sub_n.get(sg, 0) + 1
@@ -484,14 +573,16 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             "cat": t["_cat"], "fit": round(fit, 2), "coh": round(coh, 2),
             "util": round(util, 2), "prio": t["_prio"][0],
             "parts": {k: round(v, 2) for k, v in t["_comp"].items()},
-            "why": why(t, must=reason == "incontournable", joker=joker),
+            "why": (["Ton point de départ"] if reason == "titre de départ" else [])
+                   + why(t, must=reason == "incontournable", joker=joker),
             **({"reason": reason} if reason else {}),
             **({"joker": True} if joker else {}),
         }
 
     for tid in plan["pre"]:
         if tid in cands or tid in ctx_fits:
-            add(tid, cands.get(tid, (0,))[0], reason="incontournable")
+            is_seed = bool(sd) and sd["kind"] == "track" and tid == sd["id"]
+            add(tid, cands.get(tid, (0,))[0], reason="titre de départ" if is_seed else "incontournable")
 
     # Place réservée aux jokers (titres aimés hors des cases)
     n_jokers = 0
@@ -500,6 +591,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     reserve = n_jokers * 210000
 
     capped = set()
+    explore_cap = params.get("deepen_per_day", 3)
 
     def fill_until(limit, relaxed=False):
         # Durée visée ET nombre minimal de titres (sans dépasser 1,6 × la durée)
@@ -518,6 +610,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                 a_n = max([art_n.get(a, 0) for a in arts] or [0])
                 if a_n >= art_cap:
                     capped.add(tid)
+                    continue
+                if explore_n is not None and explore_n[0] >= explore_cap and _exploring(t):
                     continue
                 u = static
                 sim = sound_similarity(t["_vec"], centroid) if centroid else 0.7
@@ -563,6 +657,9 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                         f"conviennent à ce moment, dont {diag['coherent']} dans le style de la playlist "
                         f"— plus courte plutôt que forcée.")
     ordered = _order(ctx, selected, tracks, rng)
+    if sd and sd["kind"] == "track" and sd["id"] in ordered:
+        ordered.remove(sd["id"])
+        ordered.insert(0, sd["id"])  # la playlist démarre par ton titre
     mix = {c: 0 for c in CATEGORIES}
     for tid in ordered:
         mix[tracks[tid]["_cat"]] += 1
@@ -570,7 +667,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             "families": family_mix(ordered, tracks),
             "duration_ms": dur, "warnings": warnings, "diag": diag, "mix": mix, "targets":
             {k: round(v, 2) for k, v in targets.items()}, "theme_masses": plan["masses"],
-            "pool_size": len(cands)}
+            "pool_size": len(cands),
+            **({"seed": {k: sd[k] for k in ("kind", "id", "label")}} if sd else {})}
 
 
 def _jokers(n, ctx_fits, cands, tracks, explain, centroid, day_used, art_n, art_cap, params, rng, fam_n, add,

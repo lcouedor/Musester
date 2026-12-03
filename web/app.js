@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.6.0'
+const VERSION = '5.7.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -56,7 +56,7 @@ const ic = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill=
 const REASON_ICON = {
   'Indispensable': 'star', 'Tu adores': 'heart', 'À explorer': 'compass', 'Hors des cases': 'shuffle',
   'Liké récemment': 'heart', 'Pas écouté depuis longtemps': 'clock', 'Un artiste que tu connais': 'user',
-  'Nouvel artiste': 'sparkle', 'Déjà écouté, pas liké': 'headphones', 'Retour en grâce': 'refresh', 'Dans tes titres du moment': 'flame', "Tu l'écoutes souvent": 'headphones', 'Dans tes likes': 'heart',
+  'Nouvel artiste': 'sparkle', 'Déjà écouté, pas liké': 'headphones', 'Retour en grâce': 'refresh', 'Dans tes titres du moment': 'flame', "Tu l'écoutes souvent": 'headphones', 'Dans tes likes': 'heart', 'Ton point de départ': 'wand',
 }
 const reasonChip = (w) => { w = String(w).replace(/^[^\p{L}\p{N}]+/u, ''); return `<span class="reason">${ic(REASON_ICON[w] || 'sparkle')}${esc(w)}</span>` }
 const statusPill = (st) => st && st !== 'normal' ? `<span class="status-pill ${st}">${ic(STATUS_ICON[st])}${STATUS_WORD[st]}</span>` : ''
@@ -209,7 +209,8 @@ async function loadQuestions() {
   try {
     S.questions = await api(`/api/today?day=${today()}&hour=${new Date().getHours()}`)
     const d = S.questions.defaults || {}
-    S.answers = { contexts: [...(d.contexts || [])], vibe: d.vibe || 'auto', discovery: d.discovery || 'balanced', universes: [...(d.universes || [])], free_text: '' }
+    S.answers = { contexts: [...(d.contexts || [])], vibe: d.vibe || 'auto', discovery: d.discovery || 'balanced', universes: [...(d.universes || [])], free_text: '',
+      energy: d.energy || 'normal', time: d.time || 'medium', discovery_by_ctx: { ...(d.discovery_by_ctx || {}) }, avoid: [...(d.avoid || [])], seed: d.seed || null }
     if (S.screen === 'today' && !S.inQuestions && !S.genJob) renderToday()
   } catch (e) { console.warn(e) }
 }
@@ -258,7 +259,7 @@ function renderToday() {
   el.innerHTML = `${scopeBanner}
     <div class="hero"><div class="hero-ic">${ic('sun')}</div><h2>${esc(greet)}</h2><div class="date">${dateStr}</div></div>
     <div class="big-choice">
-      <button class="primary" onclick="startQuestions()">${ic('chat')}<span class="t">Quelques questions</span><span class="s">${q ? q.questions.length + 1 : '…'} petites questions, ~30 s</span></button>
+      <button class="primary" onclick="startQuestions()">${ic('chat')}<span class="t">Quelques questions</span><span class="s">${q ? q.questions.length + 1 : '…'} petites questions, déjà préremplies · ~1 min</span></button>
       <button onclick="generate('auto')">${ic('wand')}<span class="t">Fais-moi confiance</span><span class="s">${autoCtx ? esc(autoCtx) : 'D\'après tes habitudes'}</span></button>
     </div>
     ${!isLibraryReady() ? `<p class="warn">Analyse encore en cours : ${st.counts.classified_liked}/${st.counts.liked} likes classés.</p>` : ''}
@@ -312,9 +313,26 @@ function renderQuestion() {
   const q = qs[S.qIndex]
   const cur = S.answers[q.dimension]
   const isOn = (v) => q.multi ? (cur || []).includes(v) : cur === v
+  let body
+  if (q.dimension === 'avoid') {
+    body = `<div class="chips">${(S.questions.families || []).map(o => `<button class="chip ${(cur || []).includes(o.value) ? 'on' : ''}" onclick="pick('avoid','${o.value}',true)">${esc(o.label)}</button>`).join('')}</div>
+      <p class="muted small" style="margin-top:12px">Aucun = rien à éviter. Seulement pour aujourd'hui.</p>`
+  } else if (q.dimension === 'seed') {
+    const sd = S.answers.seed
+    body = `${sd ? `<div class="chips"><button class="chip on" onclick="S.answers.seed=null;renderQuestion()">${ic(sd.kind === 'artist' ? 'user' : 'note')}${esc(sd.label)} ${ic('x')}</button></div>` : ''}
+      <div class="search" style="margin-top:10px">${ic('search')}<input type="search" id="seed-q" placeholder="Un titre ou un artiste…" oninput="seedSearch()"></div>
+      <div id="seed-res"></div>
+      <p class="muted small" style="margin-top:12px">Facultatif : la playlist qui lui va le mieux part de ce titre (ou de cet artiste), avec des morceaux qui lui ressemblent.</p>`
+  } else if (q.dimension === 'discovery' && (S.answers.contexts || []).length > 1) {
+    const byc = S.answers.discovery_by_ctx || {}
+    body = (S.answers.contexts || []).map(c => `<div class="small muted" style="margin:10px 0 4px">${esc(CTX_FR[c] || c)}</div>
+      <div class="chips">${q.options.map(o => `<button class="chip ${(byc[c] || S.answers.discovery) === o.value ? 'on' : ''}" onclick="pickDisc('${c}','${o.value}')">${esc(o.label)}</button>`).join('')}</div>`).join('')
+  } else {
+    body = `<div class="chips">${q.options.map(o => `<button class="chip ${isOn(o.value) ? 'on' : ''}" onclick="pick('${q.dimension}','${o.value}',${q.multi})">${esc(o.label)}</button>`).join('')}</div>`
+  }
   el.innerHTML = `<div class="qcard"><div class="dots">${dots}</div>
     <div class="q">${esc(q.text)}</div>
-    <div class="chips">${q.options.map(o => `<button class="chip ${isOn(o.value) ? 'on' : ''}" onclick="pick('${q.dimension}','${o.value}',${q.multi})">${esc(o.label)}</button>`).join('')}</div>
+    ${body}
     ${q.dimension === 'contexts' ? '<p class="muted small" style="margin-top:12px">Une playlist par moment (4 max) — les moments proches sont regroupés.</p>' : ''}
     ${q.dimension === 'universes' ? '<p class="muted small" style="margin-top:12px">Aucun = laisse faire. Simple préférence : le contexte passe avant.</p>' : ''}
     <div class="foot">
@@ -332,6 +350,30 @@ function pick(dim, val, multi) {
   renderQuestion()
 }
 
+function pickDisc(ctx, val) {
+  S.answers.discovery_by_ctx = { ...(S.answers.discovery_by_ctx || {}), [ctx]: val }
+  renderQuestion()
+}
+
+let _st
+function seedSearch() {
+  clearTimeout(_st)
+  _st = setTimeout(async () => {
+    const q = $('seed-q')?.value.trim() || ''
+    const box = $('seed-res')
+    if (!box) return
+    if (q.length < 2) { box.innerHTML = ''; return }
+    try {
+      const [tr, ar] = await Promise.all([api(`/api/search?kind=track&q=${encodeURIComponent(q)}`), api(`/api/search?kind=artist&q=${encodeURIComponent(q)}`)])
+      S.seedRes = [...ar.slice(0, 3).map(a => ({ kind: 'artist', id: a.id, label: a.name, sub: 'Artiste', cover: a.image })),
+        ...tr.slice(0, 8).map(t => ({ kind: 'track', id: t.id, label: `${t.name} — ${(t.artists || [])[0] || ''}`, sub: t.album || '', cover: t.cover }))]
+      if (!$('seed-res')) return
+      $('seed-res').innerHTML = S.seedRes.map((r, i) => `<div class="track" onclick="pickSeed(${i})">${cover(r.cover, r.kind === 'artist')}<div class="grow"><div class="tt">${esc(r.label)}</div><div class="ta">${esc(r.sub)}</div></div></div>`).join('') || '<p class="muted small">Rien trouvé dans ta bibliothèque.</p>'
+    } catch (e) { toast(e.message, true) }
+  }, 250)
+}
+function pickSeed(i) { const r = S.seedRes[i]; S.answers.seed = { kind: r.kind, id: r.id, label: r.label }; renderQuestion() }
+
 function nextQ() {
   const q = S.questions.questions[S.qIndex]
   if (q.dimension === 'contexts' && !(S.answers.contexts || []).length) { toast('Choisis au moins un contexte'); return }
@@ -339,9 +381,10 @@ function nextQ() {
 }
 
 // ── génération ───────────────────────────────────────────────────────────
-async function generate(mode, context = null) {
+async function generate(mode, context = null, seed = null) {
   try {
     const body = { day: today(), mode, context }
+    if (seed) body.seed = seed
     if (mode === 'guided') body.answers = S.answers
     const { job_id } = await api('/api/generate', { method: 'POST', body })
     S.genJob = { id: job_id, message: 'C\'est parti…' }
@@ -397,6 +440,7 @@ async function renderTodayPlaylists() {
         <div class="grow"><div class="name">${esc(p.name.split(' — ')[0])}</div>
           <div class="meta">${mins(p.duration_ms)} min · ${p.count} titres${p.theme_label ? ' · ' + esc(p.theme_label) : ''}</div></div>
       </div>
+      ${p.from ? `<div class="small row" style="margin-top:6px">${ic('wand')}<span>À partir de « ${esc(p.from.label)} »</span></div>` : ''}
       ${mixBar(p.mix)}
       ${famLine(p.families)}
       ${rulesLine(p.rules)}
@@ -433,6 +477,7 @@ async function showPlaylist(id) {
       ${removed.length ? `<div class="info">Retirés car contraires à tes règles : ${removed.map(r => `<b>${esc(r.name)}</b> (${esc(r.artist)}) — ${esc(r.why)}`).join(' · ')}</div>` : ''}
       <a class="btn block spotify" style="margin:12px 0 6px" href="https://open.spotify.com/playlist/${p.spotify_id}" target="_blank" rel="noopener">${ic('play')}Écouter sur Spotify</a>
       <p class="small muted" style="margin:10px 0 0">${ic('more')} sur un titre : le retirer d'ici, pour aujourd'hui ou pour de bon — il est remplacé aussitôt.</p>
+      <div class="search" style="margin-top:10px">${ic('search')}<input type="search" id="pl-q" placeholder="Chercher dans la playlist…" oninput="plFilter()"></div>
       <div id="pl-tracks">${p.tracks.map(t => trackRow(t, true)).join('')}</div>`)
     S.pl = { id, context: p.context }
   } catch (e) { openSheet(`<p class="err">${esc(e.message)}</p>`) }
@@ -462,6 +507,16 @@ function plActions(tid) {
   box.innerHTML = PL_ACTIONS.map(([m, l, d]) => `<button class="pl-act" onclick="plRemove('${tid}','${m}',this)"><b>${l}</b><span>${d}</span></button>`).join('')
   box.classList.toggle('hidden')
 }
+// Recherche dans la playlist ouverte (côté app, sans appel serveur)
+function plFilter() {
+  const q = norm($('pl-q')?.value || '')
+  document.querySelectorAll('#pl-tracks > .track-wrap').forEach(el => {
+    const txt = `${el.querySelector('.tt')?.textContent || ''} ${el.querySelector('.ta')?.textContent || ''}`
+    el.classList.toggle('hidden', !!q && !norm(txt).includes(q))
+  })
+}
+const norm = (x) => String(x).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+
 async function plRemove(tid, mode, btn) {
   const wrap = btn.closest('.track-wrap')
   wrap.classList.add('busy')
@@ -527,6 +582,8 @@ function historyLine(t) {
   if (L.loops) extra.push(`Écouté ${L.loops} fois d'affilée.`)
   if (L.musester) extra.push(`${L.musester} écoute${L.musester > 1 ? 's' : ''} depuis une playlist Musester.`)
   if (L.skips_21d) extra.push(`Passé ${L.skips_21d} fois ces 3 dernières semaines.`)
+  if (L.mostly?.length) extra.push(`Tu l'écoutes surtout ${esc(L.mostly.join(', '))}.`)
+  if (L.skipped_when?.length) extra.push(`Tu le passes surtout ${esc(L.skipped_when.join(' et '))} : je l'évite seulement dans ces moments-là.`)
   if (L.tired) extra.push('Je le mets un peu de côté pour ne pas te lasser : il reviendra tout seul.')
   return parts.concat(extra).join(' ')
 }
@@ -625,6 +682,7 @@ function drawTrack(keepScroll = true) {
       ${(t.why || []).length ? `<div class="reasons">${t.why.map(reasonChip).join('')}</div>` : ''}
       ${t.blocked ? `<div class="warn">Ce titre n'est jamais proposé : tu l'as marqué « Pas pour moi ».</div>` : ''}
       <a class="btn block spotify" style="margin-top:14px" href="https://open.spotify.com/track/${id}" target="_blank" rel="noopener">${ic('play')}Écouter sur Spotify</a>
+      ${t.features ? `<button class="btn block" style="margin-top:8px" onclick="seedPlaylist('${id}',${jsAttr(t.name + ' — ' + (t.artists[0] || ''))})">${ic('wand')}Une playlist du jour à partir de ce titre</button>` : ''}
       ${reviewBar}
       ${propBar(t)}
 
@@ -644,6 +702,15 @@ function drawTrack(keepScroll = true) {
       <p class="small muted">${historyLine(t)}</p>`)
     if (keepScroll) $('sheet').scrollTop = prevScroll
   }
+}
+
+// Ajoute le titre à l'intention du jour : la playlist qui lui va le mieux est
+// refaite en partant de lui (ou la journée démarre, si rien n'est encore généré)
+function seedPlaylist(id, label) {
+  const has = !!S.status?.generation?.summary
+  if (!confirm(has ? `Refaire la playlist du jour qui lui va le mieux, en partant de « ${label} » ?` : `Générer les playlists du jour, l'une partant de « ${label} » ?`)) return
+  closeSheet()
+  generate('seed', null, { kind: 'track', id, label })
 }
 
 function moodInfo(m) {
@@ -765,7 +832,7 @@ async function setStatus(scope, itemId, status, label) {
 }
 
 // ── mes goûts ────────────────────────────────────────────────────────────
-const LIB_TABS = [['track', 'Titres'], ['artist', 'Artistes'], ['album', 'Albums'], ['disc', 'Découvertes']]
+const LIB_TABS = [['track', 'Titres'], ['artist', 'Artistes'], ['album', 'Albums'], ['disc', 'Découvertes'], ['deep', 'À approfondir']]
 const TYPE_PLURAL = { track: 'titres', artist: 'artistes', album: 'albums' }
 
 function renderLibrary() {
@@ -786,6 +853,7 @@ function renderLibBody() {
   const box = $('lib-body')
   if (!box) return
   if (S.lib.tab === 'disc') return renderDiscovery(box)
+  if (S.lib.tab === 'deep') return renderSuggestions(box)
   const k = S.lib.tab
   const filters = [['all', 'Tout', null], ['must', 'Indispensables', 'star'], ['favorite', "J'adore", 'heart'], ['deepen', 'À explorer', 'compass'], ['avoid', 'Pas pour moi', 'ban']]
   if (k === 'track') filters.push(['todo', 'À vérifier', null], ['reviewed', 'Vérifiés', 'badge'])
@@ -860,6 +928,41 @@ async function renderDiscovery(box) {
         ${i.reason ? `<div class="reasons"><span class="reason">${esc(i.reason)}</span></div>` : ''}</div>
         <button class="btn small ghost" onclick="event.stopPropagation();rejectDisc('${i.track_id}',this)" aria-label="Retirer">${ic('x')}</button></div>`).join('')}
     </details>`
+}
+
+// Artistes / albums à approfondir, repérés automatiquement
+const SUGGEST_ICON = { few_known: 'headphones', saved_unplayed: 'disc', adopted: 'sparkle' }
+async function renderSuggestions(box) {
+  box.innerHTML = '<div class="row" style="margin-top:16px"><span class="spinner"></span></div>'
+  let items
+  try { items = await api('/api/suggestions') } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; return }
+  box.innerHTML = `<div class="info" style="margin-top:4px">${ic('compass')} Des artistes et albums que tu gagnerais à creuser. « À explorer » : je glisse 2-3 de leurs titres que tu ne connais pas chaque jour, dans les playlists où ils vont bien.</div>
+    ${items.length ? `<div class="card" style="padding:4px 14px;margin:0">${items.map(i => `
+      <div class="track sug-row" data-k="${i.scope}:${i.id}">${cover(i.cover, i.scope === 'artist')}
+        <div class="grow"><div class="tt">${esc(i.name)}</div><div class="ta">${i.scope === 'album' ? 'Album' : 'Artiste'}${i.sub ? ' · ' + esc(i.sub) : ''}</div>
+        <div class="reasons"><span class="reason">${ic(SUGGEST_ICON[i.kind] || 'info')}${esc(i.reason)}</span></div>
+        <div class="row" style="margin-top:6px;gap:6px"><button class="btn small primary" onclick="exploreItem('${i.scope}','${i.id}',this)">${ic('compass')}À explorer</button>
+        <button class="btn small ghost" onclick="dismissSug('${i.scope}','${i.id}',this)">Pas maintenant</button></div></div></div>`).join('')}</div>`
+      : `<div class="card empty">${ic('compass', 'big')}Rien à te suggérer pour l'instant : ça viendra avec tes écoutes.</div>`}`
+  S.sugItems = Object.fromEntries(items.map(i => [`${i.scope}:${i.id}`, i]))
+}
+
+async function exploreItem(scope, id, btn) {
+  const row = btn.closest('.sug-row')
+  const it = (S.sugItems || {})[`${scope}:${id}`] || {}
+  btn.disabled = true
+  try {
+    const { job_id } = await api('/api/explore', { method: 'POST', body: { scope, item_id: id, label: it.name } })
+    row.querySelector('.row').innerHTML = `<span class="small muted row"><span class="spinner"></span>Je cherche des titres…</span>`
+    const j = await pollJob(job_id)
+    const n = j.result?.added || 0
+    if (row.isConnected) row.querySelector('.row').innerHTML = `<span class="small row">${ic('check')}À explorer${n ? ` · ${n} titres trouvés` : ''}</span>`
+    if (j.status === 'error') toast(j.error || 'Recherche impossible', true)
+  } catch (e) { btn.disabled = false; toast(e.message, true) }
+}
+
+async function dismissSug(scope, id, btn) {
+  try { await api('/api/suggestions/dismiss', { method: 'POST', body: { scope, item_id: id } }); btn.closest('.sug-row').remove() } catch (e) { toast(e.message, true) }
 }
 
 async function rejectDisc(id, btn) {
@@ -1013,7 +1116,11 @@ async function renderSettings() {
       <div class="row between"><span>Titres likés</span><b>${c.liked ?? '…'}</b></div>
       <div class="row between"><span>Analysés</span><b>${c.classified_liked ?? '…'}</b></div>
       <div class="row between"><span>Dernière mise à jour</span><span>${S.status?.last_prep ? new Date(S.status.last_prep).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'}</span></div>
-      <button class="btn block" onclick="maybeStartPrep(true);toast('Mise à jour lancée')">${ic('refresh')}Tout remettre à jour</button>
+      <div id="collect-res"></div>
+      <button class="btn block" id="collect-go" onclick="collectRecent()">${ic('headphones')}Récupérer l'activité récente</button>
+      <div class="muted">Tes dernières écoutes et tes nouveaux likes, tout de suite (sinon c'est fait automatiquement environ toutes les heures).</div>
+      <button class="btn block" onclick="if(confirm('Resynchroniser toute la bibliothèque ? Ça peut prendre quelques minutes.')){maybeStartPrep(true);toast('Resynchronisation lancée')}">${ic('refresh')}Resynchroniser toute la bibliothèque</button>
+      <div class="muted">Relit tous tes likes, albums, artistes suivis et tops Spotify, analyse ce qui manque et cherche de nouvelles découvertes. Utile si quelque chose semble ne pas suivre.</div>
     </div>
 
     <div class="section-title"><h3>${ic('clock')}Historique complet</h3></div>
@@ -1034,6 +1141,19 @@ async function renderSettings() {
     <div class="row"><button class="btn grow" onclick="login()">Reconnecter Spotify</button><button class="btn grow danger" onclick="logout()">Déconnexion</button></div>
     <p class="muted small center" style="margin-top:20px">Musester ${VERSION}</p>`
   loadRules(); loadEngine()
+}
+
+async function collectRecent() {
+  const go = $('collect-go'), box = $('collect-res')
+  go.disabled = true
+  box.innerHTML = '<div class="row"><span class="spinner"></span>Je regarde ce que tu as écouté…</div>'
+  try {
+    const r = await api('/api/collect', { method: 'POST' })
+    const parts = [`${r.plays} nouvelle${r.plays > 1 ? 's' : ''} écoute${r.plays > 1 ? 's' : ''}`]
+    if (r.likes) parts.push(`${r.likes} nouveau${r.likes > 1 ? 'x' : ''} like${r.likes > 1 ? 's' : ''}${r.prep_job ? ' (analyse en cours)' : ''}`)
+    if ($('collect-res')) $('collect-res').innerHTML = `<div class="info">${ic('check')} ${parts.join(' · ')}</div>`
+    await refreshStatus()
+  } catch (e) { if ($('collect-res')) $('collect-res').innerHTML = ''; toast(e.message, true) } finally { if ($('collect-go')) $('collect-go').disabled = false }
 }
 
 async function importHistory() {
@@ -1106,6 +1226,7 @@ const ENGINE = [
   { label: 'Place de tes likes récents', desc: 'Combien tes derniers coups de cœur pèsent dans le choix.', opts: ['Discrète', 'Normale', 'Forte'], paths: ['weights.wave'], vals: [[0.45], [0.8], [1.25]] },
   { label: 'Retour des titres déjà proposés', desc: 'Un titre entendu hier peut-il revenir vite ?', opts: ['Rarement', 'Normal', 'Volontiers'], paths: ['weights.repetition'], vals: [[1.4], [0.9], [0.45]] },
   { label: "Même artiste dans une playlist", desc: "Nombre maximum de titres d'un même artiste par heure.", opts: ['2', '3', '4'], paths: ['artist.per_hour'], vals: [[2], [3], [4]] },
+  { label: 'Selon le moment de la journée', desc: "Un titre que tu passes surtout le soir (ou le week-end) n'est évité qu'à ce moment-là, au lieu d'être mis de côté partout.", opts: ['Non', 'Oui'], paths: ['moment_prefs'], vals: [[0], [1]] },
   { label: "Variété d'un jour à l'autre", desc: 'Plus de hasard = des playlists plus différentes à chaque fois.', opts: ['Peu', 'Normale', 'Beaucoup'], paths: ['weights.noise'], vals: [[0.1], [0.18], [0.3]] },
 ]
 

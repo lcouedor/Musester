@@ -341,3 +341,74 @@ def test_import_extended_history_dedupes_api_plays(client):
     resp = client.post("/api/import/history", data={"files": (io.BytesIO(buf.getvalue()), "x.zip")},
                        content_type="multipart/form-data")
     assert resp.status_code == 200 and resp.get_json()["data"]["job_id"]
+
+
+# ------------------------------------------------------------------ 5.7
+def test_seed_track_regenerates_only_best_playlist(env):
+    gen = env
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["focus", "drive"], "discovery": "balanced"})
+    focus_id = next(p["spotify_id"] for p in s["playlists"] if p["context"] == "focus")
+    focus_before = list(FakeSpotify.playlists[focus_id]["items"])
+    s2 = gen.run(FakeJob(), "u1", "2026-12-01", "seed", None, None, {"kind": "track", "id": "rock3", "label": "rock3"})
+    assert [p["context"] for p in s2["playlists"]] == ["drive"]
+    drive_id = s2["playlists"][0]["spotify_id"]
+    assert FakeSpotify.playlists[drive_id]["items"][0] == "rock3"
+    assert FakeSpotify.playlists[focus_id]["items"] == focus_before  # l'autre playlist ne bouge pas
+    ex = jloads(db.fetchone("SELECT explain FROM managed_playlists WHERE spotify_id = ?", (drive_id,))["explain"])
+    assert ex["from"]["id"] == "rock3"
+
+
+def test_new_answers_shape_the_day(env):
+    gen = env
+    from engine.params import merged
+    p = merged()
+    intent = gen.build_intent({"contexts": ["drive", "focus"], "discovery": "comfort", "energy": "high",
+                               "time": "long", "avoid": ["pop", "nope"],
+                               "discovery_by_ctx": {"drive": "adventure"}}, p)
+    assert intent["energy_shift"] == 1 and intent["avoid_families"] == ["pop"]
+    assert intent["durations"]["drive"] > p["durations"]["drive"]
+    assert intent["discovery_by_ctx"] == {"drive": 0.9} and intent["discovery"] == 0.1
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["drive"], "discovery": "balanced",
+                                                          "avoid": ["pop"]})
+    items = FakeSpotify.playlists[s["playlists"][0]["spotify_id"]]["items"]
+    assert items and not any(t.startswith("pop") for t in items)
+
+
+def test_questions_ask_more_with_prefilled_defaults(client):
+    q = client.get("/api/today?day=2026-12-01&hour=9").get_json()["data"]
+    dims = [x["dimension"] for x in q["questions"]]
+    for d in ("contexts", "vibe", "energy", "time", "discovery", "avoid", "seed"):
+        assert d in dims
+    assert q["defaults"]["energy"] == "normal" and q["defaults"]["time"] == "medium"
+    assert {f["value"] for f in q["families"]} >= {"rock", "pop", "film score"}
+
+
+def test_collect_recent_activity(client, monkeypatch):
+    from ingest import prep, library
+    monkeypatch.setattr(prep, "Spotify", FakeSpotify)
+    monkeypatch.setattr(prep, "get_valid_token", lambda uid: "tok")
+    monkeypatch.setattr(library, "collect_plays", lambda sp, uid: 7)
+    monkeypatch.setattr(library, "sync_likes", lambda sp, uid, full: {"new": 0})
+    r = client.post("/api/collect").get_json()["data"]
+    assert r["plays"] == 7 and r["likes"] == 0 and "prep_job" not in r
+
+
+def test_suggestions_and_explore(client, monkeypatch):
+    # rock_a1 : très écouté, un seul titre connu → à approfondir
+    db.execute("DELETE FROM library WHERE user_id = 'u1' AND track_id IN (SELECT id FROM tracks WHERE artist_ids = ?) "
+               "AND track_id != 'rock1'", (jdumps(["rock_a1"]),))
+    db.executemany("INSERT INTO plays (user_id, played_at, track_id) VALUES ('u1', ?, 'rock1')",
+                   [(f"2026-11-{d:02d}T10:00:00Z",) for d in range(1, 29)])
+    db.execute("INSERT INTO artists (id, name) VALUES ('rock_a1', 'Rock Artist 1')")
+    items = client.get("/api/suggestions").get_json()["data"]
+    it = next(i for i in items if i["id"] == "rock_a1")
+    assert it["kind"] == "few_known" and it["name"] == "Rock Artist 1"
+    # Pas maintenant → disparaît
+    client.post("/api/suggestions/dismiss", json={"scope": "artist", "item_id": "rock_a1"})
+    assert not any(i["id"] == "rock_a1" for i in client.get("/api/suggestions").get_json()["data"])
+    # À explorer : statut posé + recherche lancée en tâche de fond
+    from ingest import discovery
+    monkeypatch.setattr(discovery, "explore_now", lambda job, uid, sc, iid: {"added": 0})
+    r = client.post("/api/explore", json={"scope": "artist", "item_id": "pop_a2", "label": "Pop 2"})
+    assert r.status_code == 200
+    assert db.fetchone("SELECT status FROM priorities WHERE user_id = 'u1' AND item_id = 'pop_a2'")["status"] == "deepen"

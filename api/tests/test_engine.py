@@ -526,3 +526,83 @@ def test_playlist_reach_counts_only_reached_positions():
              for i, t in enumerate(["t0", "t1", "t3"])]
     r = playlist_reach(props, plays)[("S", "2026-12-01")]
     assert r["reached"] == 3 and r["heard"] == {"t0", "t1", "t3"}
+
+
+# ------------------------------------------------- moment de la journée (5.7)
+def test_skips_concentrated_in_one_moment_only():
+    from engine.signals import concentrated
+    # 4 skips le soir, beaucoup d'écoutes en journée → concentré le soir
+    assert "evening" in concentrated({"evening": 4}, {"day": 10, "evening": 1})
+    # Skippé partout → concentré nulle part (c'est de la vraie lassitude)
+    assert concentrated({"evening": 2, "day": 2, "morning": 2}, {"day": 3}) == {}
+    # Un seul skip : pas assez pour conclure
+    assert concentrated({"evening": 1}, {"day": 10}) == {}
+
+
+def test_moment_skip_penalizes_only_matching_contexts():
+    from engine.signals import ctx_moments
+    cat = make_catalog(BASE)
+    cat["ctx_moments"] = ctx_moments({})
+    ids = [t for t in cat["tracks"] if t.startswith("score_l")][:12]
+    for t in ids:
+        cat["tracks"][t]["moment_skip"] = {"evening": 1.0}  # passé le soir, aimé en journée
+    focus = chill = 0
+    for seed in range(4):
+        r = by_ctx(compose_day(cat, {"contexts": ["focus", "chill"], "discovery": 0.2}, merged(), seed=seed))
+        focus += sum(1 for t in r["focus"]["tracks"] if t in ids)
+        chill += sum(1 for t in r.get("chill", {"tracks": []})["tracks"] if t in ids)
+    assert focus > chill
+
+
+def test_context_moments_learn_from_real_listening():
+    from engine.signals import ctx_moments
+    prior = ctx_moments({})["drive"]
+    learned = ctx_moments({"drive": {"evening": 30, "weekday": 30}})["drive"]
+    assert learned["evening"] > prior["evening"] and learned["evening"] > 0.8
+
+
+# ------------------------------------------- playlist à partir d'un titre (5.7)
+def test_seed_track_opens_playlist_and_sets_theme():
+    cat = make_catalog(BASE)
+    res = by_ctx(compose_day(cat, {"contexts": ["drive", "focus"], "discovery": 0.3,
+                                   "seed": {"kind": "track", "id": "metal_l3"}}, merged(), seed=1))
+    # Le métal va sur la route, pas au travail : la playlist route part du titre
+    r = res["drive"]
+    assert r["tracks"][0] == "metal_l3"
+    assert r["theme"] == "metal" and r["seed"]["id"] == "metal_l3"
+    assert "Ton point de départ" in r["explain"]["metal_l3"]["why"]
+    assert "metal_l3" not in res["focus"]["tracks"]
+
+
+def test_seed_ranks_by_similarity():
+    cat = make_catalog(BASE)
+    # Un titre rock très énergique vs le même contexte sans point de départ
+    cat["tracks"]["rock_l1"]["f"] = dict(cat["tracks"]["rock_l1"]["f"], energy=5, heaviness=5)
+    base = by_ctx(compose_day(cat, {"contexts": ["drive"], "discovery": 0.3}, merged(), seed=3))["drive"]
+    seeded = by_ctx(compose_day(cat, {"contexts": ["drive"], "discovery": 0.3,
+                                      "seed": {"kind": "track", "id": "rock_l1"}}, merged(), seed=3))["drive"]
+    fam = lambda r: sum(1 for t in r["tracks"] if cat["tracks"][t]["f"]["family"] in ("rock", "metal"))
+    assert seeded["theme"] == "rock" and fam(seeded) >= fam(base)
+
+
+def test_discovery_per_playlist():
+    cat = make_catalog(BASE)
+    res = by_ctx(compose_day(cat, {"contexts": ["drive", "focus"], "discovery": 0.1,
+                                   "discovery_by_ctx": {"drive": 0.9}}, merged(), seed=4))
+    new = lambda r: sum(1 for t in r["tracks"] if not cat["tracks"][t]["liked"])
+    assert new(res["drive"]) / len(res["drive"]["tracks"]) > new(res["focus"]) / len(res["focus"]["tracks"])
+    assert res["drive"]["targets"]["new_artist"] + res["drive"]["targets"]["deep_cut"] > \
+        res["focus"]["targets"]["new_artist"] + res["focus"]["targets"]["deep_cut"]
+
+
+def test_deepen_is_distilled_a_few_per_day():
+    cat = make_catalog(BASE)
+    # Tout le rock découvert appartient à un artiste « à explorer »
+    for t in cat["tracks"].values():
+        if t["id"].startswith("rock_d"):
+            t["artist_ids"] = ["explo"]
+    cat["priorities"][("artist", "explo")] = "deepen"
+    p = merged({"artist": {"per_hour": 20}})
+    res = compose_day(cat, {"contexts": ["drive", "workout"], "discovery": 0.9}, p, seed=5)
+    n = sum(1 for r in res for t in r["tracks"] if t.startswith("rock_d"))
+    assert 1 <= n <= p["deepen_per_day"]

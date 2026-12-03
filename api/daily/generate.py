@@ -9,15 +9,16 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 from daily import rules as rules_mod
-from daily.questions import habits, interpret_free_text
+from daily.questions import habits, interpret_free_text, ENERGY_SHIFT, TIME_FACTOR
 from db import fetchall, fetchone, execute, executemany
 from engine.compose import compose_day, merge_contexts, category_targets, CATEGORY_FR
+from engine.vocab import CONTEXT_MERGE
 from engine.data import load_catalog
 from engine.fit import context_fit, theme_coherence
 from ingest import classify, discovery
 from engine.params import merged
 from engine.slots import assign_slots, FREE_NAME, FREE_DESC
-from engine.vocab import DISCOVERY_LEVELS, CONTEXTS, VIBES
+from engine.vocab import DISCOVERY_LEVELS, CONTEXTS, VIBES, FAMILY_FR
 from services.auth import get_valid_token
 from services.spotify import Spotify, SpotifyError
 from util import jloads, jdumps, now_iso, settings_get
@@ -32,8 +33,23 @@ def build_intent(answers: dict, params: dict) -> dict:
         "vibe": answers.get("vibe") if answers.get("vibe") in VIBES else "auto",
         "discovery": DISCOVERY_LEVELS.get(answers.get("discovery"), 0.4),
         "universes": answers.get("universes") or [],
-        "avoid_universes": [], "energy_shift": 0, "durations": {},
+        "avoid_universes": [], "energy_shift": ENERGY_SHIFT.get(answers.get("energy"), 0), "durations": {},
+        "avoid_families": [f for f in (answers.get("avoid") or []) if f in FAMILY_FR],
     }
+    # Temps d'écoute prévu : allonge ou raccourcit toutes les playlists du jour
+    tf = TIME_FACTOR.get(answers.get("time"))
+    if tf and tf != 1.0:
+        for c in contexts:
+            c2 = CONTEXT_MERGE.get(c, c)
+            intent["durations"][c2] = max(params["min_minutes"], min(300, round(params["durations"].get(c2, 60) * tf / 5) * 5))
+    # Découverte réglée playlist par playlist
+    byc = {CONTEXT_MERGE.get(c, c): DISCOVERY_LEVELS[v] for c, v in (answers.get("discovery_by_ctx") or {}).items()
+           if v in DISCOVERY_LEVELS and c in CONTEXTS}
+    if byc:
+        intent["discovery_by_ctx"] = byc
+    seed = answers.get("seed")
+    if isinstance(seed, dict) and seed.get("kind") in ("track", "artist") and seed.get("id"):
+        intent["seed"] = {k: seed.get(k) for k in ("kind", "id", "label", "context")}
     adj = answers.get("_free") or {}
     if adj:
         for c in adj.get("add_contexts", []):
@@ -46,7 +62,8 @@ def build_intent(answers: dict, params: dict) -> dict:
             intent["discovery"] = DISCOVERY_LEVELS[adj["discovery"]]
         intent["universes"] = list(dict.fromkeys(intent["universes"] + adj.get("prefer_universes", [])))
         intent["avoid_universes"] = adj.get("avoid_universes", [])
-        intent["energy_shift"] = adj.get("energy_shift", 0)
+        if adj.get("energy_shift"):
+            intent["energy_shift"] = adj["energy_shift"]
         for d in adj.get("durations", []):
             intent["durations"][d["context"]] = max(params["min_minutes"], min(300, d["minutes"]))
     intent["contexts"] = merge_contexts(intent["contexts"])[: params["max_playlists"]]
@@ -65,7 +82,8 @@ def _description(plan: dict) -> str:
             + ", ".join(parts[:4]))
 
 
-def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_context: str = None) -> dict:
+def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_context: str = None,
+        seed_pick: dict = None) -> dict:
     params = merged(settings_get(user_id).get("engine"))
     answers = dict(answers or {})
 
@@ -83,6 +101,17 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
     elif mode == "again" and prev:
         answers = jloads(prev["answers"], {})
         mode = prev["mode"]
+    elif mode == "seed":
+        # Playlist à partir d'un titre : s'ajoute à l'intention du jour (seule
+        # la playlist qui lui va le mieux est refaite), ou démarre la journée
+        if prev:
+            answers = jloads(prev["answers"], {})
+            mode = prev["mode"]
+        else:
+            answers = {k: v for k, v in habits(user_id, day).items() if not k.startswith("_")}
+            mode = "auto"
+    if seed_pick:
+        answers["seed"] = seed_pick
 
     if answers.get("free_text") and "_free" not in answers:
         job.update("Je lis ta demande…", force=True)
@@ -97,6 +126,14 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
     classified = sum(1 for t in catalog["tracks"].values() if t.get("f"))
     if classified < 30:
         raise ValueError("Bibliothèque pas encore analysée — lance la préparation d'abord")
+    if seed_pick and prev and not only_context:
+        from engine.compose import seed_info
+        sd = seed_info(catalog, intent.get("seed"), intent["contexts"], intent.get("energy_shift", 0))
+        if not sd:
+            raise ValueError("Ce titre n'est pas encore analysé : réessaie après la prochaine mise à jour")
+        only_context = sd["context"]
+        intent["seed"]["context"] = only_context
+        answers["seed"]["context"] = only_context
 
     active_today = fetchall("""SELECT * FROM managed_playlists WHERE user_id = ? AND day = ? AND status = 'active'""",
                             (user_id, day))
@@ -135,7 +172,7 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
 
     # Découverte dynamique : si une playlist du jour manque de titres à te
     # faire découvrir dans SON style et SON contexte, on en cherche maintenant.
-    if intent["discovery"] >= 0.35:
+    if max([intent["discovery"]] + list((intent.get("discovery_by_ctx") or {}).values())) >= 0.35:
         gaps = _discovery_gaps(plans, catalog, params, intent)
         if gaps:
             job.update("Je cherche des découvertes pour " + ", ".join(CONTEXTS[c]["label"] for c, _, _ in gaps)
@@ -225,12 +262,13 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                 (name, day, ctx, gen_id, plan["duration_ms"], jdumps(plan["tracks"]),
                  jdumps({**{k: plan.get(k) for k in ("explain", "mix", "targets", "theme", "theme_masses", "warnings",
                                                      "musts", "pool_size", "families", "diag")},
+                         "from": plan.get("seed"),
                          "rules": checks.get(ctx), "intent": run_intent_public, "seed": seed}),
                  sync, now_iso(), 1 if same else 0, sid))
         execute("DELETE FROM proposals WHERE user_id = ? AND playlist_id = ? AND day = ?", (user_id, sid, day))
-        executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category, position)
-                       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",
-                    [(user_id, sid, tid, day, now_iso(), plan["explain"][tid]["cat"], i)
+        executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category, position, context)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",
+                    [(user_id, sid, tid, day, now_iso(), plan["explain"][tid]["cat"], i, ctx)
                      for i, tid in enumerate(plan["tracks"])])
         results.append({"context": ctx, "name": name, "spotify_id": sid, "tracks": len(plan["tracks"]),
                         "minutes": round(plan["duration_ms"] / 60000), "warnings": plan["warnings"],
@@ -282,8 +320,11 @@ def _discovery_gaps(plans, catalog, params, intent) -> list:
     contient pas assez de découvertes compatibles (contexte + style)."""
     gaps = []
     for p in plans:
+        d = (intent.get("discovery_by_ctx") or {}).get(p["context"], intent["discovery"])
+        if d < 0.35:
+            continue
         n_tracks = max(10, len(p["tracks"]))
-        tg = category_targets(intent["discovery"], params["novelty_factor"].get(p["context"], 0.8))
+        tg = category_targets(d, params["novelty_factor"].get(p["context"], 0.8))
         needed = max(2, round((tg["new_artist"] + tg["deep_cut"]) * n_tracks))
         avail = 0
         for t in catalog["tracks"].values():

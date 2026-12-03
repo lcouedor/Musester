@@ -14,7 +14,7 @@ from daily.questions import build_questions
 from daily import rules as rules_mod, permanent, edit as edit_mod
 from db import fetchall, fetchone, execute
 from engine.compose import explain_track, CATEGORY_FR
-from engine.data import load_catalog, cached_catalog, refresh_track
+from engine.data import load_catalog, cached_catalog, refresh_track, invalidate
 from engine.params import merged, DEFAULTS
 from engine.vocab import (CONTEXTS, VIBES, UNIVERSES, STATUSES, FAMILY_LIST, MOODS, TEMPOS,
                           VOCALS, TEXTURES, FAMILIES, FAMILY_FR, STATUS_ORDER, STATUS_FR, CONTEXT_MERGE)
@@ -132,6 +132,16 @@ def start_prep(uid):
     return ok({"job_id": jobs.start("prep", uid, prep.run, uid, force)})
 
 
+@bp.route("/api/collect", methods=["POST"])
+@auth
+def collect_recent(uid):
+    try:
+        return ok(prep.collect_recent(uid))
+    except Exception as e:
+        logger.warning("collect_recent failed: %s", e)
+        return err("Spotify injoignable pour l'instant, réessaie dans un instant", 502)
+
+
 @bp.route("/api/jobs/<job_id>")
 @auth
 def job_status(uid, job_id):
@@ -165,7 +175,10 @@ def generate(uid):
     ctx = body.get("context")
     if ctx and ctx not in CONTEXTS:
         return err("Contexte inconnu")
-    job_id = jobs.start("generate", uid, gen.run, uid, day, mode, answers, ctx)
+    seed = body.get("seed")
+    if seed is not None and not (isinstance(seed, dict) and seed.get("kind") in ("track", "artist") and seed.get("id")):
+        return err("Point de départ invalide")
+    job_id = jobs.start("generate", uid, gen.run, uid, day, mode, answers, ctx, seed)
     return ok({"job_id": job_id})
 
 
@@ -192,7 +205,7 @@ def playlists(uid):
                                   "created_at", "updated_at", "sync_status")}
         item.update({"mix": ex.get("mix"), "theme": ex.get("theme"), "warnings": ex.get("warnings"),
                      "musts": ex.get("musts"), "count": len(jloads(r["track_ids"], [])),
-                     "rules": ex.get("rules"),
+                     "rules": ex.get("rules"), "from": ex.get("from"),
                      "families": [{"family": f, "label": FAMILY_FR.get(f, f), "share": sh}
                                   for f, sh in (ex.get("families") or [])[:4]],
                      "theme_label": FAMILY_FR.get(((ex.get("families") or [[ex.get("theme")]])[0][0]), ""),
@@ -350,16 +363,33 @@ def track_detail(uid, tid):
                             "human": ("ctx:" + c) in (out["features"] or {})}
                            for c, r in ex["contexts"].items() if c not in CONTEXT_MERGE]
         out["reviewed"] = bool(t.get("reviewed"))
-        from engine.signals import PHASE_FR
+        from engine.signals import PHASE_FR, MOMENT_FR
         out["listening"] = {"phase": PHASE_FR.get(t.get("phase") or "", ""), "loops": t.get("loops", 0),
                             "musester": t.get("musester_plays", 0), "skips_21d": t.get("skips_21d", 0),
-                            "tired": (t.get("fatigue") or 0) >= 0.5}
+                            "tired": (t.get("fatigue") or 0) >= 0.5,
+                            "mostly": _mostly(t.get("where") or {}, MOMENT_FR),
+                            "skipped_when": [MOMENT_FR[k] for k in (t.get("moment_skip") or {}) if k in MOMENT_FR]}
         out["family_label"] = FAMILY_FR.get((t.get("f") or {}).get("family"), "")
         pr = catalog["priorities"]
         out["statuses"] = {"track": pr.get(("track", tid), "normal"),
                            "album": pr.get(("album", t.get("album_id")), "normal"),
                            "artist": pr.get(("artist", (t.get("artist_ids") or [None])[0]), "normal")}
     return ok(out)
+
+
+def _mostly(where: dict, fr: dict) -> list:
+    """« surtout le soir · le week-end · sur téléphone » : seulement les
+    habitudes nettes (≥ 60 % des écoutes, au moins 5 écoutes)."""
+    out = []
+    for dim in ("m", "d", "p"):
+        c = where.get(dim) or {}
+        n = sum(c.values())
+        if n < 5:
+            continue
+        k, v = max(c.items(), key=lambda x: x[1])
+        if v / n >= 0.6 and not (dim == "d" and k == "weekday" and v / n < 0.85):
+            out.append(fr.get(k) or ("sur " + k))
+    return out
 
 
 @bp.route("/api/track/<tid>/feature", methods=["PUT", "DELETE"])
@@ -470,6 +500,42 @@ def set_priority(uid):
     if b["scope"] == "track":
         _mark_reviewed(uid, b["item_id"])
     return ok({"saved": True})
+
+
+@bp.route("/api/suggestions")
+@auth
+def suggestions(uid):
+    from daily import suggest
+    params = merged(settings_get(uid).get("engine"))
+    return ok(suggest.suggestions(uid, cached_catalog(uid, params)))
+
+
+@bp.route("/api/explore", methods=["POST"])
+@auth
+def explore(uid):
+    """Passe un artiste / album en « À explorer » et va chercher tout de suite
+    quelques titres inconnus (distillés ensuite 2-3 par jour)."""
+    from ingest import discovery
+    b = request.get_json(silent=True) or {}
+    if b.get("scope") not in ("artist", "album") or not b.get("item_id"):
+        return err("Paramètres invalides")
+    execute("""INSERT INTO priorities (user_id, scope, item_id, status, label, updated_at) VALUES (?, ?, ?, 'deepen', ?, ?)
+               ON CONFLICT (user_id, scope, item_id) DO UPDATE SET status = excluded.status,
+               label = COALESCE(excluded.label, priorities.label), updated_at = excluded.updated_at""",
+            (uid, b["scope"], b["item_id"], b.get("label"), now_iso()))
+    invalidate(uid)
+    return ok({"job_id": jobs.start("explore", uid, discovery.explore_now, uid, b["scope"], b["item_id"])})
+
+
+@bp.route("/api/suggestions/dismiss", methods=["POST"])
+@auth
+def suggestion_dismiss(uid):
+    from daily import suggest
+    b = request.get_json(silent=True) or {}
+    if b.get("scope") not in ("artist", "album") or not b.get("item_id"):
+        return err("Paramètres invalides")
+    suggest.dismiss(uid, b["scope"], b["item_id"])
+    return ok({"dismissed": True})
 
 
 @bp.route("/api/priorities")

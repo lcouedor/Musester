@@ -115,6 +115,15 @@ web/             front mobile-first, vanilla JS
 
 **Historique complet** (`ingest/history_import.py`, Réglages → Historique complet) : import de l'export Spotify « Extended streaming history » (zip ou fichiers JSON `Streaming_History_Audio_*`). Les podcasts et vidéos sont ignorés. Une écoute déjà collectée par l'API (même titre, horodatage dans la fenêtre de l'écoute exportée, ± 15 s) est **complétée** (durée écoutée, raisons de début et de fin, aléatoire, appareil), pas dupliquée. Réimporter ne crée aucun doublon. Les écoutes de moins de 30 s comptent comme des skips, pas comme des écoutes. Les titres inconnus écoutés au moins 3 fois sont récupérés sur Spotify, puis classés à la préparation suivante, comme tous les titres « déjà écoutés ». Ensuite, la collecte horaire suffit à tenir l'historique à jour.
 
+**Confort (5.7)** :
+- **Moment de la journée** (`engine/signals.py`, réglage « Selon le moment de la journée », `moment_prefs`) : écoutes et skips de chaque titre comptés par moment (matin 5-12 h, journée 12-18 h, soir), par jour (semaine / week-end) et par appareil (historique importé), à l'heure locale (`tz`). Si les skips récents se concentrent nettement à un moment (≥ 70 % des skips, taux de skip au moins double d'ailleurs), ils sortent de la fatigue globale et deviennent un frein **local** (`weights.moment`) : appliqué seulement aux contextes écoutés à ce moment-là. Le moment de chaque contexte part d'un a priori (fête = soir, travail = journée…) corrigé par tes écoutes réelles depuis les playlists Musester (`proposals.context`). La fiche du titre dit « Tu l'écoutes surtout le soir » / « Tu le passes surtout le week-end ».
+- **À approfondir** (`daily/suggest.py`, Mes goûts → À approfondir) : artistes très écoutés ou likés dont tu connais peu de titres, albums enregistrés jamais écoutés, artistes découverts grâce à Musester puis adoptés. « À explorer » pose le statut et va chercher aussitôt quelques titres inconnus (`discovery.explore_now`) ; le moteur en distille au plus `deepen_per_day` (3) par jour, toutes playlists confondues. « Pas maintenant » masque la suggestion 60 jours.
+- **Playlist à partir d'un titre** (fiche du titre, ou question « Un titre ou un artiste en tête ? ») : le point de départ entre dans l'intention du jour. Le contexte du jour qui lui va le mieux le reçoit, son genre devient le thème, la playlist démarre par lui et les candidats sont classés par ressemblance sonore (`weights.seed`). Depuis la fiche, seule cette playlist est refaite.
+- **Questions** (~1 min, toutes préremplies d'après tes dernières réponses) : contextes, ambiance, énergie (`energy_shift`), temps d'écoute prévu (durées × 0,6 à 2,2), découverte **par playlist** (`discovery_by_ctx`), univers (un jour sur deux), un genre à éviter (`avoid_families`), un titre ou artiste de départ, texte libre.
+- **Recherche dans une playlist** : filtre côté app (titre, artiste).
+- **Récupérer l'activité récente** (Réglages, `POST /api/collect`) : même collecte que le passage horaire (écoutes + nouveaux likes), puis recalcul des signaux ; les nouveaux likes lancent l'analyse. « Resynchroniser toute la bibliothèque » est l'ancien « Tout remettre à jour » (préparation complète).
+- **Nouvelles sorties** : les trois niveaux de découverte ne les couvraient pas (albums au hasard des artistes à explorer, titres phares). Ajout d'une source `new_release` : sorties de moins de 2 mois des artistes que tu écoutes le plus, 1 à 2 titres chacune, raison « Nouvelle sortie de … ».
+
 ## 5. Emplacements Spotify (« slots »)
 
 - Propriété établie **uniquement** par la table `managed_playlists`. Le nom Spotify n'est jamais une preuve.
@@ -169,7 +178,9 @@ web/             front mobile-first, vanilla JS
 | Durées par contexte | travail 120, route 70, sport 60, détente 75, invités/fête 120, trajet 45, matin 50 min | Réglages → `durations` |
 | Contextes du mode auto au départ (avant d'avoir des habitudes) | semaine : travail + route ; week-end : détente + route | apprend ensuite de tes choix |
 | Paramètres des vagues | trou 3 j, étendue max 21 j, demi-vie 45 j, plancher 12 % | Réglages → `waves` |
-| Rétention | 3 jours, 2 salves minimum | `engine/retention.py` |
+| Emplacements Spotify | 5 | Réglages → `slots` |
+| Titres « à explorer » distillés par jour | 3 | `deepen_per_day` |
+| Préférences selon le moment | activées | Réglages → Le moteur |
 | Part de découverte | 0,1 / 0,4 / 0,65 / 0,9 selon la réponse, × facteur du contexte | Réglages → `novelty_factor` |
 | Pause des découvertes non écoutées | 3 propositions **dépassées** sans écoute → 45 j | `ingest/discovery.py` |
 | Audio mesuré (Essentia) | évalué, pas branché : voir `tools/essentia/README.md` | workflow `essentia-eval` (manuel) |

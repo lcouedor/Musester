@@ -4,6 +4,7 @@ Niveau 1 — nouveaux titres d'artistes connus :
   · titres non likés des albums enregistrés
   · albums des artistes/albums « à approfondir » (catalogue Spotify)
   · titres phares (Deezer) des artistes les plus écoutés
+  · nouvelles sorties (< 2 mois) des artistes les plus écoutés
 Niveau 2 — nouveaux artistes proches : artistes similaires Deezer des artistes
   favoris, leurs titres phares.
 Niveau 3 — élargissement progressif : l'IA propose des artistes « passerelles »
@@ -122,6 +123,78 @@ def _deezer_artist_id(spotify_artist_id: str, name: str):
     return None
 
 
+NEW_RELEASE_DAYS = 60
+
+
+def _explore_items(sp, pool, items, rng) -> int:
+    """Quelques titres pris dans les albums d'artistes / albums « à explorer »."""
+    n = 0
+    for d in items:
+        try:
+            if d["scope"] == "artist":
+                albums = sp.artist_albums(d["item_id"], limit=20)
+                rng.shuffle(albums)
+                albums = albums[:2]
+            else:
+                albums = [{"id": d["item_id"]}]
+            for al in albums:
+                full = sp.album(al["id"])
+                items_ = full.get("tracks", {}).get("items", [])
+                for t in rng.sample(items_, k=min(6, len(items_))):
+                    t["album"] = {k: full.get(k) for k in ("id", "name", "album_type", "release_date", "images")}
+                    if pool.add(t, "deepen", f"Exploration de « {full.get('name')} »", d["item_id"], 0.75):
+                        n += 1
+        except SpotifyError as e:
+            logger.info("deepen %s failed: %s", d["item_id"], e)
+    return n
+
+
+def _new_releases(sp, pool, seeds, rng, cap) -> int:
+    """Sorties de moins de 2 mois (album ou single) des artistes que tu
+    écoutes le plus : 1 à 2 titres par sortie."""
+    from datetime import date, timedelta
+    since = (date.today() - timedelta(days=NEW_RELEASE_DAYS)).isoformat()
+    n = 0
+    for aid, name, _aff in seeds:
+        if n >= cap:
+            break
+        recent = [a for a in sp.artist_albums(aid, limit=10)
+                  if (a.get("release_date") or "") >= since and a.get("album_group") != "appears_on"]
+        for al in recent[:2]:
+            full = sp.album(al["id"])
+            items = [t for t in full.get("tracks", {}).get("items", [])
+                     if any(x.get("id") == aid for x in t.get("artists") or [])]
+            got = 0
+            for t in rng.sample(items, k=len(items)):
+                if got >= (2 if full.get("album_type") == "album" else 1) or n >= cap:
+                    break
+                if pool.has(name, t.get("name", "")) or _bad_version(t.get("name"), ""):
+                    continue
+                t["album"] = {k: full.get(k) for k in ("id", "name", "album_type", "release_date", "images")}
+                if pool.add(t, "new_release", f"Nouvelle sortie de {name}", aid, 0.72):
+                    got += 1
+                    n += 1
+    return n
+
+
+def explore_now(job, user_id: str, scope: str, item_id: str) -> dict:
+    """Juste après un passage en « À explorer » : quelques titres tout de
+    suite dans le pool (sans attendre la découverte du lendemain), analysés."""
+    from ingest.prep import enrich_and_classify
+    from engine.data import invalidate
+    from services.auth import get_valid_token
+    sp = Spotify(get_valid_token(user_id))
+    pool = _Pool(user_id)
+    job.update("Je cherche des titres à explorer…", force=True)
+    n = _explore_items(sp, pool, [{"scope": scope, "item_id": item_id}], random.Random())
+    pool.flush()
+    if n:
+        job.update("Analyse des nouveaux titres…", force=True)
+        enrich_and_classify(user_id, job)
+    invalidate(user_id)
+    return {"added": n}
+
+
 def refresh(sp: Spotify, user_id: str, catalog: dict, job=None, budget: int = 70) -> dict:
     rng = random.Random()
     pool = _Pool(user_id)
@@ -158,26 +231,8 @@ def refresh(sp: Spotify, user_id: str, catalog: dict, job=None, budget: int = 70
     step("artistes à approfondir")
     deepen = fetchall("""SELECT scope, item_id, label FROM priorities WHERE user_id = ? AND status = 'deepen'
                          AND scope IN ('artist', 'album')""", (user_id,))
-    n = 0
     rng.shuffle(deepen)
-    for d in deepen[:4]:
-        try:
-            if d["scope"] == "artist":
-                albums = sp.artist_albums(d["item_id"], limit=20)
-                rng.shuffle(albums)
-                albums = albums[:2]
-            else:
-                albums = [{"id": d["item_id"]}]
-            for al in albums:
-                full = sp.album(al["id"])
-                for t in rng.sample(full.get("tracks", {}).get("items", []),
-                                    k=min(6, len(full.get("tracks", {}).get("items", [])))):
-                    t["album"] = {k: full.get(k) for k in ("id", "name", "album_type", "release_date", "images")}
-                    if pool.add(t, "deepen", f"Exploration de « {full.get('name')} »", d["item_id"], 0.75):
-                        n += 1
-        except SpotifyError as e:
-            logger.info("deepen %s failed: %s", d["item_id"], e)
-    stats["deepen"] = n
+    stats["deepen"] = _explore_items(sp, pool, deepen[:4], rng)
 
     seeds = _seed_artists(user_id, catalog)
     known_names = {norm(name) for t in catalog["tracks"].values() if t["liked"] for name in t["artist_names"]}
@@ -214,6 +269,14 @@ def refresh(sp: Spotify, user_id: str, catalog: dict, job=None, budget: int = 70
                 got += 1
                 n += 1
     stats["artist_top"] = n
+
+    # --- 1d. nouvelles sorties des artistes que tu écoutes (les niveaux
+    # précédents ne les couvrent pas : albums au hasard, titres phares)
+    step("nouvelles sorties")
+    try:
+        stats["new_release"] = _new_releases(sp, pool, seeds[:12], rng, int(budget * 0.15))
+    except SpotifyError as e:
+        logger.info("new releases failed: %s", e)
 
     # --- 2. artistes similaires (Deezer ; sinon l'IA, Deezer étant souvent
     # bloqué depuis les IP de datacenter)

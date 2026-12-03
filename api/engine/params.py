@@ -25,7 +25,14 @@ DEFAULTS = {
         "fatigue":    1.6,   # lassitude (écoutes + skips récents / tolérance du titre)
         "momentum":   0.3,   # écouté de plus en plus ces 14 derniers jours
         "revival":    0.3,   # revient en grâce après une longue absence
+        "moment":     1.2,   # skips concentrés à un moment : frein dans les contextes de ce moment
     },
+    # Préférences selon le moment de la journée (1 = oui, 0 = non) : un titre
+    # que tu passes surtout le soir n'est freiné que le soir.
+    "moment_prefs": 1,
+    # « À explorer » : titres encore inconnus distillés, N par jour au plus
+    "deepen_per_day": 3,
+    "tz": "Europe/Paris",
     # part de la similarité sonore (vs famille) dans la cohérence de remplissage
     "sound_weight": 0.55,
     # durées de titre bienvenues par contexte, en secondes (en dehors : frein doux)
