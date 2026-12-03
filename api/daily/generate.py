@@ -31,11 +31,16 @@ def sound_answers(answers: dict) -> list:
     return [s for s in (answers.get("sounds") or []) if isinstance(s, dict) and s.get("id")][:len(SOUND_CONTEXTS)]
 
 
-def build_intent(answers: dict, params: dict) -> dict:
+def build_intent(answers: dict, params: dict, catalog: dict = None) -> dict:
     sounds = sound_answers(answers)
+    groups = []
     if sounds:
-        # Une playlist par titre choisi, construite autour de son son
-        contexts = SOUND_CONTEXTS[:min(len(sounds), params["max_playlists"])]
+        # Une playlist par groupe de titres qui vont ensemble (5.16), construite
+        # autour de leur son ; sans catalogue, un titre = une playlist
+        from engine.compose import group_sounds
+        groups = group_sounds(catalog, sounds, params) if catalog else [[s] for s in sounds]
+        groups = groups[:params["max_playlists"]]
+        contexts = SOUND_CONTEXTS[:len(groups)]
     else:
         contexts = [c for c in answers.get("contexts", []) if c in CONTEXTS]
     intent = {
@@ -58,8 +63,9 @@ def build_intent(answers: dict, params: dict) -> dict:
     if byc:
         intent["discovery_by_ctx"] = byc
     if sounds:
-        intent["seeds"] = {c: {"kind": "track", "id": s["id"], "label": s.get("label") or ""}
-                           for c, s in zip(contexts, sounds)}
+        intent["seeds"] = {c: {"kind": "track", "id": g[0]["id"], "label": g[0].get("label") or "",
+                               "ids": [s["id"] for s in g], "labels": [s.get("label") or "" for s in g]}
+                           for c, g in zip(contexts, groups)}
     seed = answers.get("seed")
     if not sounds and isinstance(seed, dict) and seed.get("kind") in ("track", "artist") and seed.get("id"):
         intent["seed"] = {k: seed.get(k) for k in ("kind", "id", "label", "context")}
@@ -97,8 +103,13 @@ def _fmt_day(day: str) -> str:
 def _description(plan: dict, day: str = None) -> str:
     mix = plan["mix"]
     parts = [f"{n} {CATEGORY_FR[c].lower()}" for c, n in sorted(mix.items(), key=lambda x: -x[1]) if n]
-    what = (f"Des titres qui sonnent comme « {plan['seed']['label']} »" if is_sound(plan["context"]) and plan.get("seed")
-            else CONTEXTS[plan["context"]]["desc"])
+    if is_sound(plan["context"]) and plan.get("seed"):
+        from engine.compose import MOMENT_WHEN
+        labels = plan["seed"].get("labels") or [plan["seed"]["label"]]
+        what = ("Autour de " + " et ".join(f"« {l} »" for l in labels)
+                + " · idéale pour " + " ou ".join(MOMENT_WHEN[m] for m in plan.get("moments") or []))
+    else:
+        what = CONTEXTS[plan["context"]]["desc"]
     return (f"Musester · {what} · {round(plan['duration_ms'] / 60000)} min · "
             + ", ".join(parts[:4]) + (f" · du {_fmt_day(day)}" if day else ""))
 
@@ -164,6 +175,13 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
     classified = sum(1 for t in catalog["tracks"].values() if t.get("f"))
     if classified < 30:
         raise ValueError("Bibliothèque pas encore analysée — lance la préparation d'abord")
+    if sound_answers(answers):
+        # Regroupement des titres choisis : il faut le catalogue (leurs sons)
+        intent = build_intent(answers, params, catalog)
+        if sound_pick:
+            sound_pick = next((c for c, sd in intent["seeds"].items() if seed_pick["id"] in sd["ids"]), sound_pick)
+            if prev:
+                only_context = sound_pick
     if seed_pick and prev and not only_context and not sound_pick:
         from engine.compose import seed_info
         sd = seed_info(catalog, intent.get("seed"), intent["contexts"], intent.get("energy_shift", 0))
@@ -302,7 +320,7 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                    WHERE spotify_id = ?""",
                 (name, day, ctx, gen_id, plan["duration_ms"], jdumps(plan["tracks"]),
                  jdumps({**{k: plan.get(k) for k in ("explain", "mix", "targets", "theme", "theme_masses", "warnings",
-                                                     "musts", "pool_size", "families", "diag")},
+                                                     "musts", "pool_size", "families", "diag", "moments")},
                          "from": plan.get("seed"),
                          "rules": checks.get(ctx), "intent": run_intent_public, "seed": seed}),
                  sync, now_iso(), 1 if same else 0, sid))

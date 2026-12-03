@@ -712,6 +712,10 @@ details.card summary .n { margin-left: auto; color: var(--text-2); font: 500 13p
 .seed-card .ck { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border-radius: 50%; background: rgba(0,0,0,.45); border: 2px solid rgba(255,255,255,.8);
   display: grid; place-items: center; color: var(--on-accent); }
 .seed-card .ck .ic { width: 14px; height: 14px; }
+.seed-card { cursor: pointer; }
+.seed-card .pvw { position: absolute; left: 6px; bottom: 6px; }
+.seed-card .pvw .btn.pv { width: 34px; height: 34px; min-height: 0; padding: 0; background: rgba(0,0,0,.55); color: #fff; border: 0; backdrop-filter: blur(6px); }
+.seed-card .pvw .btn.pv .ic { width: 15px; height: 15px; }
 .seed-card.on .cv { box-shadow: 0 0 0 3px var(--accent); transform: scale(.96); }
 .seed-card.on .ck { background: var(--accent); border-color: var(--accent); }
 .seed-card .t { font-weight: 600; font-size: 14px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

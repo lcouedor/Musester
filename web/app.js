@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.15.0'
+const VERSION = '5.16.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -604,16 +604,18 @@ function renderQuestion() {
   const chip = (on, onclick, label, extra = '') => `<button class="chip ${on ? 'on' : ''}" aria-pressed="${on}" onclick="${onclick}">${extra}${esc(label)}</button>`
   let body, hint = ''
   if (q.dimension === 'sounds') {
-    hint = 'Coche 1 à 4 titres : chacun donne une playlist qui sonne comme lui. Ou cherches-en un autre.'
+    hint = "Coche 1 à 4 titres : je fais des playlists qui sonnent comme eux (ceux qui vont ensemble partagent la même). ▶ pour réécouter l'extrait."
     const sel = S.answers.sounds || []
     const sug = S.questions.suggestions || []
     const extra = sel.filter(x => !sug.some(y => y.id === x.id))
-    const card = (x, on) => `<button class="seed-card ${on ? 'on' : ''}" aria-pressed="${on}" onclick="pickSound(${jsAttr(JSON.stringify({ id: x.id, label: x.label, cover: x.cover || '', artists: x.artists || [], genre: x.genre || '' }))})">
-      <span class="cv">${x.cover ? `<img src="${esc(x.cover)}" alt="" loading="lazy">` : ic('note')}<span class="ck">${on ? ic('check') : ''}</span></span>
-      <span class="t">${esc(x.label)}</span><span class="s">${esc((x.artists || [])[0] || '')}</span>${x.genre ? `<span class="g">${esc(x.genre)}</span>` : ''}</button>`
+    const card = (x, on) => `<div class="seed-card ${on ? 'on' : ''}" role="button" tabindex="0" aria-pressed="${on}" onclick="pickSound(${jsAttr(JSON.stringify({ id: x.id, label: x.label, cover: x.cover || '', artists: x.artists || [], genre: x.genre || '' }))})">
+      <span class="cv">${x.cover ? `<img src="${esc(x.cover)}" alt="" loading="lazy">` : ic('note')}<span class="ck">${on ? ic('check') : ''}</span>
+        <span class="pvw" onclick="event.stopPropagation()">${pvButton(x.id, 'btn round pv')}</span></span>
+      <span class="t">${esc(x.label)}</span><span class="s">${esc((x.artists || [])[0] || '')}</span>${x.genre ? `<span class="g">${esc(x.genre)}</span>` : ''}</div>`
     body = `<div class="seed-grid">${[...extra, ...sug].map(x => card(x, sel.some(y => y.id === x.id))).join('')}</div>
       <div class="search" style="margin-top:14px">${ic('search')}<input type="search" id="seed-q" placeholder="Un autre titre…" oninput="seedSearch(true)"></div>
       <div id="seed-res"></div>`
+    setTimeout(() => loadPreviews([...extra, ...sug].map(x => x.id)), 0)
   } else if (q.dimension === 'contexts') {
     hint = 'Jusqu\'à 4 moments, une playlist chacun. Prérempli d\'après tes habitudes.'
     body = `<div class="ctx-tiles">${q.options.map(o => `<button class="ctx-tile ${isOn(o.value) ? 'on' : ''}" style="${ctxVars(o.value)}" aria-pressed="${isOn(o.value)}" onclick="pick('contexts','${o.value}',true)">
@@ -800,7 +802,7 @@ async function renderTodayPlaylists() {
   box.innerHTML = pls.map((p, i) => {
     const nRem = (p.rules?.removed || []).length
     const lines = [
-      p.from && !/^sound/.test(p.context) ? `<div>${ic('wand')}<span>À partir de « ${esc(p.from.label)} »</span></div>` : '',
+      p.from ? `<div>${ic('wand')}<span>${/^sound/.test(p.context) ? 'Autour de ' + (p.from.labels || [p.from.label]).map(l => `« ${esc(l)} »`).join(' et ') : `À partir de « ${esc(p.from.label)} »`}</span></div>` : '',
       p.rules?.rules ? `<div><span class="ok">${ic('shield')}</span><span>Règles respectées${nRem ? ` · ${nRem} titre${nRem > 1 ? 's' : ''} remplacé${nRem > 1 ? 's' : ''}` : ''}</span></div>` : '',
       (p.musts || []).length ? `<div><span class="star">${ic('starFill')}</span><span>${p.musts.map(m => esc(m.label)).join(', ')}</span></div>` : '',
       ...(p.warnings || []).map(w => `<div class="warn">${ic('warn')}<span>${esc(w)}</span></div>`),
@@ -838,7 +840,7 @@ async function showPlaylist(id, scroll = 0) {
     const rules = p.rules?.rules ? `<div class="rules">${ic('shield')}<span>Règles respectées${nRem ? ` · ${nRem} titre${nRem > 1 ? 's' : ''} remplacé${nRem > 1 ? 's' : ''}` : ''}</span></div>` : ''
     openSheet(`<div class="pl-hero">${plCover(p)}</div>
       <div class="pl-title"><h1>${esc(p.name.split(' — ')[0])}</h1>
-        <div class="sub">${p.from && !/^sound/.test(p.context) ? `À partir de « ${esc(p.from.label)} » · ` : ''}<span class="mono">${mins(p.duration_ms)} min · ${p.count} titres</span></div></div>
+        <div class="sub">${p.from ? `${/^sound/.test(p.context) ? 'Autour de ' + (p.from.labels || [p.from.label]).map(l => `« ${esc(l)} »`).join(' et ') : `À partir de « ${esc(p.from.label)} »`} · ` : ''}<span class="mono">${mins(p.duration_ms)} min · ${p.count} titres</span></div></div>
       <div class="pl-bar">
         <button class="btn icon" onclick="closeSheet();regen('${p.context}')" aria-label="Refaire cette playlist">${ic('refresh')}</button>
         <button class="btn icon" onclick="$('pl-search').classList.toggle('hidden');$('pl-q').focus()" aria-label="Chercher dans la playlist">${ic('search')}</button>

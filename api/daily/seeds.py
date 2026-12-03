@@ -42,7 +42,9 @@ def suggest(user_id: str, day: str, n: int = 9) -> list:
     rng = random.Random(f"{user_id}-{day}-seeds")
     cands = []
     for t in tracks.values():
-        if not t.get("f") or not (t.get("liked") or t.get("heard")) or t["id"] in recent:
+        # Seulement des titres dont on a pu écouter l'extrait (analysés par
+        # Essentia) : tu peux le réécouter avant de choisir
+        if not t.get("f") or not t.get("emb") or not (t.get("liked") or t.get("heard")) or t["id"] in recent:
             continue
         status = resolve_priority(t, prios)[0]
         if status == "avoid":

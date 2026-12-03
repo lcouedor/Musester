@@ -255,7 +255,7 @@ def playlists(uid):
                                   "created_at", "updated_at", "sync_status")}
         item.update({"mix": ex.get("mix"), "theme": ex.get("theme"), "warnings": ex.get("warnings"),
                      "musts": ex.get("musts"), "count": len(jloads(r["track_ids"], [])),
-                     "rules": ex.get("rules"),
+                     "rules": ex.get("rules"), "moments": ex.get("moments"),
                      "from": ({**ex["from"], "cover": (meta.get(ex["from"]["id"]) or {}).get("cover")}
                               if (ex.get("from") or {}).get("kind") == "track" else ex.get("from")),
                      "families": [{"family": f, "label": FAMILY_FR.get(f, f), "share": sh}

@@ -161,8 +161,7 @@ def test_auto_mode_uses_habits(env):
     gen.run(FakeJob(), "u1", "2026-11-25", "guided", {"contexts": ["focus", "drive"], "discovery": "balanced"})
     # 5.15 : « Fais-moi confiance » part des titres proposés le matin
     s = gen.run(FakeJob(), "u1", "2026-12-02", "auto")
-    assert len(s["playlists"]) == 2 and all(p["context"].startswith("sound") for p in s["playlists"])
-    assert all(p["name"].startswith("Autour de ") for p in s["playlists"])
+    assert 1 <= len(s["playlists"]) <= 2 and all(p["context"].startswith("sound") for p in s["playlists"])
 
 
 def test_rules_violations_are_replaced(env, monkeypatch):
@@ -663,7 +662,9 @@ def test_day_built_from_chosen_tracks(env):
                  "discovery": "balanced"})
     assert [p["context"] for p in s["playlists"]] == ["sound1", "sound2"] and not s["errors"]
     by = {p["context"]: FakeSpotify.playlists[p["spotify_id"]] for p in s["playlists"]}
-    assert by["sound1"]["items"][0] == "rock3" and by["sound1"]["name"] == "Autour de rock3"
+    # Nom : ce qu'elle contient + quand l'écouter (deviné, jamais demandé)
+    assert by["sound1"]["items"][0] == "rock3" and by["sound1"]["name"] == "Rock pour la route"
+    assert by["sound2"]["name"] in ("Cinématique pour te concentrer", "Cinématique pour te poser")
     assert by["sound2"]["items"][0] == "score5"
     assert all(t.startswith("rock") for t in by["sound1"]["items"])
     assert all(t.startswith("score") for t in by["sound2"]["items"])
@@ -686,3 +687,17 @@ def test_described_moment_adjusts_the_sound(env):
     assert intent["contexts"] == ["sound1"]  # le texte libre n'ajoute pas de moment fixe
     assert intent["moment"] == {"vocals": "fewer"} and intent["energy_shift"] == -1
     assert intent["durations"]["sound1"] > p["durations"]["sound1"]
+
+
+def test_tracks_that_go_together_share_a_playlist(env):
+    """5.16 : cocher 3 titres ne veut pas dire 3 playlists."""
+    gen = env
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided",
+                {"sounds": [{"id": "rock3", "label": "rock3"}, {"id": "score5", "label": "score5"},
+                            {"id": "rock8", "label": "rock8"}], "discovery": "balanced"})
+    assert [p["context"] for p in s["playlists"]] == ["sound1", "sound2"]
+    items = FakeSpotify.playlists[s["playlists"][0]["spotify_id"]]["items"]
+    assert items[0] == "rock3" and "rock8" in items  # le premier en tête, l'autre dedans
+    ex = jloads(db.fetchone("SELECT explain FROM managed_playlists WHERE spotify_id = ?",
+                            (s["playlists"][0]["spotify_id"],))["explain"])
+    assert ex["from"]["labels"] == ["rock3", "rock8"] and ex["moments"][0] == "drive"
