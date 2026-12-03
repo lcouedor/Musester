@@ -618,6 +618,10 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             for tid, (static, fit, coh) in cands.items():
                 if tid in explain or (not relaxed and tid not in strict):
                     continue
+                # Jamais deux fois le même titre dans les playlists du jour,
+                # sauf pour compléter une playlist trop courte
+                if tid in day_used and not relaxed:
+                    continue
                 t = tracks[tid]
                 arts = t.get("artist_ids") or []
                 a_n = max([art_n.get(a, 0) for a in arts] or [0])
@@ -627,7 +631,15 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                 if explore_n is not None and explore_n[0] >= explore_cap and _exploring(t):
                     continue
                 u = static
-                sim = sound_sim(t["_vec"], centroid, ew) if centroid else 0.7
+                if centroid:
+                    # Cohésion : proche de l'ensemble ET de ses plus proches
+                    # voisins dans la playlist (sinon un titre « moyen » de
+                    # tout passe partout et la playlist s'éparpille)
+                    near = sorted((sound_sim(t["_vec"], v, ew) for v in sel_vecs[-12:]), reverse=True)[:3]
+                    lw = params.get("cohesion_local", 0.5)
+                    sim = (1 - lw) * sound_sim(t["_vec"], centroid, ew) + lw * sum(near) / len(near)
+                else:
+                    sim = 0.7
                 u += w["coherence"] * ((1 - sound_w) * coh + sound_w * sim)
                 sg = _subgenre(t["f"])
                 if n and sg:
@@ -669,7 +681,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         warnings.append(f"Seulement {len(selected)} titres ({round(dur / 60000)} min) : {diag['fit_ok']} titres "
                         f"conviennent à ce moment, dont {diag['coherent']} dans le style de la playlist "
                         f"— plus courte plutôt que forcée.")
-    ordered = _order(ctx, selected, tracks, rng)
+    ordered = _order(ctx, selected, tracks, rng, ew)
     if sd and sd["kind"] == "track" and sd["id"] in ordered:
         ordered.remove(sd["id"])
         ordered.insert(0, sd["id"])  # la playlist démarre par ton titre
@@ -767,29 +779,74 @@ _FLOW = {"workout": "ascending", "morning": "ascending", "chill": "descending",
          "drive": "arc", "party": "arc", "social": "arc", "commute": "arc", "focus": "flat"}
 
 
-def _order(ctx, ids, tracks, rng):
-    if not ids:
-        return []
-    e = lambda tid: (tracks[tid]["f"].get("energy") or 3) + rng.uniform(-0.6, 0.6)
+def _order(ctx, ids, tracks, rng, ew=0.5):
+    """Ordre de lecture : des enchaînements doux (chaque titre proche du
+    précédent : son, genre, énergie) tout en suivant la courbe d'énergie du
+    moment (montée pour le sport, descente pour la détente…). Chemin glouton
+    puis améliorations locales (2-opt)."""
+    n = len(ids)
+    if n < 3:
+        return ids[:]
     flow = _FLOW.get(ctx, "flat")
-    if flow == "ascending":
-        seq = sorted(ids, key=e)
-    elif flow == "descending":
-        seq = sorted(ids, key=e, reverse=True)
-    elif flow == "arc":
-        s = sorted(ids, key=e)
-        seq = s[0::2] + s[1::2][::-1]
-    else:
-        seq = ids[:]
-        rng.shuffle(seq)
-    # Éviter deux titres du même artiste à la suite
-    for i in range(1, len(seq)):
-        prev = set(tracks[seq[i - 1]].get("artist_ids") or [])
-        if prev & set(tracks[seq[i]].get("artist_ids") or []):
-            for j in range(i + 1, len(seq)):
-                if not prev & set(tracks[seq[j]].get("artist_ids") or []):
-                    seq[i], seq[j] = seq[j], seq[i]
-                    break
+    en = {t: (tracks[t]["f"].get("energy") or 3) for t in ids}
+    vec = {t: tracks[t].get("_vec") or sound_vec(tracks[t]) for t in ids}
+    fam = {t: tracks[t]["f"].get("family") for t in ids}
+    sub = {t: _subgenre(tracks[t]["f"]) for t in ids}
+    lo, hi = min(en.values()), max(en.values())
+
+    def target(i):  # énergie visée à la position i
+        x = i / (n - 1)
+        if flow == "ascending":
+            return lo + (hi - lo) * x
+        if flow == "descending":
+            return hi - (hi - lo) * x
+        if flow == "arc":
+            return lo + (hi - lo) * (1 - abs(2 * x - 1))
+        return None
+
+    cache = {}
+
+    def jump(a, b):  # coût d'un enchaînement a → b
+        k = (a, b) if a < b else (b, a)
+        if k not in cache:
+            c = 1 - sound_sim(vec[a], vec[b], ew)
+            c += 0.35 * (1 - family_similarity(fam[a], fam[b]))
+            c += 0.12 * abs(en[a] - en[b])
+            if sub[a] and sub[a] == sub[b]:
+                c -= 0.1
+            if set(tracks[a].get("artist_ids") or []) & set(tracks[b].get("artist_ids") or []):
+                c += 0.8  # même artiste à la suite
+            cache[k] = c
+        return cache[k]
+
+    def place(t, i):
+        tg = target(i)
+        return 0.0 if tg is None else 0.25 * abs(en[t] - tg)
+
+    # Départ : le titre le plus proche de l'énergie visée au début (ou au hasard)
+    t0 = target(0)
+    start = min(ids, key=lambda t: abs(en[t] - t0) + rng.uniform(0, 0.4)) if t0 is not None else rng.choice(ids)
+    seq, left = [start], set(ids) - {start}
+    while left:
+        i = len(seq)
+        nxt = min(left, key=lambda t: jump(seq[-1], t) + place(t, i) + rng.uniform(0, 0.05))
+        seq.append(nxt)
+        left.discard(nxt)
+    # 2-opt : on retourne un segment si ça diminue le coût (calcul incrémental)
+    for _ in range(6):
+        improved = False
+        for i in range(1, n - 1):
+            for j in range(i + 1, n):
+                d = jump(seq[i - 1], seq[j]) - jump(seq[i - 1], seq[i])
+                if j + 1 < n:
+                    d += jump(seq[i], seq[j + 1]) - jump(seq[j], seq[j + 1])
+                if flow != "flat":
+                    d += sum(place(seq[j - k], i + k) - place(seq[i + k], i + k) for k in range(j - i + 1))
+                if d < -1e-9:
+                    seq[i:j + 1] = seq[i:j + 1][::-1]
+                    improved = True
+        if not improved:
+            break
     return seq
 
 

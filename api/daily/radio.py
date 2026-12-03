@@ -46,7 +46,7 @@ from engine.params import merged
 from engine.vocab import CONTEXTS, FAMILY_FR, family_similarity
 from services.auth import get_valid_token, get_scopes
 from services.spotify import Spotify, SpotifyError
-from util import jdumps, jloads, now_iso, settings_get, state_get, state_set, local_today
+from util import jdumps, jloads, now_iso, settings_get, state_get, state_set, local_today, norm, norm_title
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +59,7 @@ START_TRACKS = 3
 # Tes titres, un peu des deux, ou que des découvertes
 MIXES = {"mine": 0.05, "mix": 0.4, "discover": 0.9}
 FRESH_LOW, FRESH_MAX_FETCH = 3, 40
+NEW_FLOOR = 0.6   # ressemblance sonore minimale d'un titre inconnu au point de départ
 _locks = {}
 _locks_guard = threading.Lock()
 
@@ -177,6 +178,12 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
     excluded = set(seq) | set(skipped) | {seed["id"]} | skipped_today(uid, local_today(params.get("tz") or "Europe/Paris"))
     rng = random.Random(rng_seed if rng_seed is not None else int(time.time()) + len(seq))
     mix = st.get("mix", "mix")
+    # Une même chanson en plusieurs versions ne passe qu'une fois
+    # (reprises comprises : même titre ⇒ même chanson, sauf titres très courts)
+    def song(t):
+        nt = norm_title(t.get("name"))
+        return nt if len(nt) >= 6 else (norm((t.get("artist_names") or [""])[0]), nt)
+    used_songs = {song(tracks[t]) for t in seq + [seed["id"]] if t in tracks}
     # Tes titres : likés ou déjà écoutés. Découverte : jamais écoutée (même
     # une fois) et pas déjà dans tes playlists du jour
     known = lambda t: bool(t.get("liked") or t.get("heard"))
@@ -200,7 +207,8 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
         best = []
         for t in pool:
             tid = t["id"]
-            if tid in excluded or tid in out or any(a in last_arts for a in (t.get("artist_ids") or [])):
+            if tid in excluded or tid in out or any(a in last_arts for a in (t.get("artist_ids") or [])) \
+                    or song(t) in used_songs:
                 continue
             if (mix == "mine" and not known(t)) or (want_new and not is_new(t)):
                 continue
@@ -215,6 +223,10 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
             s = w_seed * s_seed + (1 - w_seed) * (sound_sim(t["_vec"], rec, ew) if rec else s_seed)
             fam = family_similarity(sfam, t["f"].get("family"))
             rep = max([sound_sim(t["_vec"], v, ew) for v in sk_vecs] or [0])
+            # Un inconnu doit vraiment ressembler : sinon un de tes titres
+            # (ou rien, en attendant les voisins trouvés sur Deezer)
+            if want_new and s < NEW_FLOOR:
+                continue
             u = (3.0 * s + 0.8 * fam + 0.35 * t["_base"] + (0.3 * fit if ctx else 0)
                  - (1.5 + drift) * max(0.0, rep - 0.75) + rng.gauss(0, 0.05))
             best.append((u, tid))
@@ -232,6 +244,7 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
         top = best[:4]
         tid = rng.choices([t for _, t in top], weights=[4, 3, 2, 1][:len(top)])[0]
         out.append(tid)
+        used_songs.add(song(tracks[tid]))
     return out
 
 
@@ -348,7 +361,7 @@ def start(uid: str, context: str, seed_track: str = None, sp=None, mix: str = "m
         _record(uid, st, first, day)
         # Découvertes : les voisins du titre de départ tout de suite (Deezer,
         # quelques secondes), pour que la file en commence déjà
-        if st.get("mix") == "discover":
+        if st.get("mix") in ("discover", "mix"):
             _maybe_fetch_fresh(uid, st, sp, sync=True)
         # La file passe avant la suite de la playlist : 3 titres d'avance
         _queue(uid, st, sp, _pick(uid, st, catalog, params, LEAD_MAX), day)

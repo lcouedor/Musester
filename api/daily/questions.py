@@ -40,7 +40,7 @@ SPECIAL = {
 }
 ENERGY_SHIFT = {"low": -1, "normal": 0, "high": 1}
 TIME_FACTOR = {"short": 0.6, "medium": 1.0, "long": 1.5, "allday": 2.2}
-QUESTIONS_VERSION = 3
+QUESTIONS_VERSION = 4
 
 FALLBACK = {
     "contexts": ["Qu'est-ce qui t'attend aujourd'hui ?", "Au programme de la journée ?",
@@ -131,7 +131,9 @@ def build_questions(user_id: str, day: str, hour: int = 9) -> dict:
     d = date.fromisoformat(day)
     # Une petite minute : tout est prérempli d'après tes habitudes, on peut
     # enchaîner « Suivant ». Les univers ne sont demandés qu'un jour sur deux.
-    asked = ["contexts", "vibe", "energy", "time", "discovery"] + (["universes"] if rng.random() < 0.5 else [])
+    # Pas d'« humeur » pour toute la journée (trop dur à dire d'avance, et
+    # elle varie d'un moment à l'autre) : elle se dit en texte libre si besoin.
+    asked = ["contexts", "energy", "time", "discovery"] + (["universes"] if rng.random() < 0.5 else [])
 
     questions = None
     try:

@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.13.0'
+const VERSION = '5.14.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -152,6 +152,7 @@ function openSheet(html, tint = null) {
   clearTimeout(_closeT)
   const was = !sh.classList.contains('hidden') && !sh.classList.contains('closing')
   sh.dataset.radio = ''
+  S.sheetPl = null
   sh.classList.remove('closing'); bd.classList.remove('closing')
   setTint(tint)
   $('sheet-body').innerHTML = html
@@ -162,8 +163,20 @@ function openSheet(html, tint = null) {
   lockScroll()
 }
 function setTint(c) { $('sheet').style.setProperty('--tint', c || 'transparent') }
+// Fermeture demandée par toi (croix, à côté, glisser) : une fiche ouverte
+// depuis une playlist ramène à la playlist, là où tu en étais
+function dismissSheet() {
+  if (S.sheetBack) {
+    const b = S.sheetBack
+    S.sheetBack = null; S.track = null
+    if (_pv && _pvOn) _pv.pause()
+    return showPlaylist(b.pl, b.scroll)
+  }
+  closeSheet()
+}
 function closeSheet() {
   const sh = $('sheet'), bd = $('sheet-backdrop')
+  S.sheetBack = null; S.sheetPl = null
   S.track = null; S.radioOpen = false; sh.dataset.radio = ''
   if (_pv && _pvOn) _pv.pause()
   sh.classList.add('closing'); bd.classList.add('closing')
@@ -191,7 +204,7 @@ function closeSheet() {
   const end = () => {
     if (y0 === null) return
     y0 = null; sh.classList.remove('dragging')
-    if (dy > 90) { sh.style.transform = ''; closeSheet() }
+    if (dy > 90) { sh.style.transform = ''; dismissSheet() }
     else if (dy > 0) { sh.classList.add('snap'); sh.style.transform = '' }
     dy = 0
   }
@@ -571,9 +584,9 @@ function renderQuestion() {
     <div class="qbars">${bars}</div><span class="mono">${S.qIndex + 1} / ${total}</span></div>`
   const anim = S.qDir < 0 ? 'q-back' : S.qDir > 0 ? 'q-in' : ''
   if (S.qIndex >= qs.length) {
-    const ideas = ["Pas de rap aujourd'hui", '2 h de route', 'Soirée jeux avec des potes', 'Envie de nouveautés', 'Calme, je suis fatigué']
+    const ideas = ["Pas de rap aujourd'hui", 'Plutôt mélancolique', 'Envie de morceaux épiques', '2 h de route', 'Calme, je suis fatigué']
     el.innerHTML = `<div class="qwrap">${top}<div class="${anim}">
-      <h1>Autre chose à me dire ?</h1><p class="hint">Facultatif. Écris comme tu parles, je comprends.</p>
+      <h1>Autre chose à me dire ?</h1><p class="hint">Facultatif. Une humeur, une envie, quelque chose à éviter : écris comme tu parles, je comprends.</p>
       <textarea id="free" placeholder="Ex. « pas de rap aujourd'hui », « 2 h de route »…">${esc(S.answers.free_text || '')}</textarea>
       <div class="ideas">${ideas.map(t => `<button class="chip" onclick="addIdea(${jsAttr(t)})">${esc(t)}</button>`).join('')}</div></div>
       <div class="qfoot"><button class="btn round" onclick="prevQ()" aria-label="Retour">${ic('back')}</button>
@@ -773,7 +786,7 @@ async function renderTodayPlaylists() {
 async function regen(ctx) { if (await ask('Refaire cette playlist ?', 'Son contenu est remplacé par une nouvelle sélection, avec les mêmes réponses.', { ok: 'Refaire', icon: 'refresh' })) generate('again', ctx) }
 async function regenAll() { if (await ask('Tout refaire ?', 'Toutes les playlists du jour sont recomposées avec les mêmes réponses.', { ok: 'Tout refaire', icon: 'refresh' })) generate('again') }
 
-async function showPlaylist(id) {
+async function showPlaylist(id, scroll = 0) {
   openSheet(`<div class="pl-hero"><div class="skel" style="width:200px;height:200px"></div></div>${skeleton(5)}`)
   try {
     const all = await api(`/api/playlists?day=${today()}&detail=1`)
@@ -797,6 +810,8 @@ async function showPlaylist(id) {
       <div id="pl-tracks" style="margin-top:8px">${p.tracks.map(t => trackRow(t, true)).join('')}</div>
       <p class="small faint" style="margin-top:10px">${ic('moreV')} sur un titre : le retirer d'ici, pour aujourd'hui ou pour de bon. Il est remplacé aussitôt.</p>`, ctxTint(p.context))
     S.pl = { id, context: p.context }
+    S.sheetPl = id
+    if (scroll) $('sheet-body').scrollTop = scroll
   } catch (e) { openSheet(`<p class="err">${esc(e.message)}</p>`) }
 }
 
@@ -940,6 +955,9 @@ async function propApply() {
 }
 
 async function showTrack(id, keepScroll = false) {
+  if (!keepScroll && S.sheetPl && !$('sheet').classList.contains('hidden')) {
+    S.sheetBack = { pl: S.sheetPl, scroll: $('sheet-body').scrollTop }
+  }
   if (!keepScroll) {
     openSheet(`<div class="th"><div class="skel" style="width:76px;height:76px;border-radius:8px"></div><div class="grow">${skeleton(1)}</div></div>${skeleton(4)}`)
     S.lastEdit = null; S.traitOpen = null; S.trackTab = S.trackTab || 'ctx'; S.moreOpen = false
@@ -1033,7 +1051,7 @@ function drawTrack(keepScroll = true) {
   } else {
     pane = `<div class="hist"><p>${historyLine(t)}</p></div>`
   }
-  openSheet(`
+  openSheet(`${S.sheetBack ? `<button class="back-pill" onclick="dismissSheet()">${ic('back')}La playlist</button>` : ''}
     <div class="th">${t.cover ? `<img class="cover" src="${esc(t.cover)}" alt="">` : `<div class="cover">${ic('note')}</div>`}
       <div class="grow"><h1>${esc(t.name)}</h1><div class="by"><b>${esc(t.artists.join(', '))}</b>${t.album ? ' · ' + esc(t.album) : ''}</div><div class="origin">${origin}</div></div></div>
     <div class="t-actions">
@@ -1717,7 +1735,7 @@ function delP(o, path) { const ks = path.split('.'); const parent = ks.slice(0, 
 
 const ENGINE = [
   { label: 'Durée des playlists', desc: 'Par rapport à la durée habituelle de chaque moment.', opts: ['Courtes', 'Normales', 'Longues'], factor: [0.75, 1, 1.4], durations: true },
-  { label: 'Cohérence des genres', desc: 'Strict : un seul style bien net. Souple : des styles voisins se mélangent.', opts: ['Stricte', 'Normale', 'Souple'], paths: ['coherence_floor', 'coherence_relaxed'], vals: [[0.6, 0.5], [0.5, 0.4], [0.4, 0.3]] },
+  { label: 'Cohérence des genres', desc: 'Strict : un seul style bien net. Souple : des styles voisins se mélangent.', opts: ['Stricte', 'Normale', 'Souple'], paths: ['coherence_floor', 'coherence_relaxed'], vals: [[0.7, 0.55], [0.6, 0.45], [0.45, 0.35]] },
   { label: 'Titres hors des cases', desc: 'Tes titres inclassables ou de genres rares, glissés quand ils collent au moment.', opts: ['Jamais', 'Parfois', 'Souvent'], paths: ['wildcards_per_hour'], vals: [[0], [1], [2]] },
   { label: 'Place de tes likes récents', desc: 'Combien tes derniers coups de cœur pèsent dans le choix.', opts: ['Discrète', 'Normale', 'Forte'], paths: ['weights.wave'], vals: [[0.45], [0.8], [1.25]] },
   { label: 'Retour des titres déjà proposés', desc: 'Un titre entendu hier peut-il revenir vite ?', opts: ['Rarement', 'Normal', 'Volontiers'], paths: ['weights.repetition'], vals: [[1.4], [0.9], [0.45]] },

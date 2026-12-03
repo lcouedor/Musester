@@ -75,11 +75,11 @@ def _fmt_day(day: str) -> str:
     return d.strftime("%d/%m/%Y")
 
 
-def _description(plan: dict) -> str:
+def _description(plan: dict, day: str = None) -> str:
     mix = plan["mix"]
     parts = [f"{n} {CATEGORY_FR[c].lower()}" for c, n in sorted(mix.items(), key=lambda x: -x[1]) if n]
     return (f"Musester · {CONTEXTS[plan['context']]['desc']} · {round(plan['duration_ms'] / 60000)} min · "
-            + ", ".join(parts[:4]))
+            + ", ".join(parts[:4]) + (f" · du {_fmt_day(day)}" if day else ""))
 
 
 def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_context: str = None,
@@ -220,8 +220,10 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
         if not plan["tracks"]:
             errors.append(f"{plan['label']} : aucun morceau compatible")
             continue
-        name = f"{plan['label']} — {_fmt_day(day)}"
-        desc = _description(plan)
+        # Les emplacements sont réutilisés d'un jour à l'autre : pas de date
+        # dans le nom (elle est dans la description)
+        name = plan["label"]
+        desc = _description(plan, day)
         sid, created = sa["assign"].get(ctx), False
         prev_row = by_sid.get(sid) if sid else None
         try:

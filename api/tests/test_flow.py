@@ -96,7 +96,7 @@ def test_generate_regenerate_and_retention(env):
     assert len(s["playlists"]) == 2 and not s["errors"]
     assert FakeSpotify.created == 2
     names = sorted(p["name"] for p in FakeSpotify.playlists.values())
-    assert all(n.endswith("— 01/12/2026") for n in names)
+    assert not any("2026" in n for n in names)
 
     # Régénération d'une seule playlist : même playlist Spotify, contenu remplacé
     focus_id = next(p["spotify_id"] for p in s["playlists"] if p["context"] == "focus")
@@ -377,8 +377,9 @@ def test_new_answers_shape_the_day(env):
 def test_questions_ask_more_with_prefilled_defaults(client):
     q = client.get("/api/today?day=2026-12-01&hour=9").get_json()["data"]
     dims = [x["dimension"] for x in q["questions"]]
-    for d in ("contexts", "vibe", "energy", "time", "discovery", "avoid", "seed"):
+    for d in ("contexts", "energy", "time", "discovery", "avoid", "seed"):
         assert d in dims
+    assert "vibe" not in dims
     assert q["defaults"]["energy"] == "normal" and q["defaults"]["time"] == "medium"
     assert {f["value"] for f in q["families"]} >= {"rock", "pop", "film score"}
 

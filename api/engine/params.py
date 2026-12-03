@@ -15,7 +15,7 @@ DEFAULTS = {
         "recent_play": 0.4,  # écouté dans les dernières 36 h (pénalité légère)
         "vibe":       0.6,   # ambiance du jour
         "universe":   0.35,  # univers préférés du jour
-        "coherence":  1.2,   # cohérence avec le thème de la playlist
+        "coherence":  3.0,   # cohérence avec le thème et le son de la playlist (5.14 : 1,2 → 3)
         "quota":      1.4,   # rééquilibrage découverte / familiarité
         "discovery_quality": 0.5,
         "noise":      0.18,  # variété entre deux générations
@@ -34,7 +34,10 @@ DEFAULTS = {
     "deepen_per_day": 3,
     "tz": "Europe/Paris",
     # part de la similarité sonore (vs famille) dans la cohérence de remplissage
-    "sound_weight": 0.55,
+    "sound_weight": 0.7,
+    # cohésion : part de la proximité avec les plus proches voisins (vs le
+    # centre de la playlist) ; évite les titres « moyens » qui vont partout
+    "cohesion_local": 0.6,
     # durées de titre bienvenues par contexte, en secondes (en dehors : frein doux)
     "track_length": {
         "focus": [45, 720], "chill": [50, 660], "drive": [75, 480], "party": [75, 420],
@@ -42,8 +45,8 @@ DEFAULTS = {
     },
     "fit_threshold": 0.5,       # en dessous : morceau incompatible avec le contexte
     "must_fit_threshold": 0.6,  # un incontournable n'est placé que si vraiment compatible
-    "coherence_floor": 0.5,     # en dessous : morceau hors-thème, exclu
-    "coherence_relaxed": 0.4,   # plancher si le thème strict ne remplit pas la durée minimale
+    "coherence_floor": 0.6,     # en dessous : morceau hors-thème, exclu
+    "coherence_relaxed": 0.45,   # plancher si le thème strict ne remplit pas la durée minimale
     "min_minutes": 45,
     "min_tracks": 30,           # au moins ~30 titres (dans la limite de 1,6 × la durée visée)
     "slots": 5,                 # emplacements Spotify fixes (≥ max_playlists)
