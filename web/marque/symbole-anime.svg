@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100" role="img" aria-label="Musester">
+  <title>Musester</title>
+  <style>
+.l1,.l2,.l3{transform-box:fill-box;transform-origin:center;animation:ms-grow .5s cubic-bezier(.2,.8,.2,1) both}
+.l1{animation-delay:.2s}.l2{animation-delay:.3s}.l3{animation-delay:.4s}
+.sun{animation:ms-rise .7s cubic-bezier(.34,1.45,.5,1) .6s both}
+.a1,.a2{stroke-dasharray:100;animation:ms-draw .6s cubic-bezier(.2,.8,.2,1) both}
+.a1{animation-delay:.9s}.a2{animation-delay:1.1s}
+@keyframes ms-grow{from{transform:scaleX(0);opacity:0}to{transform:scaleX(1);opacity:1}}
+@keyframes ms-rise{from{transform:translateY(28px)}to{transform:translateY(0)}}
+@keyframes ms-draw{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}
+@media (prefers-reduced-motion:reduce){.l1,.l2,.l3,.sun,.a1,.a2{animation:none}}
+</style>
+  <defs><clipPath id="ms-horizon"><rect width="100" height="60.5"/></clipPath></defs>
+  <g clip-path="url(#ms-horizon)"><path class="sun" d="M38 60A12 12 0 0 1 62 60Z" fill="#1FE27A"/></g>
+  <path class="a1" pathLength="100" d="M27 60A23 23 0 0 1 73 60" fill="none" stroke="#F4F4F5" stroke-width="6" stroke-linecap="round"/>
+  <path class="a2" pathLength="100" d="M16 60A34 34 0 0 1 84 60" fill="none" stroke="#F4F4F5" stroke-width="6" stroke-linecap="round"/>
+  <path class="l1" d="M22 71H78" stroke="#F4F4F5" stroke-width="6" stroke-linecap="round"/>
+  <path class="l2" d="M32 80H68" stroke="#F4F4F5" stroke-opacity=".55" stroke-width="6" stroke-linecap="round"/>
+  <path class="l3" d="M42 89H58" stroke="#F4F4F5" stroke-opacity=".28" stroke-width="6" stroke-linecap="round"/>
+</svg>

@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.9.0'
+const VERSION = '5.10.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -13,46 +13,59 @@ const CTX_FR = { focus: 'Travail', drive: 'Route / trajets', workout: 'Sport', c
 const S = { status: null, questions: null, answers: {}, qIndex: 0, prepJob: null, genJob: null, vocab: null, screen: 'today',
   lib: { tab: 'track', filter: 'all', q: '', items: [], total: 0 }, statusOf: {} }
 
-// ── icônes (dessinées pour l'app, trait 1.8, couleur du texte) ───────────
+// ── icônes (DA v1 : trait 1.9, couleur du texte ; *Fill = onglet actif) ──
 const P = {
-  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M2.5 12h2M19.5 12h2M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>',
-  bookmark: '<path d="M6.5 3.5h11v17l-5.5-3.8-5.5 3.8z"/>',
-  heart: '<path d="M12 20s-7.2-4.5-9.1-8.9C1.6 8 3.3 4.8 6.6 4.8c2 0 3.3 1.1 4.4 2.6 1.1-1.5 2.4-2.6 4.4-2.6 3.3 0 5 3.2 3.7 6.3C19.2 15.5 12 20 12 20z"/>',
-  star: '<path d="M12 3.3l2.6 5.4 5.9.8-4.3 4.1 1.1 5.8L12 16.6l-5.3 2.8 1.1-5.8-4.3-4.1 5.9-.8z"/>',
-  ban: '<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>',
-  compass: '<circle cx="12" cy="12" r="8.5"/><path d="M15.6 8.4l-2.1 5.1-5.1 2.1 2.1-5.1z"/>',
-  dot: '<circle cx="12" cy="12" r="2.2" fill="currentColor"/>',
+  arrowRight: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  back: '<path d="M15 6l-6 6 6 6"/>',
+  badge: '<path d="M12 2.8l2.3 1.7 2.8-.1.9 2.7 2.3 1.6-.9 2.7.9 2.7-2.3 1.6-.9 2.7-2.8-.1L12 21.2l-2.3-1.7-2.8.1-.9-2.7-2.3-1.6.9-2.7-.9-2.7 2.3-1.6.9-2.7 2.8.1z"/><path d="M9 12l2 2 4-4"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>',
+  bookmark: '<path d="M6 3h12v18l-6-4-6 4z"/>',
+  bookmarkFill: '<path d="M6 3h12v18l-6-4-6 4z" fill="currentColor"/>',
+  calendar: '<rect x="3.8" y="5.2" width="16.4" height="15" rx="2.4"/><path d="M3.8 10h16.4M8.3 3.3v3.6M15.7 3.3v3.6"/>',
+  chat: '<path d="M4 5h16v11H9l-5 4z"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
-  badge: '<path d="M12 2.8l2.3 1.7 2.8-.1.9 2.7 2.3 1.6-.9 2.7.9 2.7-2.3 1.6-.9 2.7-2.8-.1L12 21.2l-2.3-1.7-2.8.1-.9-2.7-2.3-1.6.9-2.7-.9-2.7 2.3-1.6.9-2.7 2.8.1z"/><path d="M8.6 12.2l2.3 2.3 4.5-4.7"/>',
-  sparkle: '<path d="M12 3.5l1.7 5 5 1.7-5 1.7-1.7 5-1.7-5-5-1.7 5-1.7z"/><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/>',
-  play: '<path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none"/>',
-  pause: '<path d="M7.5 5.5h3.2v13H7.5zM13.3 5.5h3.2v13h-3.2z" fill="currentColor" stroke="none"/>',
-  refresh: '<path d="M19.5 10.5A7.7 7.7 0 0 0 5.7 7.3L4.5 9"/><path d="M4.5 4.5V9H9"/><path d="M4.5 13.5a7.7 7.7 0 0 0 13.8 3.2l1.2-1.7"/><path d="M19.5 19.5V15H15"/>',
-  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
-  sliders: '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>',
-  x: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
-  chev: '<path d="M9.5 5.5L16 12l-6.5 6.5"/>',
-  back: '<path d="M14.5 5.5L8 12l6.5 6.5"/>',
-  search: '<circle cx="11" cy="11" r="6.2"/><path d="M15.7 15.7l4.3 4.3"/>',
-  shield: '<path d="M12 3l7 2.8v5.4c0 4.4-3 7.8-7 9.3-4-1.5-7-4.9-7-9.3V5.8z"/><path d="M8.8 12l2.2 2.2 4.2-4.4"/>',
-  note: '<path d="M9 17.5V5.8l10-2.3v11.7"/><circle cx="6.6" cy="17.6" r="2.4"/><circle cx="16.6" cy="15.3" r="2.4"/>',
-  trash: '<path d="M4.5 7h15M10 11v6M14 11v6M6.5 7l.9 12.5h9.2L17.5 7M9 7V4.5h6V7"/>',
-  pencil: '<path d="M4.5 19.5h4l10.3-10.3-4-4L4.5 15.5z"/><path d="M13.3 6.7l4 4"/>',
-  user: '<circle cx="12" cy="8.3" r="3.6"/><path d="M5 20c.4-3.8 3.4-6.4 7-6.4s6.6 2.6 7 6.4"/>',
+  chev: '<path d="M9 6l6 6-6 6"/>',
+  chevDown: '<path d="M6 9l6 6 6-6"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  clockFill: '<circle cx="12" cy="12" r="9" fill="currentColor"/><path d="M12 7v5l3 2" stroke="#0A0A0B"/>',
+  compass: '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>',
+  disc: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.4"/>',
+  dot: '<circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none"/>',
   flame: '<path d="M12 20.8c-3.7 0-6.6-2.6-6.6-6.3 0-2.9 1.9-4.6 3.2-6.9.4 1.7 1.3 2.7 2.4 3.2.6-3 2-5.3 3.9-6.8.2 3.1 4.3 5.3 4.3 10.5 0 3.7-3.5 6.3-7.2 6.3z"/>',
   headphones: '<path d="M4.5 15v-3a7.5 7.5 0 0 1 15 0v3"/><rect x="3.5" y="13.5" width="4" height="6.5" rx="1.6"/><rect x="16.5" y="13.5" width="4" height="6.5" rx="1.6"/>',
-  shuffle: '<path d="M4 7.5h2.8c4.6 0 5.8 9 10.4 9H20M4 16.5h2.8c1.6 0 2.8-1.2 3.7-2.8M13.4 10.2c.9-1.5 2.1-2.7 3.8-2.7H20"/><path d="M17.8 5.2l2.4 2.3-2.4 2.3M17.8 14.2l2.4 2.3-2.4 2.3"/>',
-  calendar: '<rect x="3.8" y="5.2" width="16.4" height="15" rx="2.4"/><path d="M3.8 10h16.4M8.3 3.3v3.6M15.7 3.3v3.6"/>',
-  chat: '<path d="M4.5 5h15v10.5H10l-5.5 4z"/>',
-  wand: '<path d="M4.5 19.5l10-10"/><path d="M13 8l3 3"/><path d="M17.5 3.5v2.4M20.5 6.5h-2.4M19.6 4.4l-1.4 1.4M14.5 3.5l.9.9"/>',
+  heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
+  heartFill: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" fill="currentColor"/>',
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5"/><circle cx="12" cy="8" r=".6" fill="currentColor"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   list: '<path d="M8.5 7h11M8.5 12h11M8.5 17h11"/><circle cx="4.7" cy="7" r=".9" fill="currentColor"/><circle cx="4.7" cy="12" r=".9" fill="currentColor"/><circle cx="4.7" cy="17" r=".9" fill="currentColor"/>',
-  disc: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.4"/>',
+  logout: '<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/>',
+  more: '<circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none"/>',
+  moreV: '<circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/>',
+  note: '<path d="M9 17.5V5.8l10-2.3v11.7"/><circle cx="6.6" cy="17.6" r="2.4"/><circle cx="16.6" cy="15.3" r="2.4"/>',
+  pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  play: '<path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" fill="currentColor" stroke="none"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
+  shield: '<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
+  shuffle: '<path d="M4 7.5h2.8c4.6 0 5.8 9 10.4 9H20M4 16.5h2.8c1.6 0 2.8-1.2 3.7-2.8M13.4 10.2c.9-1.5 2.1-2.7 3.8-2.7H20"/><path d="M17.8 5.2l2.4 2.3-2.4 2.3M17.8 14.2l2.4 2.3-2.4 2.3"/>',
+  sliders: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+  slidersFill: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.4" fill="currentColor"/><circle cx="10" cy="17" r="2.4" fill="currentColor"/>',
+  sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" fill="currentColor" stroke="none"/>',
+  star: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  sunFill: '<circle cx="12" cy="12" r="4" fill="currentColor"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  trash: '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/>',
+  user: '<circle cx="12" cy="8.3" r="3.6"/><path d="M5 20c.4-3.8 3.4-6.4 7-6.4s6.6 2.6 7 6.4"/>',
+  wand: '<path d="M4.5 19.5l10-10"/><path d="M13 8l3 3"/><path d="M17.5 3.5v2.4M20.5 6.5h-2.4M19.6 4.4l-1.4 1.4M14.5 3.5l.9.9"/>',
+  warn: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  pause: '<path d="M7.5 5.5h3.2v13H7.5zM13.3 5.5h3.2v13h-3.2z" fill="currentColor" stroke="none"/>',
   radio: '<rect x="3.5" y="8.5" width="17" height="11.5" rx="2.4"/><path d="M7 8.5l10-4.5"/><circle cx="15.5" cy="14.2" r="2.6"/><path d="M6.8 12.5h3.4M6.8 15.8h3.4"/>',
-  more: '<circle cx="5.5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="18.5" cy="12" r="1.3" fill="currentColor"/>',
-}
-const ic = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] || ''}</svg>`
+  starFill: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" fill="currentColor"/>',
+};
+const ic = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] || ''}</svg>`
+const LOGO = '<svg viewBox="0 0 100 100" fill="none" aria-hidden="true"><path d="M38 60A12 12 0 0 1 62 60Z" fill="#1FE27A"/><path d="M27 60A23 23 0 0 1 73 60M16 60A34 34 0 0 1 84 60" stroke="#F4F4F5" stroke-width="6" stroke-linecap="round"/><path d="M22 71H78" stroke="#F4F4F5" stroke-width="6" stroke-linecap="round"/><path d="M32 80H68" stroke="#F4F4F5" stroke-opacity=".55" stroke-width="6" stroke-linecap="round"/><path d="M42 89H58" stroke="#F4F4F5" stroke-opacity=".28" stroke-width="6" stroke-linecap="round"/></svg>'
 
 // Raisons « humaines » renvoyées par le moteur → icône
 const REASON_ICON = {
@@ -86,12 +99,34 @@ async function api(path, opts = {}) {
   return data.data
 }
 
-function toast(msg, err = false) {
+// Toast : blanc = c'est fait, rouge = erreur. « Annuler » quand c'est possible.
+function toast(msg, err = false, undo = null) {
   const el = document.createElement('div')
   el.className = 'toast' + (err ? ' err' : '')
-  el.textContent = msg
-  $('toasts').appendChild(el)
-  setTimeout(() => el.remove(), 4000)
+  el.setAttribute('role', err ? 'alert' : 'status')
+  el.innerHTML = `${ic(err ? 'warn' : 'check')}<span></span>${undo ? '<button type="button">Annuler</button>' : ''}`
+  el.querySelector('span').textContent = msg
+  const box = $('toasts')
+  while (box.children.length > 2) box.firstChild.remove()
+  box.appendChild(el)
+  const out = () => { el.classList.add('out'); setTimeout(() => el.remove(), 220) }
+  if (undo) el.querySelector('button').onclick = () => { out(); undo() }
+  setTimeout(out, undo ? 6000 : 4000)
+}
+
+// Confirmation : une feuille (icône, question, conséquence) au lieu de confirm()
+function ask(title, text = '', { ok = 'Confirmer', danger = false, icon = null } = {}) {
+  return new Promise(resolve => {
+    const sh = $('confirm'), bd = $('confirm-backdrop')
+    const done = (v) => { sh.classList.add('closing'); bd.classList.add('closing'); setTimeout(() => { sh.className = 'sheet confirm-sheet hidden'; bd.className = 'sheet-backdrop hidden' }, 220); resolve(v) }
+    sh.innerHTML = `<div class="sheet-grip"></div><div class="confirm-ic ${danger ? 'danger' : ''}">${ic(icon || (danger ? 'trash' : 'info'))}</div>
+      <h2>${esc(title)}</h2>${text ? `<p>${esc(text)}</p>` : ''}
+      <button class="btn block ${danger ? 'danger-fill' : 'primary'}" data-v="1">${esc(ok)}</button>
+      <button class="btn block" data-v="0">Annuler</button>`
+    sh.querySelectorAll('button').forEach(b => b.onclick = () => done(b.dataset.v === '1'))
+    bd.onclick = () => done(false)
+    sh.className = 'sheet confirm-sheet opening'; bd.className = 'sheet-backdrop'
+  })
 }
 
 // Tiroir : la page derrière ne défile plus (astuce position:fixed, fiable sur iOS)
@@ -109,8 +144,86 @@ function unlockScroll() {
   window.scrollTo(0, _lockY)
   _lockY = null
 }
-function openSheet(html) { $('sheet').dataset.radio = ''; $('sheet-body').innerHTML = html; $('sheet').classList.remove('hidden'); $('sheet-backdrop').classList.remove('hidden'); $('sheet').scrollTop = 0; lockScroll() }
-function closeSheet() { $('sheet').classList.add('hidden'); $('sheet-backdrop').classList.add('hidden'); unlockScroll(); S.track = null; S.radioOpen = false; $('sheet').dataset.radio = '' }
+// Feuille : monte avec un léger rebond, redescend en 220 ms. tint = couleur
+// reprise en dégradé en haut (pochette de la playlist ou du titre).
+let _closeT = null
+function openSheet(html, tint = null) {
+  const sh = $('sheet'), bd = $('sheet-backdrop')
+  clearTimeout(_closeT)
+  const was = !sh.classList.contains('hidden') && !sh.classList.contains('closing')
+  sh.dataset.radio = ''
+  sh.classList.remove('closing'); bd.classList.remove('closing')
+  setTint(tint)
+  $('sheet-body').innerHTML = html
+  sh.classList.remove('hidden'); bd.classList.remove('hidden')
+  if (!was) { sh.classList.remove('opening'); void sh.offsetWidth; sh.classList.add('opening') }
+  sh.scrollTop = 0
+  lockScroll()
+}
+function setTint(c) { $('sheet').style.setProperty('--tint', c || 'transparent') }
+function closeSheet() {
+  const sh = $('sheet'), bd = $('sheet-backdrop')
+  S.track = null; S.radioOpen = false; sh.dataset.radio = ''
+  if (_pv && !_pv.paused) _pv.pause()
+  sh.classList.add('closing'); bd.classList.add('closing')
+  unlockScroll()
+  _closeT = setTimeout(() => { sh.classList.add('hidden'); bd.classList.add('hidden'); sh.classList.remove('closing', 'opening'); bd.classList.remove('closing') }, 220)
+}
+
+// Couleur dominante d'une pochette (pour la teinte de la fiche) ; null si
+// l'image refuse d'être lue (CORS)
+const _tintCache = {}
+function coverTint(url) {
+  if (!url) return Promise.resolve(null)
+  if (url in _tintCache) return Promise.resolve(_tintCache[url])
+  return new Promise(resolve => {
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => {
+      try {
+        const c = document.createElement('canvas'); c.width = c.height = 12
+        const x = c.getContext('2d'); x.drawImage(img, 0, 0, 12, 12)
+        const d = x.getImageData(0, 0, 12, 12).data
+        let r = 0, g = 0, b = 0, n = 0
+        for (let i = 0; i < d.length; i += 4) {
+          const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2])
+          const w = 1 + (mx - mn) / 40  // les pixels colorés comptent plus que les gris
+          r += d[i] * w; g += d[i + 1] * w; b += d[i + 2] * w; n += w
+        }
+        _tintCache[url] = `rgba(${Math.round(r / n)},${Math.round(g / n)},${Math.round(b / n)},.45)`
+      } catch { _tintCache[url] = null }
+      resolve(_tintCache[url])
+    }
+    img.onerror = () => { _tintCache[url] = null; resolve(null) }
+    img.src = url
+  })
+}
+
+// ── moments : couleur et pochette générée ───────────────────────────────
+const CTX_KEY = { focus: 'travail', drive: 'route', commute: 'route', workout: 'sport', chill: 'detente', social: 'fond', party: 'fete', morning: 'matin' }
+const CTX_SHORT = { focus: 'Travail', drive: 'Route', commute: 'Route', workout: 'Sport', chill: 'Détente', social: 'Fond sonore', party: 'Fête', morning: 'Matin' }
+const CTX_HEX = { travail: '#5B6CFF', route: '#FF7A2E', sport: '#D7F94A', detente: '#3FD1C1', fond: '#A99BFF', fete: '#FF4FA8', matin: '#FFC93C' }
+const ctxVars = (ctx) => { const k = CTX_KEY[ctx] || 'fond'; return `--c:var(--ctx-${k});--ink:var(--ctx-${k}-ink)` }
+const ctxTint = (ctx, a = .5) => { const h = CTX_HEX[CTX_KEY[ctx] || 'fond']; return `rgba(${parseInt(h.slice(1, 3), 16)},${parseInt(h.slice(3, 5), 16)},${parseInt(h.slice(5, 7), 16)},${a})` }
+const mcover = (ctx, cls = '', extra = '') => `<div class="mcover ${cls}" style="${ctxVars(ctx)}" ${extra}><span>${esc(CTX_SHORT[ctx] || '')}</span></div>`
+
+// Mix d'une playlist : la phrase (3 catégories principales) et la barre détaillée
+const MIX_VAR = { familiar: 'familiar', wave: 'wave', rediscovery: 'rediscovery', heard: 'familiar', deep_cut: 'deep-cut', new_artist: 'new-artist' }
+const MIX_PLURAL = { familiar: ['valeur sûre', 'valeurs sûres'], wave: ['like récent', 'likes récents'], rediscovery: ['redécouverte', 'redécouvertes'], heard: ['déjà écouté', 'déjà écoutés'], deep_cut: ['artiste connu', 'artistes connus'], new_artist: ['nouvel artiste', 'nouveaux artistes'] }
+const mixDot = (c) => `var(--mix-${MIX_VAR[c] || 'familiar'})`
+function mixPhrase(mix) {
+  const top = CAT_ORDER.filter(c => mix?.[c]).sort((a, b) => mix[b] - mix[a]).slice(0, 3)
+  return top.length ? `<div class="mix-phrase">${top.map(c => `<span style="--dot:${mixDot(c)}"><b>${mix[c]}</b>${MIX_PLURAL[c][mix[c] > 1 ? 1 : 0]}</span>`).join('')}</div>` : ''
+}
+function mixCard(p, extra = '') {
+  const mix = p.mix || {}
+  const cats = CAT_ORDER.filter(c => mix[c])
+  return `<div class="mix-card"><div class="top"><b>Le mix</b>${p.theme_label ? `<span class="small muted">${esc(p.theme_label)}</span>` : ''}</div>
+    <div class="mix-bar">${cats.map(c => `<i style="--n:${mix[c]};--c:${mixDot(c)}"></i>`).join('')}</div>
+    <div class="mix-legend">${cats.map(c => `<span style="--dot:${mixDot(c)}">${CAT_FR[c]}<b>${mix[c]}</b></span>`).join('')}</div>${extra}</div>`
+}
+
+const skeleton = (n = 4, kind = 'line') => Array.from({ length: n }, () => `<div class="skel ${kind}"></div>`).join('')
 
 function mosaic(covers, size = '') {
   const c = (covers || []).filter(Boolean)
@@ -131,7 +244,8 @@ function showLogin() { $('view-loading').classList.add('hidden'); $('app').class
 function login() { location.href = `${API}/auth/login` }
 
 async function boot() {
-  document.querySelectorAll('.bottom-nav button').forEach(b => { b.querySelector('span').innerHTML = ic(b.dataset.icon) })
+  $('brand').innerHTML = `${LOGO}Musester`
+  navIcons()
   if (!localStorage.getItem(TOKEN_KEY)) return showLogin()
   const slow = setTimeout(() => { $('loading-text').textContent = 'Le serveur se réveille (jusqu\'à 1 min)…' }, 3500)
   try {
@@ -147,6 +261,15 @@ async function boot() {
     if (localStorage.getItem(TOKEN_KEY)) { $('loading-text').textContent = 'Serveur injoignable — réessaie dans un instant.'; setTimeout(boot, 4000) }
   } finally { clearTimeout(slow) }
 }
+// Onglet actif : icône pleine et blanc (jamais de vert dans cette barre)
+function navIcons() {
+  document.querySelectorAll('.bottom-nav button').forEach(b => {
+    const on = b.dataset.screen === S.screen
+    b.classList.toggle('active', on)
+    b.setAttribute('aria-current', on ? 'page' : 'false')
+    b.querySelector('span').innerHTML = ic(b.dataset.icon + (on && P[b.dataset.icon + 'Fill'] ? 'Fill' : ''))
+  })
+}
 
 async function refreshStatus() {
   S.status = await api(`/api/status?day=${today()}`)
@@ -157,7 +280,7 @@ function go(name) {
   S.screen = name
   document.querySelectorAll('.screen').forEach(s => s.classList.add('hidden'))
   $(`screen-${name}`).classList.remove('hidden')
-  document.querySelectorAll('.bottom-nav button').forEach(b => b.classList.toggle('active', b.dataset.screen === name))
+  navIcons()
   window.scrollTo(0, 0)
   if (name === 'today') renderToday()
   if (name === 'perm') renderPermanents()
@@ -204,7 +327,7 @@ function updatePrepPill() {
   const p = $('prep-pill')
   if (!S.prepJob) { p.classList.add('hidden'); return }
   p.classList.remove('hidden')
-  p.innerHTML = `<span class="spinner"></span>${isLibraryReady() ? 'mise à jour' : 'analyse'}`
+  p.textContent = isLibraryReady() ? 'Mise à jour' : 'Analyse'
 }
 
 // ── Aujourd'hui ──────────────────────────────────────────────────────────
@@ -224,50 +347,52 @@ function renderPrepCard() {
   const j = S.prepJob || {}
   const p = j.progress || {}
   const pct = p.total ? Math.round(100 * (p.done || 0) / p.total) : (c.liked ? Math.round(100 * c.classified_liked / c.liked) : 5)
-  el.innerHTML = `
-    <h2>On fait connaissance</h2>
-    <p class="muted">Première analyse de ta bibliothèque : likes, albums, écoutes, puis chaque morceau est classé (ambiance, énergie, contextes…). Ça prend quelques minutes, une seule fois — tu peux fermer l'app, ça reprendra où ça s'est arrêté.</p>
-    <div class="card">
-      <div class="row"><span class="spinner"></span><span class="grow small">${esc(j.message || 'Préparation…')}</span></div>
-      <div class="progress"><div style="width:${pct}%"></div></div>
-      <div class="small muted mono">${c.classified_liked || 0} / ${c.liked || '?'} likes classés</div>
-    </div>
-    ${c.classified_liked >= 30 ? `<button class="btn block" onclick="forceToday()">Générer quand même avec ce qui est prêt</button>` : ''}`
+  el.innerHTML = `<div class="wait">
+    <div class="stage"><div class="grooves"><i></i><i></i><i></i><i></i></div><img class="logo" src="/marque/symbole-anime.svg" alt=""></div>
+    <div class="label">Première analyse · ${pct} %</div>
+    <h1>On fait connaissance.</h1>
+    <div class="progress" style="--p:${pct}%"><i></i></div>
+    <div class="steps"><div class="cur"><span class="spinner"></span><span>${esc(j.message || 'Préparation…')}</span></div></div>
+    <p class="muted">Je lis tes likes, albums et écoutes, puis je classe chaque morceau (ambiance, énergie, moments…). Quelques minutes, une seule fois : tu peux fermer l'app, je reprends où j'en étais.</p>
+    <p class="mono faint small" style="margin-top:10px">${c.classified_liked || 0} / ${c.liked || '?'} likes classés</p>
+    ${c.classified_liked >= 30 ? `<div class="foot"><button class="btn outline block" onclick="forceToday()">Générer avec ce qui est prêt</button></div>` : ''}
+  </div>`
 }
 
 function forceToday() { S.forceReady = true; renderToday() }
 
 function renderToday() {
   const el = $('screen-today')
+  document.body.classList.toggle('focus-mode', !!(S.genJob || S.inQuestions))
   if (S.genJob) return renderGenerating()
   if (S.inQuestions) return renderQuestion()
   const st = S.status
   if (!st) return
-  if (st.missing_scopes?.length && !isLibraryReady()) { renderPrepCard(); el.insertAdjacentHTML('afterbegin', `<div class="card accent stack"><b>Reconnexion Spotify nécessaire</b><div class="small">Nouvelles autorisations : écoutes récentes, tops, artistes suivis.</div><button class="btn primary block" onclick="login()">Reconnecter Spotify</button></div>`); return }
+  const reco = `<div class="card stack"><b>Reconnexion Spotify nécessaire</b><div class="small muted">Musester a besoin de nouvelles autorisations (écoutes récentes, tops, artistes suivis) pour apprendre de ce que tu écoutes vraiment.</div><button class="btn primary block" onclick="login()">Reconnecter Spotify</button></div>`
+  if (st.missing_scopes?.length && !isLibraryReady()) { renderPrepCard(); el.insertAdjacentHTML('afterbegin', reco); return }
   if (!isLibraryReady() && !S.forceReady && !(st.generation)) return renderPrepCard()
-  const scopeBanner = st.missing_scopes?.length ? `
-    <div class="card accent stack"><b>Une reconnexion Spotify est nécessaire</b><div class="small">Musester a besoin de nouvelles autorisations (écoutes récentes, tops, artistes suivis) pour apprendre de ce que tu écoutes vraiment.</div><button class="btn primary block" onclick="login()">Reconnecter Spotify</button></div>` : ''
+  const scopeBanner = st.missing_scopes?.length ? reco : ''
   const gen = st.generation
   const q = S.questions
-  const greet = q?.greeting || 'Salut !'
   const dateStr = new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })
   if (gen && gen.summary) {
-    el.innerHTML = `${scopeBanner}<div class="hero"><div class="hero-ic">${ic('sun')}</div><h2>${esc(greet)}</h2><div class="date">${dateStr}</div><div class="small" style="margin-top:6px;color:#cfe3d5">Tes playlists du jour sont prêtes.</div></div><div id="today-playlists"><div class="row"><span class="spinner"></span></div></div><div id="home"></div>`
+    el.innerHTML = `${scopeBanner}<div class="today-head"><div class="date-label">${dateStr}</div><h1 id="today-title">Tes playlists sont prêtes.</h1><div id="today-understood"></div></div>
+      <div id="today-playlists">${skeleton(2, 'card')}</div>${radioCard()}<div id="home"></div>`
     renderTodayPlaylists()
     loadHome(true)
-    $('home').insertAdjacentHTML('beforebegin', radioCard())
     return
   }
   const d = q?.defaults || {}
-  const autoCtx = (d.contexts || []).map(c => CTX_FR[c] || c).join(' · ')
+  const auto = d.contexts || []
+  const greet = (q?.greeting || 'Bonne journée !').replace(/\s*!$/, ' !')
   el.innerHTML = `${scopeBanner}
-    <div class="hero"><div class="hero-ic">${ic('sun')}</div><h2>${esc(greet)}</h2><div class="date">${dateStr}</div></div>
-    <div class="big-choice">
-      <button class="primary" onclick="startQuestions()">${ic('chat')}<span class="t">Quelques questions</span><span class="s">${q ? q.questions.length + 1 : '…'} petites questions, déjà préremplies · ~1 min</span></button>
-      <button onclick="generate('auto')">${ic('wand')}<span class="t">Fais-moi confiance</span><span class="s">${autoCtx ? esc(autoCtx) : 'D\'après tes habitudes'}</span></button>
-    </div>
+    <div class="today-head"><div class="date-label">${dateStr}</div><h1>${esc(greet)}<br>On met quoi aujourd'hui ?</h1></div>
+    <button class="q-card tap" onclick="startQuestions()"><span class="grooves-deco"></span>${ic('chat')}<span class="go">${ic('arrowRight')}</span>
+      <span class="t">Quelques questions</span><span class="s">${q ? q.questions.length + 1 : '…'} petites questions, déjà préremplies · environ 1 min</span></button>
+    <button class="trust-card tap" onclick="generate('auto')"><span class="stackc">${(auto.length ? auto : ['chill', 'drive']).slice(0, 4).map(c => mcover(c)).join('')}</span>
+      <span class="grow"><b>Fais-moi confiance</b><span class="small muted">${auto.length ? esc(auto.map(c => CTX_SHORT[c] || c).join(' · ')) + ', comme d\'habitude' : 'D\'après tes habitudes'}</span></span><span class="chev">${ic('chev')}</span></button>
     ${radioCard()}
-    ${!isLibraryReady() ? `<p class="warn">Analyse encore en cours : ${st.counts.classified_liked}/${st.counts.liked} likes classés.</p>` : ''}
+    ${!isLibraryReady() ? `<p class="warn" style="margin-top:12px">${ic('warn')}Analyse encore en cours : ${st.counts.classified_liked}/${st.counts.liked} likes classés.</p>` : ''}
     <div id="home"></div>`
   loadHome(false)
 }
@@ -275,9 +400,9 @@ function renderToday() {
 // Étagères défilantes de l'accueil
 function shelf(title, icon, tiles, more = '') {
   if (!tiles.length) return ''
-  return `<div class="section-title"><h3>${ic(icon)}${title}</h3>${more}</div><div class="shelf">${tiles.join('')}</div>`
+  return `<div class="section-title"><h2>${title}</h2>${more}</div><div class="shelf">${tiles.map((t, i) => t.replace('class="tile', `style="--i:${Math.min(i, 5)}" class="rise tile`)).join('')}</div>`
 }
-const trackTile = (t, sub) => `<button class="tile" onclick="showTrack('${t.id}')">${t.cover ? `<img src="${esc(t.cover)}" alt="" loading="lazy">` : `<div class="ph">${ic('note')}</div>`}<span class="t">${esc(t.name)}</span><span class="s">${esc(sub ?? (t.artists || []).join(', '))}</span></button>`
+const trackTile = (t, sub, isNew = false) => `<button class="tile" onclick="showTrack('${t.id}')">${t.cover ? `<img src="${esc(t.cover)}" alt="" loading="lazy">` : `<div class="ph">${ic('note')}</div>`}${isNew ? '<span class="new-tag">Nouveau</span>' : ''}<span class="t">${esc(t.name)}</span><span class="s">${esc(sub ?? (t.artists || []).join(', '))}</span></button>`
 
 async function loadHome(generated) {
   const box = $('home')
@@ -285,12 +410,14 @@ async function loadHome(generated) {
   let h
   try { h = await api(`/api/home?day=${today()}`) } catch (e) { return }
   if (!$('home')) return
+  S.home = h
   const ago = (iso) => { const d = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000); return d <= 0 ? "aujourd'hui" : d === 1 ? 'hier' : `il y a ${d} j` }
   const parts = []
-  if (generated) parts.push(shelf('Tes découvertes du jour', 'sparkle', h.discoveries.map(t => trackTile(t, t.playlist))))
-  parts.push(shelf('Tes playlists permanentes', 'bookmark',
-    [...h.permanents.map(p => `<button class="tile" onclick="go('perm');setTimeout(()=>showPermanent('${p.id}'),50)">${mosaic(p.covers, 'tile-m')}<span class="t">${esc(p.name)}</span><span class="s">${p.count} titres</span></button>`),
-      `<button class="tile new" onclick="go('perm')"><div class="ph">${ic('plus')}</div><span class="t">Nouvelle</span><span class="s">à partir d'une envie</span></button>`]))
+  if (generated) parts.push(shelf('Tes découvertes du jour', 'sparkle', h.discoveries.map(t => trackTile(t, t.playlist ? 'Dans ' + t.playlist : '', true))))
+  parts.push(shelf('Tes permanentes', 'bookmark',
+    [...h.permanents.map(p => `<button class="tile" onclick="go('perm');setTimeout(()=>showPermanent('${p.id}'),50)">${mosaic(p.covers)}<span class="t">${esc(p.name)}</span><span class="s">${p.count} titres</span></button>`),
+      `<button class="tile" onclick="go('perm')"><div class="ph">${ic('plus')}</div><span class="t">Nouvelle</span><span class="s">à partir d'une envie</span></button>`],
+    `<button class="more" onclick="go('perm')">Tout voir</button>`))
   parts.push(shelf('Tu écoutes en ce moment', 'headphones', h.recent_plays.map(t => trackTile(t))))
   parts.push(shelf('Tes derniers likes', 'heart', h.recent_likes.map(t => trackTile(t, ago(t.at)))))
   box.innerHTML = parts.join('')
@@ -303,7 +430,7 @@ async function loadHome(generated) {
 const RADIO_CTX = ['chill', 'focus', 'drive', 'workout', 'social', 'party', 'morning']
 function radioCard() {
   const r = S.radio
-  return `<button class="card radio-card row" onclick="openRadio()">${ic('radio')}<span class="grow"><b>Mode radio</b><span class="small muted" style="display:block">${r?.on ? `En cours · ${esc(r.theme_label || '')}${r.current ? ' · ' + esc(r.current.name) : ''}` : 'Je choisis le titre suivant pendant que tu écoutes'}</span></span><span class="chev">${ic('chev')}</span></button>`
+  return `<button class="card radio-card tap ${r?.on ? 'on' : ''}" onclick="openRadio()"><span class="rc-ic">${ic('radio')}</span><span class="grow"><b>Mode radio</b><span class="small muted" style="display:block">${r?.on ? `En cours · ${esc(r.theme_label || '')}${r.current ? ' · ' + esc(r.current.name) : ''}` : 'Je choisis le titre suivant pendant que tu écoutes'}</span></span><span class="chev">${ic('chev')}</span></button>`
 }
 
 async function openRadio(seed = null) {
@@ -317,30 +444,32 @@ function drawRadio() {
   const r = S.radio || {}
   if (!S.radioOpen) return
   const tr = (t) => t ? `<div class="track" onclick="showTrack('${t.id}')">${cover(t.cover)}<div class="grow"><div class="tt">${esc(t.name)}</div><div class="ta">${esc((t.artists || []).join(', '))}</div></div></div>` : ''
-  let body
+  let body, ctx = r.context || S.radioCtx
   if (r.missing_scopes?.length) {
-    body = `<p class="small">Le mode radio a besoin de deux nouvelles autorisations Spotify (voir ce qui joue, ajouter à la file d'attente) et d'un compte <b>Premium</b>.</p>
-      <button class="btn primary block" onclick="login()">Reconnecter Spotify</button>`
+    body = `<p class="small muted">Le mode radio a besoin de deux nouvelles autorisations Spotify (voir ce qui joue, ajouter à la file d'attente) et d'un compte <b>Premium</b>.</p>
+      <button class="btn primary block" style="margin-top:16px" onclick="login()">Reconnecter Spotify</button>`
   } else if (!r.on) {
     const g = S.status?.generation?.summary?.intent?.contexts?.[0]
     S.radioCtx = S.radioCtx || (RADIO_CTX.includes(g) ? g : 'chill')
+    ctx = S.radioCtx
     body = `<p class="small muted">Lance la lecture, je choisis la suite au fil de l'eau : si tu passes deux titres d'affilée, je change de direction (genre voisin ou autre énergie). Les titres passés comptent comme des skips.</p>
-      ${S.radioSeed ? `<div class="info">${ic('wand')} À partir de « ${esc(S.radioSeed.label)} »</div>` : ''}
-      <div class="small muted" style="margin:12px 0 6px">Pour quel moment ?</div>
-      <div class="chips">${RADIO_CTX.map(c => `<button class="chip ${S.radioCtx === c ? 'on' : ''}" onclick="S.radioCtx='${c}';drawRadio()">${esc(CTX_FR[c] || c)}</button>`).join('')}</div>
-      <p class="small muted" style="margin-top:12px">Spotify doit être ouvert sur un de tes appareils (Premium).</p>
-      <button class="btn primary block" id="radio-go" onclick="radioStart()">${ic('play')}Démarrer la radio</button>`
+      ${S.radioSeed ? `<div class="info">${ic('wand')}<span>À partir de « ${esc(S.radioSeed.label)} »</span></div>` : ''}
+      <div class="label" style="margin:18px 0 8px">Pour quel moment ?</div>
+      <div class="filters">${RADIO_CTX.map(c => `<button class="chip filter ${S.radioCtx === c ? 'on' : ''}" onclick="S.radioCtx='${c}';drawRadio()"><span class="dot" style="background:var(--ctx-${CTX_KEY[c]})"></span>${esc(CTX_FR[c] || c)}</button>`).join('')}</div>
+      <p class="small muted" style="margin-top:14px">Spotify doit être ouvert sur un de tes appareils (Premium).</p>
+      <button class="btn primary block" style="margin-top:12px" id="radio-go" onclick="radioStart()">${ic('play')}Démarrer la radio</button>`
   } else {
     body = `${r.idle ? `<div class="warn">Autre chose joue sur Spotify : la radio attend (elle reprend dès qu'un de ses titres joue).</div>` : ''}
-      <div class="small muted">${esc(r.context_label || '')} · ${esc(r.theme_label || '')}${r.energy_shift ? (r.energy_shift > 0 ? ' · plus d\'énergie' : ' · plus calme') : ''} · ${r.played} écouté${r.played > 1 ? 's' : ''}, ${r.skipped} passé${r.skipped > 1 ? 's' : ''}</div>
-      <div class="section-title"><h3>${ic('play')}En ce moment</h3></div>${tr(r.current) || '<p class="muted small">—</p>'}
-      <div class="section-title"><h3>${ic('list')}À suivre</h3><span class="n">${(r.ahead || []).length}</span></div>${(r.ahead || []).map(tr).join('') || '<p class="muted small">Je choisis la suite…</p>'}
-      ${(r.turns || []).length ? `<div class="small muted" style="margin-top:10px">${ic('shuffle')} Changements de direction : ${r.turns.map(t => esc(t.to)).join(', ')}</div>` : ''}
-      ${r.streak ? `<div class="small muted">${r.streak} titre passé : encore un et je change de direction.</div>` : ''}
-      <div class="row" style="margin-top:14px"><a class="btn grow spotify" href="https://open.spotify.com/playlist/${r.playlist}" target="_blank" rel="noopener">${ic('play')}Spotify</a><button class="btn grow danger" onclick="radioStop()">Arrêter la radio</button></div>
-      <p class="small muted" style="margin-top:10px">Garde l'app ouverte (même en arrière-plan quelques minutes) : c'est elle qui me réveille pour choisir la suite. Arrêter la radio ne coupe pas la musique.</p>`
+      <p class="lib-sentence" style="margin-top:4px">${esc(r.theme_label || '')}${r.energy_shift ? (r.energy_shift > 0 ? ' · plus d\'énergie' : ' · plus calme') : ''} · <span class="mono">${r.played}</span> écouté${r.played > 1 ? 's' : ''}, <span class="mono">${r.skipped}</span> passé${r.skipped > 1 ? 's' : ''}</p>
+      <div class="day-label">En ce moment</div>${tr(r.current) || '<p class="muted small">—</p>'}
+      <div class="day-label">À suivre · <span class="mono">${(r.ahead || []).length}</span></div>${(r.ahead || []).map(tr).join('') || '<p class="muted small">Je choisis la suite…</p>'}
+      ${(r.turns || []).length ? `<div class="info">${ic('shuffle')}<span>Changements de direction : ${r.turns.map(t => esc(t.to)).join(', ')}</span></div>` : ''}
+      ${r.streak ? `<p class="small muted">${r.streak} titre passé : encore un et je change de direction.</p>` : ''}
+      <div class="row" style="margin-top:16px;gap:10px"><a class="btn grow primary" href="https://open.spotify.com/playlist/${r.playlist}" target="_blank" rel="noopener">${ic('play')}Spotify</a><button class="btn grow outline" onclick="radioStop()">Arrêter</button></div>
+      <p class="small muted" style="margin-top:12px">Garde l'app ouverte (même en arrière-plan quelques minutes) : c'est elle qui me réveille pour choisir la suite. Arrêter la radio ne coupe pas la musique.</p>`
   }
-  openSheet(`<div class="sheet-head"><div class="cover">${ic('radio')}</div><div class="grow"><h3>Mode radio</h3><div class="small muted">${r.on ? 'Allumée' : 'Éteinte'}</div></div></div>${body}`)
+  openSheet(`<div class="th">${mcover(ctx, '', 'style="width:72px;height:72px"').replace('style="', 'style="width:72px;height:72px;')}
+      <div class="grow"><div class="label">${r.on ? 'Radio allumée' : 'Mode radio'}</div><h3 style="margin:4px 0 0">${esc(r.on ? (r.context_label || CTX_FR[ctx] || 'Radio') : 'Je choisis la suite')}</h3></div></div>${body}`, ctxTint(ctx))
   $('sheet').dataset.radio = '1'
 }
 
@@ -383,52 +512,67 @@ function updateRadioPill() {
 // ── questions ────────────────────────────────────────────────────────────
 function startQuestions() {
   if (!S.questions) { toast('Questions en cours de préparation…'); loadQuestions(); return }
-  S.inQuestions = true; S.qIndex = 0; renderQuestion()
+  S.inQuestions = true; S.qIndex = 0; S.qDir = 1
+  document.body.classList.add('focus-mode'); window.scrollTo(0, 0)
+  renderQuestion()
 }
 
 function renderQuestion() {
   const el = $('screen-today')
+  document.body.classList.add('focus-mode')
   const qs = S.questions.questions
   const total = qs.length + 1
-  const dots = Array.from({ length: total }, (_, i) => `<i class="${i <= S.qIndex ? 'on' : ''}"></i>`).join('')
+  const bars = Array.from({ length: total }, (_, i) => `<i class="${i <= S.qIndex ? 'on' : ''}"></i>`).join('')
+  const top = `<div class="qtop">${S.qIndex > 0
+      ? `<button class="btn icon" onclick="prevQ()" aria-label="Question précédente">${ic('back')}</button>`
+      : `<button class="btn icon" onclick="quitQuestions()" aria-label="Fermer">${ic('x')}</button>`}
+    <div class="qbars">${bars}</div><span class="mono">${S.qIndex + 1} / ${total}</span></div>`
+  const anim = S.qDir < 0 ? 'q-back' : S.qDir > 0 ? 'q-in' : ''
   if (S.qIndex >= qs.length) {
-    el.innerHTML = `<div class="qcard"><div class="dots">${dots}</div>
-      <div class="q">Autre chose à me dire ?</div>
-      <textarea id="free" placeholder="Facultatif — ex. « pas de rap aujourd'hui », « 2 h de route », « soirée jeux avec des potes »…">${esc(S.answers.free_text || '')}</textarea>
-      <div class="foot"><button class="btn" onclick="S.qIndex--;renderQuestion()">${ic('back')}</button>
-      <button class="btn primary grow" onclick="S.answers.free_text=$('free').value;S.inQuestions=false;generate('guided')">Générer mes playlists</button></div></div>`
+    const ideas = ["Pas de rap aujourd'hui", '2 h de route', 'Soirée jeux avec des potes', 'Envie de nouveautés', 'Calme, je suis fatigué']
+    el.innerHTML = `<div class="qwrap">${top}<div class="${anim}">
+      <h1>Autre chose à me dire ?</h1><p class="hint">Facultatif. Écris comme tu parles, je comprends.</p>
+      <textarea id="free" placeholder="Ex. « pas de rap aujourd'hui », « 2 h de route »…">${esc(S.answers.free_text || '')}</textarea>
+      <div class="ideas">${ideas.map(t => `<button class="chip" onclick="addIdea(${jsAttr(t)})">${esc(t)}</button>`).join('')}</div></div>
+      <div class="qfoot"><button class="btn round" onclick="prevQ()" aria-label="Retour">${ic('back')}</button>
+      <button class="btn primary" onclick="S.answers.free_text=$('free').value;quitQuestions(false);generate('guided')">Générer mes playlists</button></div></div>`
     return
   }
   const q = qs[S.qIndex]
   const cur = S.answers[q.dimension]
   const isOn = (v) => q.multi ? (cur || []).includes(v) : cur === v
-  let body
-  if (q.dimension === 'avoid') {
-    body = `<div class="chips">${(S.questions.families || []).map(o => `<button class="chip ${(cur || []).includes(o.value) ? 'on' : ''}" onclick="pick('avoid','${o.value}',true)">${esc(o.label)}</button>`).join('')}</div>
-      <p class="muted small" style="margin-top:12px">Aucun = rien à éviter. Seulement pour aujourd'hui.</p>`
+  const chip = (on, onclick, label, extra = '') => `<button class="chip ${on ? 'on' : ''}" aria-pressed="${on}" onclick="${onclick}">${extra}${esc(label)}</button>`
+  let body, hint = ''
+  if (q.dimension === 'contexts') {
+    hint = 'Jusqu\'à 4 moments, une playlist chacun. Prérempli d\'après tes habitudes.'
+    body = `<div class="ctx-tiles">${q.options.map(o => `<button class="ctx-tile ${isOn(o.value) ? 'on' : ''}" style="${ctxVars(o.value)}" aria-pressed="${isOn(o.value)}" onclick="pick('contexts','${o.value}',true)">
+      <span class="sq"></span><span>${esc(o.label)}</span><span class="ck">${isOn(o.value) ? ic('check') : ''}</span></button>`).join('')}</div>`
+  } else if (q.dimension === 'avoid') {
+    hint = 'Aucun = rien à éviter. Seulement pour aujourd\'hui.'
+    body = `<div class="chips">${(S.questions.families || []).map(o => chip((cur || []).includes(o.value), `pick('avoid','${o.value}',true)`, o.label)).join('')}</div>`
   } else if (q.dimension === 'seed') {
+    hint = 'Facultatif : la playlist qui lui va le mieux part de ce titre (ou de cet artiste), avec des morceaux qui lui ressemblent.'
     const sd = S.answers.seed
-    body = `${sd ? `<div class="chips"><button class="chip on" onclick="S.answers.seed=null;renderQuestion()">${ic(sd.kind === 'artist' ? 'user' : 'note')}${esc(sd.label)} ${ic('x')}</button></div>` : ''}
-      <div class="search" style="margin-top:10px">${ic('search')}<input type="search" id="seed-q" placeholder="Un titre ou un artiste…" oninput="seedSearch()"></div>
-      <div id="seed-res"></div>
-      <p class="muted small" style="margin-top:12px">Facultatif : la playlist qui lui va le mieux part de ce titre (ou de cet artiste), avec des morceaux qui lui ressemblent.</p>`
+    body = `${sd ? `<div class="chips" style="margin-bottom:12px"><button class="chip on" onclick="S.answers.seed=null;renderQuestion()">${ic(sd.kind === 'artist' ? 'user' : 'note')}${esc(sd.label)} ${ic('x')}</button></div>` : ''}
+      <div class="search">${ic('search')}<input type="search" id="seed-q" placeholder="Un titre ou un artiste…" oninput="seedSearch()"></div>
+      <div id="seed-res"></div>`
   } else if (q.dimension === 'discovery' && (S.answers.contexts || []).length > 1) {
+    hint = 'Moment par moment : la part de titres que tu ne connais pas encore.'
     const byc = S.answers.discovery_by_ctx || {}
-    body = (S.answers.contexts || []).map(c => `<div class="small muted" style="margin:10px 0 4px">${esc(CTX_FR[c] || c)}</div>
-      <div class="chips">${q.options.map(o => `<button class="chip ${(byc[c] || S.answers.discovery) === o.value ? 'on' : ''}" onclick="pickDisc('${c}','${o.value}')">${esc(o.label)}</button>`).join('')}</div>`).join('')
+    body = (S.answers.contexts || []).map(c => `<div class="qsub"><span class="mcover sw" style="${ctxVars(c)}"></span>${esc(CTX_FR[c] || c)}</div>
+      <div class="chips">${q.options.map(o => chip((byc[c] || S.answers.discovery) === o.value, `pickDisc('${c}','${o.value}')`, o.label)).join('')}</div>`).join('')
   } else {
-    body = `<div class="chips">${q.options.map(o => `<button class="chip ${isOn(o.value) ? 'on' : ''}" onclick="pick('${q.dimension}','${o.value}',${q.multi})">${esc(o.label)}</button>`).join('')}</div>`
+    if (q.dimension === 'universes') hint = 'Aucun = laisse faire. Simple préférence : le moment passe avant.'
+    body = `<div class="chips">${q.options.map(o => chip(isOn(o.value), `pick('${q.dimension}','${o.value}',${q.multi})`, o.label)).join('')}</div>`
   }
-  el.innerHTML = `<div class="qcard"><div class="dots">${dots}</div>
-    <div class="q">${esc(q.text)}</div>
-    ${body}
-    ${q.dimension === 'contexts' ? '<p class="muted small" style="margin-top:12px">Une playlist par moment (4 max) — les moments proches sont regroupés.</p>' : ''}
-    ${q.dimension === 'universes' ? '<p class="muted small" style="margin-top:12px">Aucun = laisse faire. Simple préférence : le contexte passe avant.</p>' : ''}
-    <div class="foot">
-      ${S.qIndex > 0 ? `<button class="btn" onclick="S.qIndex--;renderQuestion()">${ic('back')}</button>` : `<button class="btn" onclick="S.inQuestions=false;renderToday()">${ic('x')}</button>`}
-      <button class="btn primary grow" onclick="nextQ()">Suivant</button>
-    </div></div>`
+  el.innerHTML = `<div class="qwrap">${top}<div class="${anim}"><h1>${esc(q.text)}</h1>${hint ? `<p class="hint">${hint}</p>` : '<div style="height:12px"></div>'}<div class="qbody">${body}</div></div>
+    <div class="qfoot">${S.qIndex > 0 ? `<button class="btn round" onclick="prevQ()" aria-label="Retour">${ic('back')}</button>` : ''}
+      <button class="btn primary" onclick="nextQ()">Suivant</button></div></div>`
+  S.qDir = 0
 }
+function prevQ() { S.qIndex--; S.qDir = -1; renderQuestion(); window.scrollTo(0, 0) }
+function quitQuestions(render = true) { S.inQuestions = false; document.body.classList.remove('focus-mode'); if (render) renderToday() }
+function addIdea(t) { const f = $('free'); f.value = (f.value.trim() ? f.value.trim() + ', ' : '') + t.charAt(0).toLowerCase() + t.slice(1); f.focus() }
 
 function pick(dim, val, multi) {
   if (multi) {
@@ -436,7 +580,10 @@ function pick(dim, val, multi) {
     S.answers[dim] = arr.includes(val) ? arr.filter(x => x !== val) : [...arr, val]
     if (dim === 'contexts' && S.answers[dim].length > 4) { S.answers[dim].shift(); toast('4 playlists maximum') }
   } else S.answers[dim] = val
+  S.qDir = 0
+  const y = window.scrollY
   renderQuestion()
+  window.scrollTo(0, y)
 }
 
 function pickDisc(ctx, val) {
@@ -465,8 +612,8 @@ function pickSeed(i) { const r = S.seedRes[i]; S.answers.seed = { kind: r.kind, 
 
 function nextQ() {
   const q = S.questions.questions[S.qIndex]
-  if (q.dimension === 'contexts' && !(S.answers.contexts || []).length) { toast('Choisis au moins un contexte'); return }
-  S.qIndex++; renderQuestion()
+  if (q.dimension === 'contexts' && !(S.answers.contexts || []).length) { toast('Choisis au moins un moment'); return }
+  S.qIndex++; S.qDir = 1; renderQuestion(); window.scrollTo(0, 0)
 }
 
 // ── génération ───────────────────────────────────────────────────────────
@@ -475,40 +622,57 @@ async function generate(mode, context = null, seed = null) {
     const body = { day: today(), mode, context }
     if (seed) body.seed = seed
     if (mode === 'guided') body.answers = S.answers
+    const sumCtx = (S.status?.generation?.summary?.playlists || []).map(p => p.context)
+    S.genCtx = context ? [context] : mode === 'guided' ? [...(S.answers.contexts || [])] : mode === 'auto' ? [...(S.questions?.defaults?.contexts || [])] : sumCtx
     const { job_id } = await api('/api/generate', { method: 'POST', body })
     S.genJob = { id: job_id, message: 'C\'est parti…' }
-    if (S.screen !== 'today') go('today'); else renderGenerating()
-    const j = await pollJob(job_id, (j) => { S.genJob = j; if (S.screen === 'today') renderGenerating() })
+    if (S.screen !== 'today') go('today'); else renderToday()
+    window.scrollTo(0, 0)
+    const j = await pollJob(job_id, (j) => { if (!S.genJob) return; S.genJob = { ...j, id: job_id }; if (S.screen === 'today') renderGenerating() })
+    if (!S.genJob) return  // annulée
     S.genJob = null
+    document.body.classList.remove('focus-mode')
     if (j.status === 'error') toast(j.error || 'Erreur de génération', true)
+    else if (j.status === 'cancelled') toast('Génération annulée')
     else if (j.result?.errors?.length) j.result.errors.forEach(e => toast(e, true))
     await refreshStatus()
     renderToday()
-  } catch (e) { S.genJob = null; toast(e.message, true); renderToday() }
+  } catch (e) { S.genJob = null; document.body.classList.remove('focus-mode'); toast(e.message, true); renderToday() }
+}
+async function cancelGen() {
+  const id = S.genJob?.id
+  S.genJob = null
+  document.body.classList.remove('focus-mode')
+  try { if (id) await api(`/api/jobs/${id}`, { method: 'DELETE' }) } catch {}
+  toast('Génération annulée')
+  await refreshStatus().catch(() => {})
+  renderToday()
 }
 
+// Étapes déduites du message de la tâche
+const GEN_STEPS = [['Ta bibliothèque', /demande|Chargement/], ['Composition', /Composition|découvertes/], ['Tes règles', /règles/], ['Envoi vers Spotify', /Synchronisation|Rangement/]]
 function renderGenerating() {
-  $('screen-today').innerHTML = `<h2>Je compose…</h2>
-    <div class="card"><div class="row"><span class="spinner"></span><span class="grow">${esc(S.genJob?.message || '…')}</span></div></div>
-    <p class="muted small">Ça prend un peu plus longtemps quand je pars chercher des découvertes pour une playlist, ou quand je vérifie tes règles.</p>`
-}
-
-function mixBar(mix) {
-  const tot = Object.values(mix || {}).reduce((a, b) => a + b, 0) || 1
-  return `<div class="mixbar">${CAT_ORDER.filter(c => mix?.[c]).map(c => `<span style="width:${100 * mix[c] / tot}%;background:var(--c-${c})"></span>`).join('')}</div>
-    <div class="legend">${CAT_ORDER.filter(c => mix?.[c]).map(c => `<span><i style="background:var(--c-${c})"></i>${CAT_FR[c]} ${mix[c]}</span>`).join('')}</div>`
+  const msg = S.genJob?.message || '…'
+  let cur = GEN_STEPS.findIndex(([, re]) => re.test(msg))
+  if (cur < 0) cur = 0
+  const ctxs = (S.genCtx || []).slice(0, 3)
+  const deal = ctxs.length === 1 ? ['deal-c'] : ctxs.length === 2 ? ['deal-l', 'deal-r'] : ['deal-l', 'deal-c', 'deal-r']
+  const stage = $('gen-stage')
+  if (!stage) {
+    $('screen-today').innerHTML = `<div class="wait"><div class="stage" id="gen-stage"><div class="grooves"><i></i><i></i><i></i><i></i></div>
+      ${ctxs.map((c, i) => mcover(c, 'deal ' + deal[i])).join('')}</div><div id="gen-info"></div></div>`
+  }
+  $('gen-info').innerHTML = `<div class="label">Composition · étape ${cur + 1} sur ${GEN_STEPS.length}</div>
+    <h1>${esc(msg)}</h1>
+    <div class="progress" style="--p:${Math.round(100 * (cur + 0.5) / GEN_STEPS.length)}%"><i></i></div>
+    <div class="steps">${GEN_STEPS.map(([l], i) => `<div class="${i === cur ? 'cur' : ''}">${i < cur ? `<span class="dotc done">${ic('check')}</span>` : i === cur ? '<span class="spinner"></span>' : '<span class="dotc"></span>'}<span>${l}${i < cur ? ' · prêt' : ''}</span></div>`).join('')}</div>
+    <div class="foot"><p>Tu peux quitter l'écran ou verrouiller ton téléphone, je continue.</p><button class="btn outline" onclick="cancelGen()">Annuler</button></div>`
 }
 
 // Genres réellement présents (part de la durée)
 function famLine(fams) {
   if (!fams?.length) return ''
-  return `<div class="small muted fam-line">${ic('note')}${fams.map(f => `${esc(f.label)} ${Math.round(100 * f.share)} %`).join(' · ')}</div>`
-}
-
-function rulesLine(r) {
-  if (!r || !r.rules) return ''
-  const n = (r.removed || []).length
-  return `<div class="rules-ok">${ic('shield')}${n ? `Règles vérifiées · ${n} titre${n > 1 ? 's' : ''} remplacé${n > 1 ? 's' : ''}` : 'Tes règles sont respectées'}</div>`
+  return `<div class="fam-line">Genres : ${fams.map(f => `${esc(f.label)} ${Math.round(100 * f.share)} %`).join(' · ')}</div>`
 }
 
 async function renderTodayPlaylists() {
@@ -518,74 +682,87 @@ async function renderTodayPlaylists() {
   let pls = []
   try { pls = await api(`/api/playlists?day=${today()}`) } catch (e) { toast(e.message, true) }
   if (!$('today-playlists')) return
+  const n = pls.length
+  const title = $('today-title')
+  if (title) title.textContent = n ? `Tes ${n > 1 ? n + ' ' : ''}playlist${n > 1 ? 's sont prêtes' : ' est prête'}.` : 'Rien de prêt pour l\'instant.'
+  if (sum.free_summary && $('today-understood')) $('today-understood').innerHTML = `<div class="understood">${ic('sparkle')}<span>J'ai compris : « ${esc(sum.free_summary)} »</span></div>`
   const extra = []
-  if (sum.free_summary) extra.push(`<div class="small row">${ic('chat')}<span>J'ai compris : « ${esc(sum.free_summary)} »</span></div>`)
-  ;(sum.unplaced_musts || []).forEach(m => extra.push(`<div class="small muted row">${ic('star')}<span>${esc(m.label)} n'allait avec aucune playlist du jour — il reviendra dans un contexte qui lui correspond.</span></div>`))
+  ;(sum.unplaced_musts || []).forEach(m => extra.push(`<div class="small muted row">${ic('star')}<span>${esc(m.label)} n'allait avec aucune playlist du jour : il reviendra dans un moment qui lui correspond.</span></div>`))
   ;(sum.errors || []).forEach(e => extra.push(`<div class="err">${esc(e)}</div>`))
-  box.innerHTML = pls.map(p => `
-    <div class="card pl">
-      <div class="head" onclick="showPlaylist('${p.spotify_id}')">
-        ${mosaic(p.covers)}
+  box.innerHTML = pls.map((p, i) => {
+    const nRem = (p.rules?.removed || []).length
+    const lines = [
+      p.from ? `<div>${ic('wand')}<span>À partir de « ${esc(p.from.label)} »</span></div>` : '',
+      p.rules?.rules ? `<div><span class="ok">${ic('shield')}</span><span>Règles respectées${nRem ? ` · ${nRem} titre${nRem > 1 ? 's' : ''} remplacé${nRem > 1 ? 's' : ''}` : ''}</span></div>` : '',
+      (p.musts || []).length ? `<div><span class="star">${ic('starFill')}</span><span>${p.musts.map(m => esc(m.label)).join(', ')}</span></div>` : '',
+      ...(p.warnings || []).map(w => `<div class="warn">${ic('warn')}<span>${esc(w)}</span></div>`),
+    ].filter(Boolean)
+    return `<div class="card pl rise" style="--i:${Math.min(i, 5)}">
+      <div class="head" onclick="showPlaylist('${p.spotify_id}')">${mcover(p.context)}
         <div class="grow"><div class="name">${esc(p.name.split(' — ')[0])}</div>
-          <div class="meta">${mins(p.duration_ms)} min · ${p.count} titres${p.theme_label ? ' · ' + esc(p.theme_label) : ''}</div></div>
-      </div>
-      ${p.from ? `<div class="small row" style="margin-top:6px">${ic('wand')}<span>À partir de « ${esc(p.from.label)} »</span></div>` : ''}
-      ${mixBar(p.mix)}
-      ${famLine(p.families)}
-      ${rulesLine(p.rules)}
-      ${(p.warnings || []).map(w => `<div class="warn">${esc(w)}</div>`).join('')}
-      ${(p.musts || []).length ? `<div class="small muted row" style="margin-top:6px">${ic('star')}<span>${p.musts.map(m => esc(m.label)).join(', ')}</span></div>` : ''}
+          <div class="meta">${mins(p.duration_ms)} min · ${p.count} titres${p.theme_label ? ' · ' + esc(p.theme_label) : ''}</div></div></div>
+      ${mixPhrase(p.mix)}
+      ${lines.length ? `<div class="lines">${lines.join('')}</div>` : ''}
       <div class="actions">
-        <a class="btn small spotify" href="https://open.spotify.com/playlist/${p.spotify_id}" target="_blank" rel="noopener">${ic('play')}Écouter</a>
-        <button class="btn small" onclick="showPlaylist('${p.spotify_id}')">Voir les titres</button>
-        <button class="btn small ghost" onclick="regen('${p.context}')" aria-label="Refaire cette playlist">${ic('refresh')}</button>
+        <a class="btn play" href="https://open.spotify.com/playlist/${p.spotify_id}" target="_blank" rel="noopener" aria-label="Écouter sur Spotify">${ic('play')}</a>
+        <button class="btn outline" onclick="showPlaylist('${p.spotify_id}')">Voir les titres</button>
+        <button class="btn icon push" onclick="regen('${p.context}')" aria-label="Refaire cette playlist">${ic('refresh')}</button>
       </div>
-    </div>`).join('') + (extra.length ? `<div class="card stack">${extra.join('')}</div>` : '') + `
-    <div class="row" style="margin-top:6px">
-      <button class="btn small grow" onclick="startQuestions()">${ic('chat')}Mes réponses</button>
-      <button class="btn small grow" onclick="regenAll()">${ic('refresh')}Tout refaire</button>
+    </div>`
+  }).join('') + (extra.length ? `<div class="card stack">${extra.join('')}</div>` : '') + `
+    <div class="row" style="margin-top:4px">
+      <button class="btn grow" onclick="startQuestions()">${ic('chat')}Mes réponses</button>
+      <button class="btn grow" onclick="regenAll()">${ic('refresh')}Tout refaire</button>
     </div>`
 }
 
-function regen(ctx) { if (confirm('Refaire cette playlist ? Son contenu sera remplacé.')) generate('again', ctx) }
-function regenAll() { if (confirm('Refaire toutes les playlists du jour avec les mêmes réponses ?')) generate('again') }
+async function regen(ctx) { if (await ask('Refaire cette playlist ?', 'Son contenu est remplacé par une nouvelle sélection, avec les mêmes réponses.', { ok: 'Refaire', icon: 'refresh' })) generate('again', ctx) }
+async function regenAll() { if (await ask('Tout refaire ?', 'Toutes les playlists du jour sont recomposées avec les mêmes réponses.', { ok: 'Tout refaire', icon: 'refresh' })) generate('again') }
 
 async function showPlaylist(id) {
-  openSheet('<div class="row"><span class="spinner"></span>Chargement…</div>')
+  openSheet(`<div class="pl-hero"><div class="skel" style="width:200px;height:200px"></div></div>${skeleton(5)}`)
   try {
     const all = await api(`/api/playlists?day=${today()}&detail=1`)
     const p = all.find(x => x.spotify_id === id)
     if (!p) return closeSheet()
     const removed = p.rules?.removed || []
-    openSheet(`<div class="sheet-head">${mosaic(p.covers, 'big')}
-        <div class="grow"><h3>${esc(p.name.split(' — ')[0])}</h3>
-        <div class="small muted">${mins(p.duration_ms)} min · ${p.count} titres${p.theme_label ? ' · ' + esc(p.theme_label) : ''}</div></div></div>
-      ${mixBar(p.mix)}
+    const nRem = removed.length
+    const rules = p.rules?.rules ? `<div class="rules">${ic('shield')}<span>Règles respectées${nRem ? ` · ${nRem} titre${nRem > 1 ? 's' : ''} remplacé${nRem > 1 ? 's' : ''}` : ''}</span></div>` : ''
+    openSheet(`<button class="sheet-close" onclick="closeSheet()" aria-label="Fermer">${ic('chevDown')}</button>
+      <div class="pl-hero">${mcover(p.context)}</div>
+      <div class="pl-title"><h1>${esc(p.name.split(' — ')[0])}</h1>
+        <div class="sub">${p.from ? `À partir de « ${esc(p.from.label)} » · ` : ''}<span class="mono">${mins(p.duration_ms)} min · ${p.count} titres</span></div></div>
+      <div class="pl-bar">
+        <button class="btn icon" onclick="closeSheet();regen('${p.context}')" aria-label="Refaire cette playlist">${ic('refresh')}</button>
+        <button class="btn icon" onclick="$('pl-search').classList.toggle('hidden');$('pl-q').focus()" aria-label="Chercher dans la playlist">${ic('search')}</button>
+        <a class="btn play lg" href="https://open.spotify.com/playlist/${p.spotify_id}" target="_blank" rel="noopener" aria-label="Écouter sur Spotify">${ic('play')}</a>
+      </div>
+      ${mixCard(p, rules)}
       ${famLine(p.families)}
-      ${rulesLine(p.rules)}
-      ${removed.length ? `<div class="info">Retirés car contraires à tes règles : ${removed.map(r => `<b>${esc(r.name)}</b> (${esc(r.artist)}) — ${esc(r.why)}`).join(' · ')}</div>` : ''}
-      <a class="btn block spotify" style="margin:12px 0 6px" href="https://open.spotify.com/playlist/${p.spotify_id}" target="_blank" rel="noopener">${ic('play')}Écouter sur Spotify</a>
-      <p class="small muted" style="margin:10px 0 0">${ic('more')} sur un titre : le retirer d'ici, pour aujourd'hui ou pour de bon — il est remplacé aussitôt.</p>
-      <div class="search" style="margin-top:10px">${ic('search')}<input type="search" id="pl-q" placeholder="Chercher dans la playlist…" oninput="plFilter()"></div>
-      <div id="pl-tracks">${p.tracks.map(t => trackRow(t, true)).join('')}</div>`)
+      ${removed.length ? `<div class="info">${ic('shield')}<span>Retirés car contraires à tes règles : ${removed.map(r => `<b>${esc(r.name)}</b> (${esc(r.artist)}) : ${esc(r.why)}`).join(' · ')}</span></div>` : ''}
+      <div class="search hidden" id="pl-search" style="margin-top:14px">${ic('search')}<input type="search" id="pl-q" placeholder="Chercher dans la playlist…" oninput="plFilter()"></div>
+      <div id="pl-tracks" style="margin-top:8px">${p.tracks.map(t => trackRow(t, true)).join('')}</div>
+      <p class="small faint" style="margin-top:10px">${ic('moreV')} sur un titre : le retirer d'ici, pour aujourd'hui ou pour de bon. Il est remplacé aussitôt.</p>`, ctxTint(p.context))
     S.pl = { id, context: p.context }
   } catch (e) { openSheet(`<p class="err">${esc(e.message)}</p>`) }
 }
 
 function trackRow(t, editable = false) {
-  const why = t.why || []
+  const why = (t.why || [])[0]
+  const w = why ? String(why).replace(/^[^\p{L}\p{N}]+/u, '') : ''
+  const star = (t.why || []).some(x => /Indispensable/.test(x))
   return `<div class="track-wrap" data-id="${t.id}"><div class="track" onclick="showTrack('${t.id}')">
     ${cover(t.cover)}
-    <div class="grow"><div class="tt">${esc(t.name)}</div><div class="ta">${esc((t.artists || []).join(', '))}</div>
-    ${why.length ? `<div class="reasons">${why.map(reasonChip).join('')}</div>` : ''}</div>
-    ${editable ? `<button class="btn small ghost" onclick="event.stopPropagation();plActions('${t.id}')" aria-label="Retirer ce titre">${ic('more')}</button>` : `<span class="chev">${ic('chev')}</span>`}
+    <div class="grow"><div class="tt">${esc(t.name)}</div><div class="ta">${t.cat ? `<span class="dot" style="--dot:${mixDot(t.cat)}"></span>` : ''}${esc((t.artists || []).join(', '))}${w ? ` · ${esc(w)}` : ''}</div></div>
+    ${star ? `<span class="lead-ic">${ic('starFill')}</span>` : ''}
+    ${editable ? `<button class="btn icon" onclick="event.stopPropagation();plActions('${t.id}')" aria-label="Retirer ce titre">${ic('moreV')}</button>` : ''}
   </div><div class="pl-actions hidden"></div></div>`
 }
 
 // Retirer un titre depuis la playlist (remplacé aussitôt par le suivant)
 const PL_ACTIONS = [
-  ['here_possible', 'Pas idéal ici', 'Il pourra revenir dans ce type de playlist, mais rarement.'],
-  ['here_excluded', 'Jamais dans ce type de playlist', 'Il reste proposé ailleurs.'],
+  ['here_possible', 'Moins ici', 'Il pourra revenir dans ce type de playlist, mais rarement.'],
+  ['here_excluded', 'Pas ici', 'Plus jamais dans ce type de playlist ; il reste proposé ailleurs.'],
   ['today', "Pas aujourd'hui", "Écarté pour la journée, rien d'autre ne change."],
   ['never', 'Plus jamais', 'Passe en « Pas pour moi ».'],
 ]
@@ -593,7 +770,7 @@ function plActions(tid) {
   const box = document.querySelector(`#pl-tracks .track-wrap[data-id="${tid}"] .pl-actions`)
   if (!box) return
   document.querySelectorAll('#pl-tracks .pl-actions').forEach(b => { if (b !== box) b.classList.add('hidden') })
-  box.innerHTML = PL_ACTIONS.map(([m, l, d]) => `<button class="pl-act" onclick="plRemove('${tid}','${m}',this)"><b>${l}</b><span>${d}</span></button>`).join('')
+  box.innerHTML = PL_ACTIONS.map(([m, l, d]) => `<button class="chip ${m === 'never' ? 'danger' : ''}" title="${esc(d)}" onclick="plRemove('${tid}','${m}',this)">${l}</button>`).join('')
   box.classList.toggle('hidden')
 }
 // Recherche dans la playlist ouverte (côté app, sans appel serveur)
@@ -685,7 +862,7 @@ function propBar(t) {
   const e = S.lastEdit
   if (!e || !t.liked) return ''
   return `<div class="prop-bar">${ic('wand')}<div class="grow"><div class="small">Appliquer « ${esc(e.label)} » aussi à…</div>
-    <div class="row" style="margin-top:6px"><button class="btn small" onclick="propLoad('album')">l'album</button><button class="btn small" onclick="propLoad('artist')">l'artiste</button><button class="linkish" onclick="S.lastEdit=null;drawTrack()">non merci</button></div>
+    <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="btn small" onclick="propLoad('album')">L'album</button><button class="btn small" onclick="propLoad('artist')">L'artiste</button><button class="linkish" onclick="S.lastEdit=null;drawTrack()">Non merci</button></div>
     <div id="prop-box"></div></div></div>`
 }
 async function propLoad(scope) {
@@ -710,99 +887,129 @@ async function propApply() {
 }
 
 async function showTrack(id, keepScroll = false) {
-  if (!keepScroll) { openSheet('<div class="row"><span class="spinner"></span>Chargement…</div>'); S.lastEdit = null; S.ctxOpen = null }
+  if (!keepScroll) {
+    openSheet(`<div class="th"><div class="skel" style="width:76px;height:76px;border-radius:8px"></div><div class="grow">${skeleton(1)}</div></div>${skeleton(4)}`)
+    S.lastEdit = null; S.traitOpen = null; S.trackTab = S.trackTab || 'ctx'; S.moreOpen = false
+  }
   try {
     const [t, v] = await Promise.all([api(`/api/track/${id}`), getVocab()])
     // Fiche fermée ou autre titre ouvert entre-temps : on n'écrase rien
     if (keepScroll && (S.track?.id !== id || $('sheet').classList.contains('hidden'))) return
+    if (!keepScroll && $('sheet').classList.contains('hidden')) return
     S.track = t
     drawTrack(keepScroll)
+    coverTint(t.cover).then(c => { if (S.track?.id === id) setTint(c) })
   } catch (e) { if (!keepScroll) openSheet(`<p class="err">${esc(e.message)}</p>`); else toast(e.message, true) }
 }
 
 // Relit la fiche sans spinner (après une modification déjà affichée)
 const quietTrack = (id) => showTrack(id, true)
 
+const CTX_GRID = ['focus', 'drive', 'workout', 'chill', 'social', 'party', 'morning']
+const LEVEL_WORD = { ideal: 'Idéal', ok: 'Possible', no: 'Exclu' }
 function drawTrack(keepScroll = true) {
   const prevScroll = $('sheet').scrollTop
   const t = S.track, v = S.vocab, id = t.id
-  {
-    const f = t.features || {}
-    const st = t.statuses || {}
-    const origin = t.liked ? `${ic('heart')}<span>Dans tes likes depuis le ${dateFr(t.added_at)}</span>` : t.discovery ? `${ic('sparkle')}<span>Découverte${t.discovery.reason ? ' — ' + esc(t.discovery.reason) : ''}</span>` : `${ic('info')}<span>Hors de ta bibliothèque</span>`
-    const scopes = [['track', id, t.name], ['album', t.album_id, t.album], ['artist', t.artist_ids?.[0], t.artists?.[0]]]
-    const prioRows = scopes.filter(([, iid]) => iid).map(([sc, iid, lbl]) => `
-      <div class="list-item" onclick="pickStatus('${sc}','${iid}',${jsAttr(lbl)},'${id}')">
-        <div class="grow"><div class="type">${SCOPE_FR[sc]}</div><div class="lbl">${esc(lbl || '')}</div></div>
-        <span class="status-pill ${st[sc] || 'normal'}">${ic(STATUS_ICON[st[sc] || 'normal'])}${STATUS_WORD[st[sc] || 'normal']}</span><span class="chev">${ic('chev')}</span></div>`).join('')
-    const ctxs = t.contexts || []
-    const ctxChips = ctxs.map(c => `<button class="chip ctx ${c.level}${c.human ? ' mine-chip' : ''}${S.ctxOpen === c.id ? ' open' : ''}" onclick="S.ctxOpen=S.ctxOpen==='${c.id}'?null:'${c.id}';drawTrack()">${c.level !== 'no' ? ic('check') : ''}${esc(CTX_FR[c.id] || c.label)}${CTX_LEVEL[c.level] ? `<small>${CTX_LEVEL[c.level]}</small>` : ''}</button>`).join('')
-    const oc = ctxs.find(c => c.id === S.ctxOpen)
-    const ctxChooser = oc ? `<div class="ctx-choose"><div class="small"><b>${esc(CTX_FR[oc.id] || oc.label)}</b> — ${oc.human ? 'réglé par toi' : "avis de l'IA"}</div>
-      <div class="seg">${[[3, 'Idéal'], [2, 'Possible'], [0, 'Exclu']].map(([v, l]) => `<button class="${oc.human && LEVEL_OF[v] === oc.level ? 'on' : ''}" onclick="setCtx('${id}','${oc.id}',${v})">${l}</button>`).join('')}</div>
-      ${oc.human ? `<button class="linkish" onclick="setCtx('${id}','${oc.id}',null)">Laisser l'IA décider</button>` : ''}</div>` : ''
-    const humanCtx = ctxs.filter(c => c.human)
-    const fam = f.family
-    const traitRows = TRAITS.filter(tr => f[tr.k] && f[tr.k].value !== null && f[tr.k].value !== undefined).map(tr => {
-      const m = f[tr.k]
-      const i = tr.vals.findIndex(x => String(x) === String(m.value))
-      const mine = m.source !== 'ai' && m.source !== 'audio'
-      const word = (x) => { const j = tr.vals.findIndex(y => String(y) === String(x)); return tr.words[j] ?? x }
-      const heard = m.audio_value !== undefined && m.audio_value !== null
-      const both = heard ? `<div class="small muted both">IA : ${esc(word(m.ai_value))} · écoute : ${esc(word(m.audio_value))}</div>` : ''
-      return `<div class="trait" id="trait-${tr.k}">
-        <div class="top" onclick="toggleTrait('${tr.k}')"><span class="k">${tr.label}</span>
-          <span class="v">${esc(tr.words[i] ?? m.value)}${mine ? '<span class="mine">modifié par toi</span>' : m.source === 'audio' ? '<span class="mine audio">entendu</span>' : ''} <span class="chev">${ic('chev')}</span></span></div>
-        ${tr.scale ? `<div class="scale">${tr.vals.map((_, j) => `<i class="${j <= i ? 'on' : ''}"></i>`).join('')}</div>` : ''}
-        <div class="choices hidden">${both}${tr.vals.map((x, j) => `<button class="chip ${j === i ? 'on' : ''}" onclick="setFeature('${id}','${tr.k}',${JSON.stringify(x).replace(/"/g, '&quot;')})">${tr.words[j]}</button>`).join('')}
-          ${mine ? `<button class="linkish" onclick="resetFeature('${id}','${tr.k}')">revenir à l'avis de l'IA</button>` : ''}</div>
-      </div>`
+  const f = t.features || {}
+  const st = t.statuses || {}
+  const n = (t.plays || []).length
+  const origin = t.liked ? `${ic('heartFill')}<span>Liké le ${dateFr(t.added_at, { day: 'numeric', month: 'short', year: new Date(t.added_at).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' })}${n ? ` · ${n} écoute${n > 1 ? 's' : ''}` : ''}</span>`
+    : t.discovery ? `${ic('sparkle')}<span>Découverte${t.discovery.reason ? ' · ' + esc(t.discovery.reason) : ''}</span>` : `<span>Hors de ta bibliothèque${n ? ` · ${n} écoute${n > 1 ? 's' : ''}` : ''}</span>`
+  const scopes = [['track', id, t.name, 'Titre'], ['album', t.album_id, t.album, 'Album'], ['artist', t.artist_ids?.[0], t.artists?.[0], 'Artiste']]
+  const tiles = scopes.filter(([, iid]) => iid).map(([sc, iid, lbl, word]) => {
+    const s = st[sc] || 'normal'
+    return `<button class="tap" onclick="pickStatus('${sc}','${iid}',${jsAttr(lbl)},'${id}')" aria-label="${word} : ${STATUS_WORD[s]}"><span class="label">${word}</span><span class="v st-${s}">${STATUS_WORD[s]}</span></button>`
+  }).join('')
+  const tab = S.trackTab || 'ctx'
+  const playing = _pvId === id && _pv && !_pv.paused
+  const more = S.moreOpen ? `<div class="t-more">
+      ${t.features ? `<button class="btn block" onclick="openRadio({id:'${id}',label:${jsAttr(t.name)}})">${ic('radio')}Radio à partir de ce titre</button>` : ''}
+      ${t.features ? `<button class="btn block" onclick="seedPlaylist('${id}',${jsAttr(t.name + ' — ' + (t.artists[0] || ''))})">${ic('wand')}Une playlist du jour à partir de ce titre</button>` : ''}
+      ${t.audio ? `<button class="btn block pv" data-pv="${id}" data-l="Écouter l'extrait (30 s)" onclick="togglePreview('${id}')">${ic(playing ? 'pause' : 'play')}${playing ? 'Pause' : "Écouter l'extrait (30 s)"}</button>` : ''}
+    </div>` : ''
+  let pane = ''
+  if (tab === 'ctx') {
+    const ctxs = Object.fromEntries((t.contexts || []).map(c => [c.id, c]))
+    const cells = CTX_GRID.filter(c => ctxs[c]).map(c => {
+      const x = ctxs[c]
+      return `<button class="ctx-cell ${x.level} ${x.human ? 'human' : ''}" style="${ctxVars(c)}" onclick="cycleCtx('${id}','${c}')">
+        <span class="sq"></span><span class="grow"><span class="nm">${esc(CTX_FR[c] || x.label)}</span><span class="lv">${LEVEL_WORD[x.level]}${x.human ? '' : ' · IA'}</span></span></button>`
     }).join('')
-    const famRow = fam ? `<div class="trait" id="trait-family">
-        <div class="top" onclick="toggleTrait('family')"><span class="k">Genre</span>
-        <span class="v">${esc(v.family_fr[fam.value] || fam.value)}${f.subgenre?.value && f.subgenre.value.toLowerCase() !== fam.value && f.subgenre.value.toLowerCase() !== (v.family_fr[fam.value] || '').toLowerCase() ? ` <span class="muted small">(${esc(f.subgenre.value)})</span>` : ''}${fam.source !== 'ai' ? '<span class="mine">modifié par toi</span>' : ''} <span class="chev">${ic('chev')}</span></span></div>
-        <div class="choices hidden">${v.families.map(x => `<button class="chip ${x === fam.value ? 'on' : ''}" onclick="setFeature('${id}','family','${x}')">${esc(v.family_fr[x] || x)}</button>`).join('')}
-        ${fam.source !== 'ai' ? `<button class="linkish" onclick="resetFeature('${id}','family')">revenir à l'avis de l'IA</button>` : ''}</div></div>` : ''
+    const human = (t.contexts || []).filter(c => c.human)
+    pane = cells ? `<div class="ctx-grid">${cells}${human.length ? `<button class="ctx-cell reset" onclick="resetCtx('${id}',${jsAttr(human.map(c => c.id).join(','))})">${ic('sparkle')}Tout à l'IA</button>` : ''}</div>
+      <p class="note">Touche un moment pour passer d'Idéal à Possible, Exclu, puis Auto (l'avis de l'IA). Ta correction prime toujours.</p>` : '<p class="muted small">Pas encore analysé.</p>'
+  } else if (tab === 'profile') {
+    const fam = f.family
+    const gauge = (k, label, word, m, scaleN, scaleV, wide = false) => {
+      const mine = m && m.source !== 'ai' && m.source !== 'audio'
+      return `<button class="gauge ${wide ? 'wide' : ''} ${S.traitOpen === k ? 'open' : ''}" onclick="toggleTrait('${k}')"><span class="k"><span>${label}</span>${mine ? '<span class="mine">toi</span>' : m?.source === 'audio' ? '<span class="mine audio">entendu</span>' : ''}</span>
+        <span class="v">${word}</span>${scaleN ? `<span class="scale">${Array.from({ length: scaleN }, (_, j) => `<i class="${j < scaleV ? 'on' : ''}"></i>`).join('')}</span>` : ''}</button>`
+    }
+    const famWord = fam ? `${esc(v.family_fr[fam.value] || fam.value)}${f.subgenre?.value && f.subgenre.value.toLowerCase() !== fam.value && f.subgenre.value.toLowerCase() !== (v.family_fr[fam.value] || '').toLowerCase() ? ` <small>${esc(f.subgenre.value)}</small>` : ''}` : ''
+    const cells = TRAITS.filter(tr => f[tr.k] && f[tr.k].value !== null && f[tr.k].value !== undefined).map(tr => {
+      const m = f[tr.k], i = tr.vals.findIndex(x => String(x) === String(m.value))
+      return gauge(tr.k, tr.label, esc(tr.words[i] ?? m.value), m, tr.scale ? tr.vals.length : 0, i + 1)
+    })
+    let chooser = ''
+    const ok = S.traitOpen
+    if (ok === 'family' && fam) {
+      chooser = `<div class="chooser"><div class="chips">${v.families.map(x => `<button class="chip ${x === fam.value ? 'on' : ''}" onclick="setFeature('${id}','family','${x}')">${esc(v.family_fr[x] || x)}</button>`).join('')}</div>
+        ${fam.source !== 'ai' ? `<button class="linkish" onclick="resetFeature('${id}','family')">Revenir à l'avis de l'IA</button>` : ''}</div>`
+    } else if (ok) {
+      const tr = TRAITS.find(x => x.k === ok), m = f[ok]
+      if (tr && m) {
+        const word = (x) => { const j = tr.vals.findIndex(y => String(y) === String(x)); return tr.words[j] ?? x }
+        const heard = m.audio_value !== undefined && m.audio_value !== null
+        chooser = `<div class="chooser">${heard ? `<div class="both">IA : ${esc(word(m.ai_value))} · écoute : ${esc(word(m.audio_value))}</div>` : ''}
+          <div class="chips">${tr.vals.map((x, j) => `<button class="chip ${String(x) === String(m.value) ? 'on' : ''}" onclick="setFeature('${id}','${tr.k}',${JSON.stringify(x).replace(/"/g, '&quot;')})">${tr.words[j]}</button>`).join('')}</div>
+          ${m.source !== 'ai' && m.source !== 'audio' ? `<button class="linkish" onclick="resetFeature('${id}','${tr.k}')">Revenir à l'avis de l'IA</button>` : ''}</div>`
+      }
+    }
+    // Le sélecteur s'ouvre juste sous la ligne de la jauge touchée
+    const items = [...(fam ? [['family', gauge('family', 'Genre', famWord, fam, 0, 0, true), true]] : []),
+      ...TRAITS.filter(tr => f[tr.k] && f[tr.k].value != null).map((tr, i) => [tr.k, cells[i], false])]
+    let html = '', row = []
+    const flush = () => { html += row.map(x => x[1]).join(''); if (chooser && row.some(x => x[0] === ok)) html += `<div style="grid-column:1/-1">${chooser}</div>`; row = [] }
+    items.forEach(it => { if (it[2]) { flush(); row = [it]; flush() } else { row.push(it); if (row.length === 2) flush() } })
+    flush()
+    const all = items
     const moods = (f.moods?.value || []).filter(m => MOODS[m])
-    const reviewBar = t.liked || t.discovery ? (t.reviewed
-      ? `<div class="reviewed-bar on">${ic('badge')}<span class="grow">Fiche vérifiée par toi</span><button class="linkish" onclick="setReviewed('${id}',false)">retirer</button></div>`
-      : `<button class="reviewed-bar" onclick="setReviewed('${id}',true)">${ic('badge')}<span class="grow">Tout est juste ? Marquer la fiche comme vérifiée</span></button>`) : ''
-    openSheet(`
-      <div class="sheet-head">${t.cover ? `<img class="cover" src="${esc(t.cover)}" alt="">` : `<div class="cover">${ic('note')}</div>`}
-        <div class="grow"><h3>${esc(t.name)}${t.reviewed ? `<span class="rv" title="Vérifiée">${ic('badge')}</span>` : ''}</h3><div class="muted small">${esc(t.artists.join(', '))}</div><div class="muted small">${esc(t.album || '')}</div></div></div>
-      <div class="lead row">${origin}</div>
-      ${(t.why || []).length ? `<div class="reasons">${t.why.map(reasonChip).join('')}</div>` : ''}
-      ${t.blocked ? `<div class="warn">Ce titre n'est jamais proposé : tu l'as marqué « Pas pour moi ».</div>` : ''}
-      <a class="btn block spotify" style="margin-top:14px" href="https://open.spotify.com/track/${id}" target="_blank" rel="noopener">${ic('play')}Écouter sur Spotify</a>
-      ${t.features ? `<button class="btn block" style="margin-top:8px" onclick="openRadio({id:'${id}',label:${jsAttr(t.name)}})">${ic('radio')}Radio à partir de ce titre</button>` : ''}
-      ${t.features ? `<button class="btn block" style="margin-top:8px" onclick="seedPlaylist('${id}',${jsAttr(t.name + ' — ' + (t.artists[0] || ''))})">${ic('wand')}Une playlist du jour à partir de ce titre</button>` : ''}
-      ${reviewBar}
-      ${propBar(t)}
-
-      <h3>Ton avis</h3>
-      <div class="card prio-rows" style="margin:0;padding:4px 14px">${prioRows}</div>
-
-      <h3>Convient pour</h3>
-      ${ctxChips ? `<div class="chips">${ctxChips}</div>${ctxChooser}
-      <div class="info">Pas une liste figée : chaque jour je compose selon tes réponses. Un titre « idéal » passe en priorité, un titre « possible » peut aussi entrer, seules les situations barrées lui sont fermées. Touche une situation pour la régler.${humanCtx.length > 1 ? ` <button class="linkish" onclick="resetCtx('${id}',${jsAttr(humanCtx.map(c => c.id).join(','))})">Tout laisser à l'IA</button>` : ''}</div>` : '<p class="muted small">Pas encore analysé.</p>'}
-
-      <h3>Son profil</h3>
-      ${famRow || traitRows ? `<div class="card" style="margin:0;padding:4px 14px">${famRow}${traitRows}</div>
-        ${moods.length ? `<div class="moods"><span class="k">Ambiance</span>${moods.map(m => `<button class="chip static" onclick="moodInfo('${m}')">${MOODS[m][0]}</button>`).join('')}</div><div id="mood-info" class="info hidden"></div>` : ''}
-        <div class="info">${t.audio ? "Estimé par l'IA et par l'écoute d'un extrait de 30 s : l'écoute décide pour la voix, l'énergie, la danse et le rythme quand l'IA connaît mal le titre (« entendu »)." : "Estimé par l'IA (pas encore écouté)."} Si quelque chose sonne faux, touche la ligne pour corriger : ton avis prime toujours.</div>
-        ${t.audio ? `<button class="btn block pv" style="margin-top:8px" data-pv="${id}" data-l="Écouter l'extrait (30 s)" onclick="togglePreview('${id}')">${ic(_pvId === id && _pv && !_pv.paused ? 'pause' : 'play')}${_pvId === id && _pv && !_pv.paused ? 'Pause' : "Écouter l'extrait (30 s)"}</button>` : ''}` : '<p class="muted small">Pas encore analysé.</p>'}
-
-      <h3>Historique</h3>
-      <p class="small muted">${historyLine(t)}</p>`)
-    if (keepScroll) $('sheet').scrollTop = prevScroll
+    pane = all.length ? `<div class="gauges">${html}</div>
+      ${moods.length ? `<div class="moods"><span class="label">Ambiance</span>${moods.map(m => `<button class="chip static" onclick="moodInfo('${m}')">${MOODS[m][0]}</button>`).join('')}</div><div id="mood-info" class="info hidden"></div>` : ''}
+      <p class="note">${t.audio ? "Estimé par l'IA et par l'écoute d'un extrait de 30 s : « entendu » = l'écoute a décidé, parce que l'IA connaît mal le titre." : "Estimé par l'IA."} Touche une jauge pour corriger : ton avis prime toujours.</p>` : '<p class="muted small">Pas encore analysé.</p>'
+  } else {
+    pane = `<div class="hist"><p>${historyLine(t)}</p></div>`
   }
+  openSheet(`
+    <div class="th">${t.cover ? `<img class="cover" src="${esc(t.cover)}" alt="">` : `<div class="cover">${ic('note')}</div>`}
+      <div class="grow"><h1>${esc(t.name)}</h1><div class="by"><b>${esc(t.artists.join(', '))}</b>${t.album ? ' · ' + esc(t.album) : ''}</div><div class="origin">${origin}</div></div></div>
+    <div class="t-actions">
+      <a class="btn spotify" href="https://open.spotify.com/track/${id}" target="_blank" rel="noopener">${ic('play')}Écouter sur Spotify</a>
+      ${t.liked || t.discovery ? `<button class="btn round outline ${t.reviewed ? 'on' : ''}" onclick="setReviewed('${id}',${!t.reviewed})" aria-pressed="${!!t.reviewed}" aria-label="${t.reviewed ? 'Fiche vérifiée (retirer)' : 'Marquer la fiche comme vérifiée'}">${ic('badge')}</button>` : ''}
+      <button class="btn round outline" onclick="S.moreOpen=!S.moreOpen;drawTrack()" aria-label="Plus d'actions" aria-expanded="${!!S.moreOpen}">${ic('more')}</button>
+    </div>
+    ${more}
+    ${t.blocked ? `<div class="warn" style="margin-top:12px">${ic('ban')}Jamais proposé : tu l'as marqué « Pas pour moi ».</div>` : ''}
+    <div class="tiles3">${tiles}</div>
+    ${propBar(t)}
+    <div class="segmented" role="tablist">${[['ctx', 'Convient pour'], ['profile', 'Profil'], ['hist', 'Historique']].map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" onclick="trackTab('${k}')">${l}</button>`).join('')}</div>
+    <div class="pane" ${keepScroll ? 'style="animation:none"' : ''}>${pane}</div>`, $('sheet').style.getPropertyValue('--tint') || null)
+  if (keepScroll) $('sheet').scrollTop = prevScroll
+}
+function trackTab(k) { S.trackTab = k; S.traitOpen = null; drawTrack(); const p = document.querySelector('#sheet .pane'); if (p) { p.style.animation = 'none'; void p.offsetWidth; p.style.animation = '' } }
+// Idéal → Possible → Exclu → Auto (avis de l'IA)
+function cycleCtx(id, ctx) {
+  const c = (S.track.contexts || []).find(x => x.id === ctx)
+  if (!c) return
+  const next = !c.human ? 3 : c.level === 'ideal' ? 2 : c.level === 'ok' ? 0 : null
+  setCtx(id, ctx, next)
 }
 
 // Ajoute le titre à l'intention du jour : la playlist qui lui va le mieux est
 // refaite en partant de lui (ou la journée démarre, si rien n'est encore généré)
-function seedPlaylist(id, label) {
+async function seedPlaylist(id, label) {
   const has = !!S.status?.generation?.summary
-  if (!confirm(has ? `Refaire la playlist du jour qui lui va le mieux, en partant de « ${label} » ?` : `Générer les playlists du jour, l'une partant de « ${label} » ?`)) return
+  if (!await ask(has ? 'Partir de ce titre ?' : 'Générer à partir de ce titre ?', has ? `La playlist du jour qui lui va le mieux est refaite en partant de « ${label} ».` : `Les playlists du jour sont générées, l'une partant de « ${label} ».`, { ok: has ? 'Refaire la playlist' : 'Générer', icon: 'wand' })) return
   closeSheet()
   generate('seed', null, { kind: 'track', id, label })
 }
@@ -814,8 +1021,8 @@ function moodInfo(m) {
 }
 
 function toggleTrait(k) {
-  const el = document.querySelector(`#trait-${k} .choices`)
-  if (el) el.classList.toggle('hidden')
+  S.traitOpen = S.traitOpen === k ? null : k
+  drawTrack()
 }
 
 // Corrections de la fiche : affichées tout de suite, enregistrées ensuite,
@@ -864,7 +1071,7 @@ function markLibReviewed(id, on = true) {
 }
 function setReviewed(id, on) {
   optimistic(t => { t.reviewed = on }, () => api(`/api/track/${id}/review`, { method: on ? 'PUT' : 'DELETE' }),
-    () => { markLibReviewed(id, on); toast(on ? 'Fiche marquée comme vérifiée' : 'Marque retirée') })
+    () => { markLibReviewed(id, on); toast(on ? 'Fiche marquée comme vérifiée' : 'Marque retirée', false, () => setReviewed(id, !on)) })
 }
 
 const LEVEL_DESC = {
@@ -879,11 +1086,13 @@ function pickStatus(scope, itemId, label, back = null) {
   const fromTrack = back && S.track?.id === back
   const cur = fromTrack ? S.track.statuses?.[scope] : S.statusOf[`${scope}:${itemId}`]
   S.returnTo = back
-  openSheet(`<div class="type">${SCOPE_FR[scope]}</div><h3 style="margin:2px 0 0">${esc(label)}</h3>
-    <div class="levels">${STATUS_ORDER.map(k => `<button class="level ${k} ${k === (cur || 'normal') ? 'on' : ''}" onclick="setStatus('${scope}','${itemId}','${k}',${jsAttr(label)})">
-      <span class="e">${ic(STATUS_ICON[k])}</span><span class="grow"><div class="t">${STATUS_WORD[k]}</div><div class="d">${LEVEL_DESC[k]}</div></span></button>`).join('')}</div>
-    ${scope !== 'track' ? `<p class="muted small" style="margin-top:12px">S'applique à tous ses titres, sauf ceux que tu as réglés un par un.</p>
-      <h3>Dans tes likes</h3><div id="item-tracks"><span class="spinner"></span></div>` : ''}`)
+  const cov = fromTrack && scope !== 'artist' ? S.track.cover : null
+  openSheet(`${fromTrack ? `<button class="back-pill" onclick="showTrack('${back}')">${ic('back')}Fiche du titre</button>` : ''}
+    <div class="st-head">${cov ? `<img class="cover" src="${esc(cov)}" alt="">` : ''}<div class="grow"><div class="label">${SCOPE_FR[scope]}</div><h2>${esc(label)}</h2></div></div>
+    <div class="levels">${STATUS_ORDER.map(k => `<button class="level ${k} ${k === (cur || 'normal') ? 'on' : ''}" aria-pressed="${k === (cur || 'normal')}" onclick="setStatus('${scope}','${itemId}','${k}',${jsAttr(label)})">
+      <span class="e">${ic(STATUS_ICON[k])}</span><span class="grow"><div class="t">${STATUS_WORD[k]}</div><div class="d">${LEVEL_DESC[k]}</div></span><span class="ck">${ic('check')}</span></button>`).join('')}</div>
+    <p class="small muted" style="margin-top:16px">${scope === 'track' ? "Le plus précis l'emporte : titre, puis album, puis artiste." : "S'applique à tous ses titres, sauf ceux que tu as réglés un par un."}</p>
+    ${scope !== 'track' ? `<h2>Dans tes likes</h2><div id="item-tracks">${skeleton(3)}</div>` : ''}`, fromTrack ? ($('sheet').style.getPropertyValue('--tint') || null) : null)
   if (scope !== 'track') loadItemTracks(scope, itemId)
 }
 
@@ -892,23 +1101,24 @@ async function loadItemTracks(scope, id) {
     const r = await api(`/api/browse?kind=track&${scope}=${encodeURIComponent(id)}`)
     const box = $('item-tracks')
     if (!box) return
-    box.innerHTML = r.items.length ? `<div class="card" style="padding:4px 14px;margin:0">${r.items.map(libTrackRow).join('')}</div>` : '<p class="muted small">Aucun titre liké.</p>'
+    box.innerHTML = r.items.length ? `<div class="list">${r.items.map(libTrackRow).join('')}</div>` : '<p class="muted small">Aucun titre liké.</p>'
   } catch {}
 }
 
 async function setStatus(scope, itemId, status, label) {
   const back = S.returnTo
+  const prev = S.statusOf[`${scope}:${itemId}`] || (back && S.track?.id === back ? S.track.statuses?.[scope] : null) || 'normal'
+  document.querySelectorAll('#sheet .level').forEach(b => { const on = b.classList.contains(status); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on) })
   const done = async () => {
-    toast(`${label} : ${STATUS_WORD[status]}`)
+    toast(`${label} : ${STATUS_WORD[status]}`, false, prev !== status ? () => { S.returnTo = back; setStatus(scope, itemId, prev, label) } : null)
     S.statusOf[`${scope}:${itemId}`] = status
     const it = S.lib.items.find(i => i.id === itemId)
     if (it) it.status = status
     if (back && S.track?.id === back) {
       S.track.statuses = { ...(S.track.statuses || {}), [scope]: status }
       if (scope === 'track') S.track.reviewed = true
-      drawTrack(false)
-      quietTrack(back)
-    } else if (back) showTrack(back); else closeSheet()
+      setTimeout(() => { if (S.track?.id === back) { drawTrack(false); quietTrack(back) } }, 350)
+    } else if (back) setTimeout(() => showTrack(back), 350); else setTimeout(closeSheet, 350)
     if (S.screen === 'library') drawLibList()
   }
   try {
@@ -931,15 +1141,15 @@ const TYPE_PLURAL = { track: 'titres', artist: 'artistes', album: 'albums' }
 
 function renderLibrary() {
   const el = $('screen-library')
-  el.innerHTML = `<h2>Mes goûts</h2>
-    <div class="tabs" id="lib-tabs">${LIB_TABS.map(([k, l]) => `<button class="${S.lib.tab === k ? 'on' : ''}" onclick="libTab('${k}')">${l}</button>`).join('')}</div>
+  el.innerHTML = `<h1>Mes goûts</h1>
+    <div class="tabs" id="lib-tabs" role="tablist">${LIB_TABS.map(([k, l]) => `<button role="tab" aria-selected="${S.lib.tab === k}" class="${S.lib.tab === k ? 'on' : ''}" onclick="libTab('${k}')">${l}</button>`).join('')}</div>
     <div id="lib-body"></div>`
   renderLibBody()
 }
 
 function libTab(k) {
   S.lib = { ...S.lib, tab: k, filter: 'all', q: '', items: [], total: 0 }
-  document.querySelectorAll('#lib-tabs button').forEach((b, i) => b.classList.toggle('on', LIB_TABS[i][0] === k))
+  document.querySelectorAll('#lib-tabs button').forEach((b, i) => { const on = LIB_TABS[i][0] === k; b.classList.toggle('on', on); b.setAttribute('aria-selected', on) })
   renderLibBody()
 }
 
@@ -950,12 +1160,25 @@ function renderLibBody() {
   if (S.lib.tab === 'deep') return renderSuggestions(box)
   if (S.lib.tab === 'judge') return renderJudge(box)
   const k = S.lib.tab
-  const filters = [['all', 'Tout', null], ['must', 'Indispensables', 'star'], ['favorite', "J'adore", 'heart'], ['deepen', 'À explorer', 'compass'], ['avoid', 'Pas pour moi', 'ban']]
-  if (k === 'track') filters.push(['todo', 'À vérifier', null], ['reviewed', 'Vérifiés', 'badge'])
+  const filters = [['all', 'Tous'], ['must', 'Indispensables'], ['favorite', "J'adore"], ['deepen', 'À explorer'], ['avoid', 'Pas pour moi']]
+  if (k === 'track') filters.splice(1, 0, ['todo', 'À vérifier'], ['reviewed', 'Vérifiés'])
   box.innerHTML = `<div class="search">${ic('search')}<input type="search" id="lib-q" placeholder="Filtrer mes ${TYPE_PLURAL[k]}…" value="${esc(S.lib.q)}" oninput="debouncedBrowse()"></div>
-    <div class="filters">${filters.map(([f, l, i]) => `<button class="chip ${S.lib.filter === f ? 'on' : ''}" onclick="libFilter('${f}')">${i ? ic(i) : ''}${l}</button>`).join('')}</div>
-    <div id="lib-list"><div class="row" style="margin-top:16px"><span class="spinner"></span></div></div>`
+    <div class="filters" style="margin-top:12px">${filters.map(([f, l]) => `<button class="chip filter ${S.lib.filter === f ? 'on' : ''}" aria-pressed="${S.lib.filter === f}" onclick="libFilter('${f}')">${l}</button>`).join('')}</div>
+    ${k === 'track' && S.lib.filter === 'all' && !S.lib.q ? '<div id="lib-progress"></div>' : ''}
+    <div id="lib-list">${skeleton(6)}</div>`
   browse(true)
+  if (k === 'track' && S.lib.filter === 'all') libProgress()
+}
+// Carte de progression : fiches vérifiées par toi
+async function libProgress() {
+  const h = S.home || await api(`/api/home?day=${today()}`).catch(() => null)
+  const box = $('lib-progress'), c = S.status?.counts || {}
+  if (!box || !h || !c.liked) return
+  const n = h.reviewed || 0, tot = c.liked, pct = Math.min(1, n / tot)
+  const C = 2 * Math.PI * 20
+  box.innerHTML = `<div class="progress-card"><span class="ring"><svg class="r" viewBox="0 0 46 46"><circle cx="23" cy="23" r="20" fill="none" stroke="var(--surface-3)" stroke-width="4"/><circle cx="23" cy="23" r="20" fill="none" stroke="var(--accent)" stroke-width="4" stroke-linecap="round" stroke-dasharray="${C * pct} ${C}"/></svg>${ic('badge')}</span>
+    <div class="grow"><b><span class="mono">${n}</span> fiche${n > 1 ? 's' : ''} vérifiée${n > 1 ? 's' : ''} sur <span class="mono">${tot}</span></b><div class="muted">Ouvre un titre et touche ${ic('badge')} quand tout est juste : je lui fais davantage confiance.</div></div>
+    <button class="btn round" style="background:var(--text);color:var(--bg)" onclick="libFilter('todo')" aria-label="Voir les fiches à vérifier">${ic('chev')}</button></div>`
 }
 
 function libFilter(f) { S.lib.filter = f; renderLibBody() }
@@ -975,9 +1198,11 @@ async function browse(reset) {
   drawLibList()
 }
 
+// Pas d'icône à droite : le statut s'écrit en couleur dans la sous-ligne (s'il
+// n'est pas « Normal »), suivi de « vérifiée »
+const statusText = (st, reviewed) => `${st && st !== 'normal' ? ` · <span class="st st-${st}">${STATUS_WORD[st]}</span>` : ''}${reviewed ? ' · <span class="vf">vérifiée</span>' : ''}`
 const libTrackRow = (i) => `<div class="track" onclick="showTrack('${i.id}')">${cover(i.cover)}
-  <div class="grow"><div class="tt">${esc(i.name)}${i.reviewed ? `<span class="rv">${ic('badge')}</span>` : ''}</div><div class="ta">${esc(i.sub)}</div></div>
-  ${statusPill(i.status)}<span class="chev">${ic('chev')}</span></div>`
+  <div class="grow"><div class="tt">${esc(i.name)}</div><div class="ta">${esc(i.sub)}${statusText(i.status, i.reviewed)}</div></div></div>`
 
 function drawLibList() {
   const box = $('lib-list')
@@ -994,69 +1219,66 @@ function drawLibList() {
     return
   }
   const row = (i) => k === 'track' ? libTrackRow(i) : `<div class="track" onclick="pickStatus('${k}','${i.id}',${jsAttr(i.name)})">${cover(i.cover, k === 'artist')}
-      <div class="grow"><div class="tt">${esc(i.name)}</div><div class="ta">${i.n} titre${i.n > 1 ? 's' : ''} liké${i.n > 1 ? 's' : ''}${i.sub ? ' · ' + esc(i.sub) : ''}</div></div>
-      ${statusPill(i.status)}<span class="chev">${ic('chev')}</span></div>`
-  box.innerHTML = `<p class="small muted" style="margin:4px 0 8px">${sentence}${k === 'track' && S.lib.filter === 'all' && !S.lib.q ? ` · <span class="rv-inline">${ic('badge')}</span> = fiche vérifiée` : ''}</p>
-    <div class="card" style="padding:4px 14px;margin:0">${items.map(row).join('')}</div>
-    ${items.length < S.lib.total ? `<button class="btn block" style="margin-top:10px" onclick="this.disabled=true;browse(false)">Voir plus (${S.lib.total - items.length})</button>` : ''}`
+      <div class="grow"><div class="tt">${esc(i.name)}</div><div class="ta">${i.n} titre${i.n > 1 ? 's' : ''} liké${i.n > 1 ? 's' : ''}${i.sub ? ' · ' + esc(i.sub) : ''}${statusText(i.status)}</div></div></div>`
+  box.innerHTML = `<p class="lib-sentence">${sentence}</p>
+    <div class="list">${items.map((it, j) => j < 6 ? row(it).replace('class="track"', `class="track rise" style="--i:${j}"`) : row(it)).join('')}</div>
+    ${items.length < S.lib.total ? `<div class="center" style="margin-top:12px"><button class="btn outline" onclick="this.disabled=true;browse(false)">Voir plus</button></div>` : ''}`
 }
 
 async function renderDiscovery(box) {
-  box.innerHTML = '<div class="row" style="margin-top:16px"><span class="spinner"></span></div>'
+  box.innerHTML = skeleton(5)
   let d
   try { d = await api('/api/discovery') } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; return }
   const waiting = d.items.filter(i => i.status === 'active')
   const adopted = d.counts.filter(c => c.status === 'adopted').reduce((a, c) => a + c.n, 0)
   const recent = d.recent || []
-  box.innerHTML = `<div class="info" style="margin-top:4px">${ic('info')} Les découvertes ne sont pas une liste figée : à chaque génération, si une playlist manque de nouveautés dans <i>son</i> style et <i>sa</i> situation, je pars en chercher qui lui vont, d'après les artistes que tu aimes dans ce style.${adopted ? ` Tu en as déjà liké ${adopted}.` : ''}</div>
-    <div class="section-title"><h3>${ic('sparkle')}Proposées récemment</h3><span class="n">${recent.length}</span></div>
-    ${recent.length ? `<div class="card" style="padding:4px 14px;margin:0">${recent.map(i => `
+  box.innerHTML = `<div class="info" style="margin-top:0">${ic('sparkle')}<span>Les découvertes ne sont pas une liste figée : à chaque génération, si une playlist manque de nouveautés dans <i>son</i> style et <i>son</i> moment, je pars en chercher qui lui vont, d'après les artistes que tu aimes dans ce style.${adopted ? ` Tu en as déjà liké ${adopted}.` : ''}</span></div>
+    <div class="section-title"><h2>Proposées récemment</h2><span class="n mono">${recent.length}</span></div>
+    ${recent.length ? `<div class="list">${recent.map(i => `
       <div class="track" onclick="showTrack('${i.track_id}')">${cover(i.cover)}
-        <div class="grow"><div class="tt">${esc(i.name || i.track_id)}</div><div class="ta">${esc((i.artists || []).join(', '))}</div>
-        <div class="reasons">${i.playlist ? `<span class="reason">${ic('list')}${esc(i.playlist)}</span>` : ''}${i.heard ? `<span class="reason good">${ic('headphones')}écoutée</span>` : ''}${i.status === 'adopted' ? `<span class="reason good">${ic('heart')}likée</span>` : ''}</div></div>
-        <span class="chev">${ic('chev')}</span></div>`).join('')}</div>` : `<div class="card empty">${ic('sparkle', 'big')}Pas encore de découverte proposée.</div>`}
-    <details class="card" style="margin-top:16px"><summary class="row between"><b>En attente</b><span class="muted small">${waiting.length} titres</span></summary>
-      <p class="small muted" style="margin:8px 0">Déjà trouvées, elles attendent une playlist qui leur va. Le ${ic('x')} en retire une.</p>
+        <div class="grow"><div class="tt">${esc(i.name || i.track_id)}</div><div class="ta">${esc((i.artists || []).join(', '))}${i.playlist ? ' · ' + esc(i.playlist) : ''}${i.status === 'adopted' ? ' · <span class="vf">likée</span>' : i.heard ? ' · <span class="vf">écoutée</span>' : ''}</div></div></div>`).join('')}</div>` : `<div class="card empty">${ic('sparkle', 'big')}Pas encore de découverte proposée.</div>`}
+    <details class="card" style="margin-top:20px"><summary>En attente<span class="n">${waiting.length}</span></summary>
+      <p class="small muted" style="margin:8px 0">Déjà trouvées, elles attendent une playlist qui leur va. La croix en retire une.</p>
       ${waiting.slice(0, 60).map(i => `
       <div class="track disc-row"><div onclick="showTrack('${i.track_id}')">${cover(i.cover)}</div>
         <div class="grow" onclick="showTrack('${i.track_id}')"><div class="tt">${esc(i.name || i.track_id)}</div><div class="ta">${esc((i.artists || []).join(', '))}</div>
         ${i.reason ? `<div class="reasons"><span class="reason">${esc(i.reason)}</span></div>` : ''}</div>
-        <button class="btn small ghost" onclick="event.stopPropagation();rejectDisc('${i.track_id}',this)" aria-label="Retirer">${ic('x')}</button></div>`).join('')}
+        <button class="btn icon" onclick="event.stopPropagation();rejectDisc('${i.track_id}',this)" aria-label="Retirer">${ic('x')}</button></div>`).join('')}
     </details>`
 }
 
 // ── À trancher : l'IA et l'écoute de l'extrait ne sont pas d'accord ───────
 const FEAT_FR = { energy: 'Énergie', vocals: 'Voix', danceability: 'Ça danse ?' }
 async function renderJudge(box) {
-  box.innerHTML = '<div class="row" style="margin-top:16px"><span class="spinner"></span></div>'
+  box.innerHTML = skeleton(3, 'card')
   let d
   try { d = await api('/api/arbitrage') } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; return }
   if (S.lib.tab !== 'judge') return
   S.judge = d
   const c = d.calibration || { total: 0, min: 50, features: {} }
   const calib = c.active
-    ? `<div class="card calib"><b>${ic('check')}Calibré sur tes ${c.total} réponses</b>${Object.entries(c.features).map(([k, s]) => `
+    ? `<div class="card calib"><b>${ic('check')} Calibré sur tes ${c.total} réponses</b>${Object.entries(c.features).map(([k, s]) => `
         <div class="row between small"><span>${FEAT_FR[k] || k}</span><span class="muted">IA juste ${Math.round(s.ai * 100)} % · écoute ${Math.round(s.audio * 100)} %${s.winner ? ` → <b>${s.winner === 'audio' ? "l'écoute" : "l'IA"} l'emporte</b>` : ''}</span></div>`).join('')}</div>`
-    : `<div class="calib-bar"><div class="row between small"><span>Calibration</span><span class="muted">${c.total} / ${c.min} réponses</span></div><div class="bar"><i style="width:${Math.min(100, c.total / c.min * 100)}%"></i></div></div>`
-  box.innerHTML = `<div class="info" style="margin-top:4px">${ic('headphones')} Pour ces titres, l'IA et l'écoute d'un extrait de 30 s se contredisent nettement. Écoute, puis touche la bonne valeur : ta réponse corrige le titre et m'apprend à qui faire confiance. Les plus importants (ceux qui tournent le plus) d'abord.</div>
+    : `<div class="calib-bar"><div class="row between small"><span>Calibration</span><span class="mono faint">${c.total} / ${c.min} réponses</span></div><div class="progress" style="--p:${Math.min(100, c.total / c.min * 100)}%"><i></i></div></div>`
+  box.innerHTML = `<div class="info" style="margin-top:0">${ic('headphones')}<span>Pour ces titres, l'IA et l'écoute d'un extrait de 30 s se contredisent nettement. Écoute, puis touche la bonne valeur : ta réponse corrige le titre et m'apprend à qui faire confiance. Ceux qui tournent le plus d'abord.</span></div>
     ${calib}
-    <p class="small muted" style="margin:10px 0 8px">${d.analyzed} titres sur ${d.tracks} écoutés · ${d.total} à trancher</p>
+    <p class="lib-sentence" style="margin-top:14px"><span class="mono">${d.analyzed}</span> titres sur <span class="mono">${d.tracks}</span> écoutés · <span class="mono">${d.total}</span> à trancher</p>
     ${d.items.length ? `<div id="judge-list">${d.items.map(judgeCard).join('')}</div>`
       : `<div class="card empty">${ic('check', 'big')}${d.analyzed ? "Rien à trancher : l'IA et l'écoute sont d'accord." : "Aucun titre n'a encore été analysé à l'écoute."}</div>`}`
 }
 
 function judgeCard(i) {
   return `<div class="card judge" id="jg-${i.id}">
-    <div class="track" style="border:0;padding:0">${cover(i.cover)}
-      <div class="grow" onclick="showTrack('${i.id}')"><div class="tt">${esc(i.name)}</div><div class="ta">${esc(i.artists.join(', '))}${i.ai_known ? '' : ' · <span class="muted">inconnu de l\'IA</span>'}</div></div>
-      <button class="btn small pv" data-pv="${i.id}" onclick="togglePreview('${i.id}')" aria-label="Écouter l'extrait">${ic('play')}</button></div>
+    <div class="track">${cover(i.cover)}
+      <div class="grow" onclick="showTrack('${i.id}')"><div class="tt">${esc(i.name)}</div><div class="ta">${esc(i.artists.join(', '))}${i.ai_known ? '' : ' · inconnu de l\'IA'}</div></div>
+      <button class="btn round pv" data-pv="${i.id}" onclick="togglePreview('${i.id}')" aria-label="Écouter l'extrait">${ic(_pvId === i.id && _pv && !_pv.paused ? 'pause' : 'play')}</button></div>
     ${i.features.map(f => `<div class="jf" data-f="${f.feature}">
-      <div class="small"><b>${esc(f.label)}</b></div>
+      <span class="label">${esc(f.label)}</span>
       <div class="chips">${f.options.map(o => {
         const tags = [String(o.value) === String(f.ai) ? 'IA' : '', String(o.value) === String(f.audio) ? 'écoute' : ''].filter(Boolean)
         return `<button class="chip ${tags.length ? 'cand' : ''}" onclick="judge('${i.id}','${f.feature}',${JSON.stringify(o.value).replace(/"/g, '&quot;')},this)">${esc(o.label)}${tags.length ? `<small>${tags.join(' · ')}</small>` : ''}</button>`
       }).join('')}</div>
-      <button class="linkish small" onclick="judge('${i.id}','${f.feature}',null,this)">Je ne sais pas</button></div>`).join('')}
+      <button class="linkish" onclick="judge('${i.id}','${f.feature}',null,this)">Je ne sais pas</button></div>`).join('')}
   </div>`
 }
 
@@ -1092,15 +1314,15 @@ function togglePreview(id) {
 // Artistes / albums à approfondir, repérés automatiquement
 const SUGGEST_ICON = { few_known: 'headphones', saved_unplayed: 'disc', adopted: 'sparkle' }
 async function renderSuggestions(box) {
-  box.innerHTML = '<div class="row" style="margin-top:16px"><span class="spinner"></span></div>'
+  box.innerHTML = skeleton(4)
   let items
   try { items = await api('/api/suggestions') } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; return }
-  box.innerHTML = `<div class="info" style="margin-top:4px">${ic('compass')} Des artistes et albums que tu gagnerais à creuser. « À explorer » : je glisse 2-3 de leurs titres que tu ne connais pas chaque jour, dans les playlists où ils vont bien.</div>
-    ${items.length ? `<div class="card" style="padding:4px 14px;margin:0">${items.map(i => `
+  box.innerHTML = `<div class="info" style="margin-top:0">${ic('compass')}<span>Des artistes et albums que tu gagnerais à creuser. « À explorer » : je glisse 2 ou 3 de leurs titres que tu ne connais pas chaque jour, dans les playlists où ils vont bien.</span></div>
+    ${items.length ? `<div class="list" style="margin-top:8px">${items.map(i => `
       <div class="track sug-row" data-k="${i.scope}:${i.id}">${cover(i.cover, i.scope === 'artist')}
         <div class="grow"><div class="tt">${esc(i.name)}</div><div class="ta">${i.scope === 'album' ? 'Album' : 'Artiste'}${i.sub ? ' · ' + esc(i.sub) : ''}</div>
         <div class="reasons"><span class="reason">${ic(SUGGEST_ICON[i.kind] || 'info')}${esc(i.reason)}</span></div>
-        <div class="row" style="margin-top:6px;gap:6px"><button class="btn small primary" onclick="exploreItem('${i.scope}','${i.id}',this)">${ic('compass')}À explorer</button>
+        <div class="row" style="margin-top:10px;gap:8px"><button class="btn small" style="background:var(--text);color:var(--bg)" onclick="exploreItem('${i.scope}','${i.id}',this)">${ic('compass')}À explorer</button>
         <button class="btn small ghost" onclick="dismissSug('${i.scope}','${i.id}',this)">Pas maintenant</button></div></div></div>`).join('')}</div>`
       : `<div class="card empty">${ic('compass', 'big')}Rien à te suggérer pour l'instant : ça viendra avec tes écoutes.</div>`}`
   S.sugItems = Object.fromEntries(items.map(i => [`${i.scope}:${i.id}`, i]))
@@ -1131,36 +1353,34 @@ async function rejectDisc(id, btn) {
 // ── playlists permanentes ────────────────────────────────────────────────
 async function renderPermanents() {
   const el = $('screen-perm')
-  el.innerHTML = `<h2>Permanentes</h2>
-    <p class="muted small">Des playlists qui restent, à côté de celles du jour. Décris une envie : je choisis dans tes likes, l'IA relit chaque titre, et la playlist s'enrichit toute seule de tes nouveaux likes qui lui vont.</p>
+  el.innerHTML = `<h1>Permanentes</h1>
+    <p class="lib-sentence">Des playlists qui restent, à côté de celles du jour.</p>
     <div class="card create">
-      <textarea id="perm-prompt" placeholder="Ex. « métal symphonique épique pour courir », « mes chansons françaises douces », « musiques de jeux vidéo pour bosser »"></textarea>
+      <div class="label" style="margin-bottom:8px">Décris une envie</div>
+      <textarea id="perm-prompt" placeholder="Ex. « métal symphonique épique pour courir », « mes chansons françaises douces »"></textarea>
+      <div class="row sw-row between"><div class="grow"><b style="font-size:15px">Ajouter mes nouveaux likes</b><div class="small muted">Quand tu likes un titre qui lui va, il y entre tout seul.</div></div>
+        ${sw(S.permAuto !== false, `S.permAuto=${S.permAuto === false};this.classList.toggle('on');this.setAttribute('aria-checked',S.permAuto)`, 'Ajouter mes nouveaux likes')}</div>
       <div id="perm-job"></div>
       <button class="btn primary block" id="perm-go" onclick="createPermanent()">${ic('wand')}Créer la playlist</button>
     </div>
-    <div id="perm-list"><div class="row"><span class="spinner"></span></div></div>`
+    <div class="section-title"><h2>Mes permanentes</h2><span class="n mono" id="perm-n"></span></div>
+    <div id="perm-list">${skeleton(3)}</div>`
   if (S.permJob) showPermJob()
   loadPermanents()
 }
 
 async function loadPermanents() {
   let list
-  try { list = await api('/api/permanent') } catch (e) { $('perm-list').innerHTML = `<p class="err">${esc(e.message)}</p>`; return }
+  try { list = await api('/api/permanent') } catch (e) { if ($('perm-list')) $('perm-list').innerHTML = `<p class="err">${esc(e.message)}</p>`; return }
   const box = $('perm-list')
   if (!box) return
+  if ($('perm-n')) $('perm-n').textContent = list.length || ''
   if (!list.length) { box.innerHTML = `<div class="card empty">${ic('bookmark', 'big')}Aucune playlist permanente pour l'instant.</div>`; return }
-  box.innerHTML = list.map(p => `
-    <div class="card pl">
-      <div class="head" onclick="showPermanent('${p.id}')">${mosaic(p.covers)}
-        <div class="grow"><div class="name">${esc(p.name)}</div>
-        <div class="meta">${p.status === 'active' ? `${p.count} titres` : p.status === 'building' ? 'en préparation…' : 'vide'}${p.auto_update ? ' · se met à jour' : ''}</div></div></div>
-      ${p.understood ? `<div class="small muted" style="margin-top:8px">« ${esc(p.prompt)} »</div>` : ''}
-      <div class="actions">
-        ${p.spotify_id ? `<a class="btn small spotify" href="https://open.spotify.com/playlist/${p.spotify_id}" target="_blank" rel="noopener">${ic('play')}Écouter</a>` : ''}
-        <button class="btn small" onclick="showPermanent('${p.id}')">Voir les titres</button>
-        <button class="btn small ghost" onclick="refreshPermanent('${p.id}')" aria-label="Mettre à jour">${ic('refresh')}</button>
-      </div>
-    </div>`).join('')
+  box.innerHTML = `<div class="list">${list.map((p, j) => `
+    <div class="perm-row rise" style="--i:${j}" onclick="showPermanent('${p.id}')">${mosaic(p.covers)}
+      <div class="grow"><div class="tt">${esc(p.name)}</div>
+      <div class="ta">${p.status === 'active' ? `<span class="mono">${p.count}</span> titres` : p.status === 'building' ? 'en préparation…' : 'vide'}${p.auto_update ? ' · se met à jour' : ''}</div></div>
+      <span class="chev" style="color:var(--text-3);display:flex">${ic('chev')}</span></div>`).join('')}</div>`
 }
 
 function showPermJob() {
@@ -1188,7 +1408,12 @@ async function runPermJob(start, okMsg) {
 function createPermanent() {
   const prompt = $('perm-prompt').value.trim()
   if (prompt.length < 4) { toast('Décris la playlist que tu veux'); return }
-  runPermJob(() => api('/api/permanent', { method: 'POST', body: { prompt } }), r => { $('perm-prompt') && ($('perm-prompt').value = ''); return `Playlist créée : ${r.count} titres` })
+  const auto = S.permAuto !== false
+  runPermJob(() => api('/api/permanent', { method: 'POST', body: { prompt, auto_update: auto } }), r => {
+    if ($('perm-prompt')) $('perm-prompt').value = ''
+    if (!auto && r.id) api(`/api/permanent/${r.id}`, { method: 'PUT', body: { auto_update: false } }).then(() => S.screen === 'perm' && loadPermanents()).catch(() => {})
+    return `Playlist créée : ${r.count} titres`
+  })
 }
 
 function refreshPermanent(id, prompt = null) {
@@ -1198,31 +1423,34 @@ function refreshPermanent(id, prompt = null) {
 }
 
 async function showPermanent(id) {
-  openSheet('<div class="row"><span class="spinner"></span>Chargement…</div>')
+  openSheet(skeleton(5))
   try {
     const p = await api(`/api/permanent/${id}`)
-    openSheet(`<div class="sheet-head">${mosaic(p.covers, 'big')}
-        <div class="grow"><h3>${esc(p.name)}</h3><div class="small muted">${p.tracks.length} titres</div></div></div>
-      ${p.understood ? `<div class="info">${ic('chat')} J'ai compris : ${esc(p.understood)}</div>` : ''}
-      ${p.spotify_id ? `<a class="btn block spotify" style="margin:12px 0 6px" href="https://open.spotify.com/playlist/${p.spotify_id}" target="_blank" rel="noopener">${ic('play')}Écouter sur Spotify</a>` : ''}
-      <div class="card" style="margin:10px 0;padding:12px 14px">
+    const tint = p.covers?.[0] ? await coverTint(p.covers[0]).catch(() => null) : null
+    openSheet(`<div class="pl-hero">${mosaic(p.covers, 'big')}
+        <div class="label" style="margin-top:18px">Playlist permanente</div>
+        <h2 class="pl-title">${esc(p.name)}</h2>
+        <div class="small muted"><span class="mono">${p.tracks.length}</span> titres${p.auto_update ? ' · se met à jour' : ''}</div></div>
+      ${p.spotify_id ? `<a class="btn primary block" style="margin:18px 0 6px" href="https://open.spotify.com/playlist/${p.spotify_id}" target="_blank" rel="noopener">${ic('play')}Écouter sur Spotify</a>` : ''}
+      ${p.understood ? `<div class="info">${ic('chat')}<span>J'ai compris : ${esc(p.understood)}</span></div>` : ''}
+      <div class="card" style="margin:12px 0;padding:14px 16px">
         <div class="row between"><div class="grow"><b>Ajouter mes nouveaux likes</b><div class="small muted">Quand tu likes un titre qui lui va, il y entre tout seul.</div></div>
         ${sw(p.auto_update, `togglePermAuto('${id}',${!p.auto_update})`, 'Mise à jour automatique')}</div>
       </div>
-      <details class="card" style="margin:10px 0"><summary class="row">${ic('pencil')}<b>Modifier la demande</b></summary>
-        <textarea id="perm-edit" style="margin-top:10px">${esc(p.prompt)}</textarea>
-        <button class="btn primary block" style="margin-top:8px" onclick="refreshPermanent('${id}', $('perm-edit').value.trim())">Refaire avec cette demande</button>
+      <details class="card" style="margin:12px 0"><summary>${ic('pencil')}Modifier la demande</summary>
+        <textarea id="perm-edit" style="margin-top:12px">${esc(p.prompt)}</textarea>
+        <button class="btn block" style="margin-top:10px;background:var(--text);color:var(--bg)" onclick="refreshPermanent('${id}', $('perm-edit').value.trim())">Refaire avec cette demande</button>
       </details>
-      <div class="row" style="margin:6px 0 4px">
-        <button class="btn small grow" onclick="refreshPermanent('${id}')">${ic('refresh')}Mettre à jour</button>
-        <button class="btn small grow danger" onclick="deletePermanent('${id}')">${ic('trash')}Supprimer</button>
+      <div class="pl-actions">
+        <button class="chip" onclick="refreshPermanent('${id}')">${ic('refresh')}Mettre à jour</button>
+        <button class="chip" style="color:var(--danger)" onclick="deletePermanent('${id}')">${ic('trash')}Supprimer</button>
       </div>
-      <h3>Titres</h3>
-      ${p.excluded ? `<p class="small muted">${p.excluded} titre${p.excluded > 1 ? 's' : ''} retiré${p.excluded > 1 ? 's' : ''} par toi — ils ne reviendront pas.</p>` : ''}
-      <div>${p.tracks.map(t => `<div class="track">
+      <div class="section-title"><h2>Titres</h2><span class="n mono">${p.tracks.length}</span></div>
+      ${p.excluded ? `<p class="lib-sentence">${p.excluded} titre${p.excluded > 1 ? 's' : ''} retiré${p.excluded > 1 ? 's' : ''} par toi : ils ne reviendront pas.</p>` : ''}
+      <div class="list">${p.tracks.map(t => `<div class="track">
         <div onclick="showTrack('${t.id}')">${cover(t.cover)}</div>
         <div class="grow" onclick="showTrack('${t.id}')"><div class="tt">${esc(t.name)}</div><div class="ta">${esc((t.artists || []).join(', '))}</div></div>
-        <button class="btn small ghost" onclick="removePermTrack('${id}','${t.id}',this)" aria-label="Retirer">${ic('x')}</button></div>`).join('')}</div>`)
+        <button class="btn icon" onclick="removePermTrack('${id}','${t.id}',this)" aria-label="Retirer">${ic('x')}</button></div>`).join('')}</div>`, tint)
   } catch (e) { openSheet(`<p class="err">${esc(e.message)}</p>`) }
 }
 
@@ -1235,70 +1463,77 @@ async function removePermTrack(pid, tid, btn) {
   try { await api(`/api/permanent/${pid}/track/${tid}`, { method: 'DELETE' }); btn.closest('.track').remove(); toast('Retiré de la playlist'); if (S.screen === 'perm') loadPermanents() } catch (e) { toast(e.message, true) }
 }
 async function deletePermanent(id) {
-  if (!confirm('Supprimer cette playlist permanente (aussi dans Spotify) ?')) return
+  if (!await ask('Supprimer cette playlist ?', 'Elle disparaît aussi de ton compte Spotify. Ça ne se rattrape pas.', { ok: 'Supprimer', danger: true })) return
   try { await api(`/api/permanent/${id}`, { method: 'DELETE' }); closeSheet(); toast('Supprimée'); loadPermanents() } catch (e) { toast(e.message, true) }
 }
 
 // ── historique ───────────────────────────────────────────────────────────
 async function renderHistory() {
   const el = $('screen-history')
-  el.innerHTML = '<h2>Historique</h2><div class="row"><span class="spinner"></span></div>'
+  el.innerHTML = `<h1>Historique</h1>${skeleton(4)}`
   let h
-  try { h = await api('/api/history') } catch (e) { el.innerHTML = `<h2>Historique</h2><p class="err">${esc(e.message)}</p>`; return }
+  try { h = await api('/api/history') } catch (e) { el.innerHTML = `<h1>Historique</h1><p class="err">${esc(e.message)}</p>`; return }
   const heard = h.proposals?.proposed ? Math.round(100 * (h.proposals.heard || 0) / h.proposals.proposed) : 0
   // Une entrée par jour : la dernière génération du jour (les régénérations la remplacent)
   const byDay = {}
   h.generations.forEach(g => { if (!byDay[g.day] && g.summary?.playlists?.length) byDay[g.day] = g })
   const todayStr = today()
-  el.innerHTML = `<h2>Historique</h2>
+  const yest = new Date(Date.now() - 864e5).toISOString().slice(0, 10)
+  const dayLabel = (d) => d === todayStr ? "Aujourd'hui" : d === yest ? 'Hier' : dateFr(d, { weekday: 'long', day: 'numeric', month: 'long' })
+  el.innerHTML = `<h1>Historique</h1>
     <div class="stats">
-      <div class="stat">${ic('list')}<b>${h.proposals?.proposed || 0}</b><span>titres proposés</span></div>
-      <div class="stat">${ic('headphones')}<b>${heard} %</b><span>écoutés ensuite</span></div>
-      <div class="stat">${ic('heart')}<b>${h.adopted}</b><span>découvertes likées</span></div>
+      <div class="stat"><b>${h.proposals?.proposed || 0}</b><span>titres proposés</span></div>
+      <div class="stat"><b>${heard}<small style="font-size:15px"> %</small></b><span>écoutés ensuite</span></div>
+      <div class="stat"><b>${h.adopted}</b><span>découvertes likées</span></div>
     </div>
-    <p class="small muted">Musester réutilise toujours les mêmes playlists dans Spotify : celles d'un jour passé ont depuis été remplies à nouveau.</p>
-    ${Object.entries(byDay).sort((x, y) => y[0].localeCompare(x[0])).map(([day, g]) => `<h3 style="text-transform:capitalize">${dateFr(day, { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
-      <div class="card" style="padding:4px 14px">${g.summary.playlists.map(p => `<div class="track" ${day === todayStr ? `onclick="window.open('https://open.spotify.com/playlist/${p.spotify_id}','_blank')"` : ''}>
-        <div class="cover">${ic('list')}</div>
+    <p class="lib-sentence">Musester réutilise toujours les mêmes playlists dans Spotify : celles d'un jour passé ont depuis été remplies à nouveau.</p>
+    ${Object.entries(byDay).sort((x, y) => y[0].localeCompare(x[0])).map(([day, g]) => `<div class="day-label">${dayLabel(day)}</div>
+      ${g.summary.playlists.map(p => `<div class="hist-row ${day === todayStr ? '' : 'gone'}" ${day === todayStr ? `onclick="window.open('https://open.spotify.com/playlist/${p.spotify_id}','_blank')" style="cursor:pointer"` : ''}>
+        ${mcover(p.context || '')}
         <div class="grow"><div class="tt">${esc(p.name.split(' — ')[0])}</div>
-        <div class="ta">${p.minutes} min · ${p.tracks} titres${g.mode === 'auto' ? ' · mode confiance' : ''}</div>
-        ${p.listen ? `<div class="ta">${ic('headphones')} ${p.listen.reached > 0 ? `écoutée jusqu'au titre ${p.listen.reached} · ${p.listen.heard} titre${p.listen.heard > 1 ? 's' : ''} entendu${p.listen.heard > 1 ? 's' : ''}` : 'pas lancée depuis Musester'}</div>` : ''}</div>
-        ${day === todayStr ? `<span class="chev">${ic('play')}</span>` : ''}</div>`).join('')}</div>`).join('') || `<div class="empty">${ic('calendar', 'big')}Rien encore.</div>`}`
+        <div class="ta"><span class="mono">${p.minutes}</span> min · <span class="mono">${p.tracks}</span> titres${g.mode === 'auto' ? ' · mode confiance' : ''}</div>
+        ${p.listen ? `<div class="ta">${p.listen.reached > 0 ? `écoutée jusqu'au titre ${p.listen.reached} · ${p.listen.heard} entendu${p.listen.heard > 1 ? 's' : ''}` : 'pas lancée depuis Musester'}</div>` : ''}</div>
+        ${day === todayStr ? `<span style="color:var(--text-3);display:flex">${ic('play')}</span>` : ''}</div>`).join('')}`).join('') || `<div class="card empty">${ic('calendar', 'big')}Rien encore.</div>`}`
 }
 
 // ── réglages ─────────────────────────────────────────────────────────────
 async function renderSettings() {
   const el = $('screen-settings')
   const c = S.status?.counts || {}
-  el.innerHTML = `<h2>Réglages</h2>
-    <div class="card small stack">
-      <div class="row between"><span>Titres likés</span><b>${c.liked ?? '…'}</b></div>
-      <div class="row between"><span>Analysés</span><b>${c.classified_liked ?? '…'}</b></div>
-      <div class="row between"><span>Dernière mise à jour</span><span>${S.status?.last_prep ? new Date(S.status.last_prep).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'}</span></div>
+  const last = S.status?.last_prep ? new Date(S.status.last_prep).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'
+  el.innerHTML = `<h1>Réglages</h1>
+    <div class="section-title"><h2>Ma bibliothèque</h2></div>
+    <div class="card" style="padding:16px">
+      <div class="lib-stats">
+        <div><b>${c.liked ?? '…'}</b><span>titres likés</span></div>
+        <div><b>${c.classified_liked ?? '…'}</b><span>analysés</span></div>
+        <div><b style="font-size:15px;line-height:1.6">${last}</b><span>mis à jour</span></div>
+      </div>
       <div id="collect-res"></div>
-      <button class="btn block" id="collect-go" onclick="collectRecent()">${ic('headphones')}Récupérer l'activité récente</button>
-      <div class="muted">Tes dernières écoutes et tes nouveaux likes, tout de suite (sinon c'est fait automatiquement environ toutes les heures).</div>
-      <button class="btn block" onclick="if(confirm('Resynchroniser toute la bibliothèque ? Ça peut prendre quelques minutes.')){maybeStartPrep(true);toast('Resynchronisation lancée')}">${ic('refresh')}Resynchroniser toute la bibliothèque</button>
-      <div class="muted">Relit tous tes likes, albums, artistes suivis et tops Spotify, analyse ce qui manque et cherche de nouvelles découvertes. Utile si quelque chose semble ne pas suivre.</div>
+      <button class="act-row" id="collect-go" onclick="collectRecent()">${ic('headphones')}<span class="grow"><b>Récupérer l'activité récente</b><span class="small">Écoutes et nouveaux likes, tout de suite (sinon environ toutes les heures).</span></span></button>
+      <button class="act-row" onclick="resyncAll()">${ic('refresh')}<span class="grow"><b>Tout resynchroniser</b><span class="small">Relit likes, albums, artistes suivis et tops ; analyse ce qui manque.</span></span></button>
     </div>
 
-    <div class="section-title"><h3>${ic('clock')}Historique complet</h3></div>
-    <div class="card small stack">
-      <div>Demande ton « historique de streaming étendu » à Spotify (Compte → Confidentialité → Télécharger tes données), reçu sous 30 jours. Dépose ici le zip ou ses fichiers JSON : je saurai ce que tu écoutes vraiment depuis des années (et ce que tu passes), pas seulement depuis l'arrivée de Musester.</div>
+    <div class="section-title"><h2>Historique complet</h2></div>
+    <div class="card" style="padding:16px">
+      <p class="small muted" style="margin:0 0 12px">Demande ton « historique de streaming étendu » à Spotify (Compte → Confidentialité → Télécharger tes données), reçu sous 30 jours. Dépose ici le zip ou ses fichiers JSON : je saurai ce que tu écoutes vraiment depuis des années, pas seulement depuis l'arrivée de Musester.</p>
       <input type="file" id="hist-files" accept=".zip,.json,application/zip,application/json" multiple>
       <div id="hist-job"></div>
-      <button class="btn block" id="hist-go" onclick="importHistory()">${ic('plus')}Importer</button>
+      <button class="btn block" style="margin-top:12px;background:var(--text);color:var(--bg)" id="hist-go" onclick="importHistory()">${ic('plus')}Importer</button>
     </div>
 
-    <div class="section-title"><h3>${ic('shield')}Mes règles</h3></div>
-    <div id="rules"><span class="spinner"></span></div>
+    <div class="section-title"><h2>Mes règles</h2></div>
+    <div id="rules">${skeleton(2, 'card')}</div>
 
-    <div class="section-title"><h3>${ic('sliders')}Le moteur</h3></div>
-    <div id="engine"><span class="spinner"></span></div>
+    <div class="section-title"><h2>Le moteur</h2></div>
+    <div id="engine">${skeleton(3, 'card')}</div>
 
-    <h3>Compte</h3>
-    <div class="row"><button class="btn grow" onclick="login()">Reconnecter Spotify</button><button class="btn grow danger" onclick="logout()">Déconnexion</button></div>
-    <p class="muted small center" style="margin-top:20px">Musester ${VERSION}</p>`
+    <div class="section-title"><h2>Compte</h2></div>
+    <div class="card account">
+      <button class="list-item" onclick="login()">${ic('refresh')}<span class="grow">Reconnecter Spotify</span><span class="chev">${ic('chev')}</span></button>
+      <button class="list-item danger" onclick="logout()">${ic('logout')}<span class="grow">Se déconnecter</span></button>
+    </div>
+    <p class="version-line">MUSESTER ${VERSION}</p>`
   loadRules(); loadEngine()
 }
 
@@ -1348,18 +1583,19 @@ function drawRules() {
   const r = S.rules
   const box = $('rules')
   if (!box) return
-  box.innerHTML = `<div class="card">
-    <div class="row between"><div class="grow"><b>Appliquer mes règles</b><div class="small muted">Je les applique en composant, puis l'IA relit chaque playlist et remplace ce qui ne les respecte pas.</div></div>
+  box.innerHTML = `<div class="card" style="padding:16px">
+    <div class="row between" style="gap:12px"><div class="grow"><b style="font-size:15.5px">Appliquer mes règles</b><div class="small muted">Je les applique en composant, puis l'IA relit chaque playlist et remplace ce qui ne les respecte pas.</div></div>
       ${sw(r.enabled, `setRulesEnabled(${!r.enabled})`, 'Appliquer mes règles')}</div>
-    <div class="${r.enabled ? '' : 'dim'}">
+    <div class="${r.enabled ? '' : 'dim'}" style="margin-top:12px">
     ${r.items.map(i => `<div class="rule">
       <div class="grow"><div class="rt">${esc(i.text)}</div>
-        <div class="small muted">${ic('chat')}Compris : ${esc(i.summary || i.text)} <span class="tag">${RULE_KIND[i.kind] || ''}</span></div></div>
+        ${RULE_KIND[i.kind] ? `<span class="tag">${RULE_KIND[i.kind]}</span>` : ''}
+        <div class="small">Compris : ${esc(i.summary || i.text)}</div></div>
       ${sw(i.on !== false, `toggleRule('${i.id}',${i.on === false})`, 'Activer la règle')}
-      <button class="btn small ghost" onclick="deleteRule('${i.id}')" aria-label="Supprimer">${ic('trash')}</button></div>`).join('')}
+      <button class="btn icon" onclick="deleteRule('${i.id}')" aria-label="Supprimer">${ic('trash')}</button></div>`).join('')}
     </div>
-    <div class="row" style="margin-top:12px"><input type="text" id="rule-new" placeholder="Ex. « jamais de rap au travail »" onkeydown="if(event.key==='Enter')addRule()"><button class="btn primary" id="rule-add" onclick="addRule()" aria-label="Ajouter">${ic('plus')}</button></div>
-    ${!r.items.length ? `<p class="small muted" style="margin-top:8px">Idées : « pas plus de 2 titres du même artiste », « que de l'instrumental pour travailler », « pas de chansons tristes le matin », « plus de Ghost en voiture ».</p>` : ''}
+    <div class="rule-add"><input type="text" id="rule-new" placeholder="Ex. « jamais de rap au travail »" onkeydown="if(event.key==='Enter')addRule()"><button class="btn" id="rule-add" onclick="addRule()" aria-label="Ajouter">${ic('plus')}</button></div>
+    ${!r.items.length ? `<p class="small muted" style="margin-top:10px">Idées : « pas plus de 2 titres du même artiste », « que de l'instrumental pour travailler », « pas de chansons tristes le matin ».</p>` : ''}
   </div>`
 }
 
@@ -1370,7 +1606,18 @@ async function addRule() {
   try { const it = await api('/api/rules', { method: 'POST', body: { text } }); S.rules.items.push(it); drawRules(); toast('Règle ajoutée') } catch (e) { toast(e.message, true); drawRules() }
 }
 async function toggleRule(id, on) { try { S.rules = await api(`/api/rules/${id}`, { method: 'PUT', body: { on } }); drawRules() } catch (e) { toast(e.message, true) } }
-async function deleteRule(id) { if (!confirm('Supprimer cette règle ?')) return; try { S.rules = await api(`/api/rules/${id}`, { method: 'DELETE' }); drawRules() } catch (e) { toast(e.message, true) } }
+async function deleteRule(id) {
+  const it = S.rules.items.find(i => i.id === id)
+  if (!await ask('Supprimer cette règle ?', it ? `« ${it.text} »` : '', { ok: 'Supprimer', danger: true })) return
+  try {
+    S.rules = await api(`/api/rules/${id}`, { method: 'DELETE' }); drawRules()
+    toast('Règle supprimée', false, it ? async () => { try { const n = await api('/api/rules', { method: 'POST', body: { text: it.text } }); S.rules.items.push(n); drawRules() } catch (e) { toast(e.message, true) } } : null)
+  } catch (e) { toast(e.message, true) }
+}
+async function resyncAll() {
+  if (!await ask('Tout resynchroniser ?', 'Je relis tous tes likes, albums, artistes suivis et tops Spotify, puis j\'analyse ce qui manque. Quelques minutes.', { ok: 'Resynchroniser', icon: 'refresh' })) return
+  maybeStartPrep(true); toast('Resynchronisation lancée')
+}
 async function setRulesEnabled(on) { try { S.rules = await api('/api/rules', { method: 'PUT', body: { enabled: on } }); drawRules() } catch (e) { toast(e.message, true) } }
 
 // Réglages du moteur en langage courant (chaque choix = quelques paramètres)
@@ -1406,12 +1653,13 @@ function engineIndex(c, eff, defs) {
 
 function drawEngine() {
   const { effective: eff, defaults: defs } = S.engine
-  $('engine').innerHTML = `<div class="card">${ENGINE.map((c, ci) => {
+  if (!$('engine')) return
+  $('engine').innerHTML = `<div class="card" style="padding:16px">${ENGINE.map((c, ci) => {
     const cur = engineIndex(c, eff, defs)
-    return `<div class="setting"><div class="k">${c.label}</div><div class="small muted">${c.desc}</div>
-      <div class="seg">${c.opts.map((o, i) => `<button class="${i === cur ? 'on' : ''}" onclick="setEngine(${ci},${i})">${o}</button>`).join('')}</div></div>`
+    return `<div class="setting"><div class="k">${c.label}</div><div class="small">${c.desc}</div>
+      <div class="seg">${c.opts.map((o, i) => `<button class="${i === cur ? 'on' : ''}" aria-pressed="${i === cur}" onclick="setEngine(${ci},${i})">${o}</button>`).join('')}</div></div>`
   }).join('')}
-    <button class="linkish" style="margin-top:12px" onclick="resetEngine()">Tout remettre par défaut</button></div>`
+    <button class="linkish" style="margin-top:14px" onclick="resetEngine()">Tout remettre par défaut</button></div>`
 }
 
 async function setEngine(ci, i) {
@@ -1430,12 +1678,12 @@ async function setEngine(ci, i) {
 }
 
 async function resetEngine() {
-  if (!confirm('Remettre tous les réglages du moteur par défaut ?')) return
+  if (!await ask('Tout remettre par défaut ?', 'Les réglages du moteur reprennent leurs valeurs de départ.', { ok: 'Remettre par défaut', icon: 'sliders' })) return
   try { S.engine = await api('/api/settings', { method: 'PUT', body: { engine: {} } }); drawEngine(); toast('Réglages par défaut') } catch (e) { toast(e.message, true) }
 }
 
 async function logout() {
-  if (!confirm('Se déconnecter ?')) return
+  if (!await ask('Se déconnecter ?', 'Tes playlists et réglages restent enregistrés.', { ok: 'Se déconnecter', icon: 'logout' })) return
   try { await api('/auth/logout') } catch {}
   localStorage.removeItem(TOKEN_KEY); showLogin()
 }

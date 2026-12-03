@@ -38,8 +38,12 @@ api/
   services/      clients : spotify, deezer, llm, lyrics, auth, jobs
   tests/         moteur (14 tests) + flow complet avec Spotify simulé (3 tests)
 web/             front mobile-first, vanilla JS
+  polices/       Figtree + Geist Mono auto-hébergées (licences OFL jointes)
+  marque/        favicon, icônes d'app, symbole animé du splash
 .github/workflows/collect.yml   collecte horaire des écoutes
 ```
+
+**Direction artistique (5.10)** : fond quasi noir (`#0A0A0B`), un seul vert (`#1FE27A`) réservé à l'action principale de l'écran ; le blanc marque ce qui est sélectionné (filtres, segments). Chaque moment a sa couleur (`--ctx-*`) et une pochette générée (`.mcover`) ; les catégories du mix ont les leurs (`--mix-*`), les statuts aussi (`--st-*`). Feuilles teintées par la couleur du moment ou de la pochette, toasts blancs avec « Annuler », feuille de confirmation à la place de `confirm()`, squelettes à la place des spinners. Tout est dans `web/styles.css` (jetons en tête de fichier).
 
 **Rôle de l'IA** (jamais décisionnaire sur la composition) :
 - classer chaque morceau une fois, dans un vocabulaire fixe (`gpt-6.1-terra`, ~1 $ pour 1500 morceaux) ;
