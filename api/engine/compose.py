@@ -18,7 +18,7 @@ import math
 import random
 
 from engine.fit import (context_fit, vibe_score, universe_of, theme_coherence,
-                        sound_vector, sound_similarity)
+                        sound_vector, sound_similarity, sound_vec, sound_mean, sound_sim)
 from engine.vocab import universe_affinity, FAMILY_FR
 from engine import rules as R
 from engine.vocab import (CONTEXTS, FAMILIES, FAMILY_WORD, UNIVERSE_WORD, VIBE_WORD,
@@ -286,8 +286,7 @@ def seed_info(catalog, seed, contexts, energy_shift=0):
     for f in feats:
         if f.get("family") and f["family"] != "other":
             fams[f["family"]] = fams.get(f["family"], 0) + 1
-    vecs = [sound_vector(f) for f in feats]
-    vec = tuple(sum(v) / len(vecs) for v in zip(*vecs))
+    vec = sound_mean([sound_vec(tracks[i]) for i in ids])
     return {"kind": seed["kind"], "id": seed["id"], "label": seed.get("label") or "", "context": ctx,
             "family": max(fams, key=fams.get) if fams else None, "tracks": ids, "vec": vec,
             "artist": seed["id"] if seed["kind"] == "artist" else (tracks[ids[0]].get("artist_ids") or [None])[0]}
@@ -307,7 +306,7 @@ def _prepare_pool(catalog, intent, params, discovery) -> list:
         t["_comp"] = base_components(t, catalog, params, discovery)
         t["_base"] = base_score(t["_comp"], params, discovery)
         t["_pref"] = preference_score(t, intent)
-        t["_vec"] = sound_vector(t["f"])
+        t["_vec"] = sound_vec(t)
         t["_mpen"] = moment_penalty(t, catalog.get("ctx_moments") or {})
         pool.append(t)
     return pool
@@ -337,8 +336,9 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
     pool = _prepare_pool(catalog, intent, params, discovery)
     sel = [tracks[t] for t in current if t in tracks and tracks[t].get("f")]
     for t in sel:
-        t.setdefault("_vec", sound_vector(t["f"]))
-    centroid = tuple(sum(v) / len(sel) for v in zip(*[t["_vec"] for t in sel])) if sel else None
+        t.setdefault("_vec", sound_vec(t))
+    centroid = sound_mean([t["_vec"] for t in sel]) if sel else None
+    ew = (params.get("audio") or {}).get("emb_weight", 0.5)
     art_n = {}
     for t in sel:
         for a in t.get("artist_ids") or []:
@@ -363,7 +363,7 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
         a_n = max([art_n.get(a, 0) for a in arts] or [0])
         if a_n >= art_cap:
             continue
-        sim = sound_similarity(t["_vec"], centroid) if centroid else 0.7
+        sim = sound_sim(t["_vec"], centroid, ew) if centroid else 0.7
         sw = params.get("sound_weight", 0.55)
         u = (_ctx_utility(t, fit, w, vibe, ctx, rules) + rng.gauss(0, w["noise"] / 2)
              - w.get("length", 0.5) * length_penalty(t, ctx, params)
@@ -523,6 +523,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     min_tracks = params.get("min_tracks", 30)
     cands, strict = {}, set()
     sd = plan.get("seed")
+    ew = (params.get("audio") or {}).get("emb_weight", 0.5)
     for tid, fit in ctx_fits.items():
         t = tracks[tid]
         coh = cohs[tid]
@@ -534,7 +535,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                   - w.get("length", 0.5) * length_penalty(t, ctx, params))
         if sd:
             # Classés par ressemblance avec le titre (ou l'artiste) de départ
-            static += w.get("seed", 1.4) * sound_similarity(t["_vec"], sd["vec"])
+            static += w.get("seed", 1.4) * sound_sim(t["_vec"], sd["vec"], ew)
             if sd["artist"] and sd["artist"] in (t.get("artist_ids") or []):
                 static += 0.3
         cands[tid] = (static, fit, coh)
@@ -545,6 +546,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     sound_w = params.get("sound_weight", 0.55)
     dur = 0
     centroid = None
+    sel_vecs = []
 
     def add(tid, util, reason=None, joker=False):
         nonlocal dur, centroid
@@ -566,8 +568,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         if lg:
             lang_n[lg] = lang_n.get(lg, 0) + 1
         n = len(selected)
-        v = t["_vec"]
-        centroid = v if centroid is None else tuple((c * (n - 1) + x) / n for c, x in zip(centroid, v))
+        sel_vecs.append(t["_vec"])
+        centroid = sound_mean(sel_vecs)
         static, fit, coh = cands.get(tid, (0, ctx_fits.get(tid, 0), theme_coherence(t["f"], theme)))
         explain[tid] = {
             "cat": t["_cat"], "fit": round(fit, 2), "coh": round(coh, 2),
@@ -614,7 +616,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                 if explore_n is not None and explore_n[0] >= explore_cap and _exploring(t):
                     continue
                 u = static
-                sim = sound_similarity(t["_vec"], centroid) if centroid else 0.7
+                sim = sound_sim(t["_vec"], centroid, ew) if centroid else 0.7
                 u += w["coherence"] * ((1 - sound_w) * coh + sound_w * sim)
                 sg = _subgenre(t["f"])
                 if n and sg:
@@ -701,7 +703,7 @@ def _jokers(n, ctx_fits, cands, tracks, explain, centroid, day_used, art_n, art_
         if theme and (theme_coherence(f, theme) < 0.3 or _far_universe(f, theme)):
             continue
         personal = max(comp["priority"], comp["affinity"], comp["wave"])
-        sim = sound_similarity(t["_vec"], centroid) if centroid else 0.6
+        sim = sound_sim(t["_vec"], centroid, (params.get("audio") or {}).get("emb_weight", 0.5)) if centroid else 0.6
         if sim < 0.6:
             continue
         score = (sim + 0.6 * personal + 0.3 * comp["freshness"]

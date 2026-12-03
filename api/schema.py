@@ -227,6 +227,32 @@ TABLES = [
         source    TEXT,
         PRIMARY KEY (user_id, track_id, at)
     )""",
+    # Analyse audio (Essentia, hors serveur) : probabilités brutes des modèles
+    # + empreinte sonore réduite (64 dims). Commune à tous les utilisateurs.
+    # status : ok | nopreview | error (nouvel essai plus tard).
+    """CREATE TABLE IF NOT EXISTS audio_analysis (
+        track_id    TEXT PRIMARY KEY,
+        status      TEXT NOT NULL,
+        source      TEXT,
+        source_id   TEXT,
+        preview_url TEXT,
+        features    TEXT,
+        embedding   TEXT,
+        model       TEXT,
+        analyzed_at TEXT NOT NULL
+    )""",
+    # Tes arbitrages IA ↔ audio : correction ET étiquette de vérité (calibration)
+    """CREATE TABLE IF NOT EXISTS arbitrations (
+        user_id     TEXT NOT NULL,
+        track_id    TEXT NOT NULL,
+        feature     TEXT NOT NULL,
+        ai_value    TEXT,
+        audio_value TEXT,
+        choice      TEXT NOT NULL,
+        value       TEXT,
+        decided_at  TEXT NOT NULL,
+        PRIMARY KEY (user_id, track_id, feature)
+    )""",
     """CREATE TABLE IF NOT EXISTS daily_questions (
         user_id    TEXT NOT NULL,
         day        TEXT NOT NULL,

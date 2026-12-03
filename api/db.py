@@ -13,7 +13,7 @@ import time
 from contextlib import contextmanager
 
 DATABASE_URL = os.getenv("DATABASE_URL")
-SQLITE_PATH = os.path.join(os.path.dirname(__file__), "musester.db")
+SQLITE_PATH = os.getenv("MUSESTER_SQLITE") or os.path.join(os.path.dirname(__file__), "musester.db")
 
 if DATABASE_URL:
     import psycopg2

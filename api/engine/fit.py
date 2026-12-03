@@ -4,6 +4,7 @@ Règle fondamentale du brief : le contexte prime sur les préférences. Le fit
 est calculé ici SANS aucune notion de priorité personnelle ; le moteur exclut
 tout morceau sous le seuil, quel que soit son statut.
 """
+import math
 from engine.vocab import FAMILIES, universe_affinity, family_similarity
 
 # Ambiances mal venues dans un contexte : pénalité retirée du fit (somme
@@ -183,3 +184,38 @@ def sound_vector(f: dict) -> tuple:
 def sound_similarity(v: tuple, centroid: tuple) -> float:
     d = sum((a - b) ** 2 for a, b in zip(v, centroid)) ** 0.5
     return max(0.0, 1.0 - d / 1.6)
+
+
+# --- Son d'un titre : vecteur des caractéristiques + empreinte audio --------
+# L'empreinte (Essentia, centrée sur ta bibliothèque) capte le grain du son,
+# que les 8 caractéristiques résument mal ; un titre sans analyse audio n'a
+# que le vecteur, et la similarité retombe alors sur lui seul.
+EMB_WEIGHT = 0.5
+
+
+def sound_vec(t: dict) -> tuple:
+    return (sound_vector(t["f"]), t.get("emb"))
+
+
+def sound_mean(vs: list) -> tuple:
+    vs = [v for v in vs if v]
+    if not vs:
+        return None
+    feats = tuple(sum(x) / len(vs) for x in zip(*[v[0] for v in vs]))
+    embs = [v[1] for v in vs if v[1]]
+    emb = None
+    if embs:
+        m = [sum(x) for x in zip(*embs)]
+        n = math.sqrt(sum(x * x for x in m)) or 1.0
+        emb = tuple(x / n for x in m)  # normée une fois : sound_sim n'a plus qu'un produit scalaire
+    return (feats, emb)
+
+
+def sound_sim(v: tuple, c: tuple, emb_weight: float = EMB_WEIGHT) -> float:
+    s = sound_similarity(v[0], c[0])
+    if v[1] and c[1] and emb_weight > 0:
+        cos = sum(a * b for a, b in zip(v[1], c[1]))
+        # cos ≈ 0 pour deux titres quelconques, ≥ 0,5 pour deux titres proches
+        s2 = max(0.0, min(1.0, 0.6 + 0.6 * cos))
+        s = (1 - emb_weight) * s + emb_weight * s2
+    return s

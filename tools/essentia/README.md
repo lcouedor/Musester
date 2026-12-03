@@ -35,3 +35,12 @@ Essentia est fiable pour **voix ou instrumental** et **dansant**, et utile pour 
 1. Ajouter le secret `DATABASE_URL` (URL Neon) au dépôt GitHub.
 2. Lancer **Actions → essentia-eval → Run workflow** (lecture seule). Le workflow compare l'IA et Essentia sur les caractéristiques que tu as corrigées à la main (`compare_reviewed.py`) et dépose le tableau `essentia_vs_ai.json`.
 3. Si c'est concluant : table `audio_analysis` + `CREATE EXTENSION vector`, workflow nocturne incrémental, puis embedding dans `sound_similarity`. Ce travail est déjà décrit dans le récap.
+
+## En production (5.9)
+
+`analyze.py` analyse les titres qui ne l'ont pas encore été, et range les mesures dans `audio_analysis`.
+- Ordre : likés d'abord, puis découvertes, puis titres souvent écoutés.
+- L'app s'en sert ensuite pour fusionner l'audio avec l'IA, pour la ressemblance sonore et pour l'écran « À trancher ».
+- Lancement :
+  - depuis ton PC : `DATABASE_URL=… ESSENTIA_MODELS=models python tools/essentia/analyze.py` ;
+  - automatiquement : workflow `audio-analysis`, chaque nuit.

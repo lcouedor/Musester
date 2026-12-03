@@ -80,6 +80,11 @@ DEFAULTS = {
     "wave_soft_cap": 4,         # au-delà, chaque titre d'une même vague est pénalisé
     "duplicate_penalty": 0.9,   # morceau déjà dans une autre playlist du jour (× (1 − familiarité))
     "confidence": {"high": 0.75, "medium": 0.6, "low": 0.4, "human": 0.9, "consolidated": 0.95},
+    # Analyse audio (Essentia) : 1 = utilisée, 0 = IA seule. emb_weight = part
+    # de l'empreinte audio dans la ressemblance sonore ; confidence = confiance
+    # dans une valeur entendue tant que la calibration n'a pas tranché ;
+    # calib_min = arbitrages nécessaires avant de calibrer.
+    "audio": {"use": 1, "emb_weight": 0.5, "confidence": 0.7, "unknown_floor": 0.5, "calib_min": 50},
 }
 
 

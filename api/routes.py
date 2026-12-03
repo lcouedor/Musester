@@ -403,6 +403,7 @@ def track_detail(uid, tid):
                             "mostly": _mostly(t.get("where") or {}, MOMENT_FR),
                             "skipped_when": [MOMENT_FR[k] for k in (t.get("moment_skip") or {}) if k in MOMENT_FR]}
         out["family_label"] = FAMILY_FR.get((t.get("f") or {}).get("family"), "")
+        out["audio"] = t.get("audio")
         pr = catalog["priorities"]
         out["statuses"] = {"track": pr.get(("track", tid), "normal"),
                            "album": pr.get(("album", t.get("album_id")), "normal"),
@@ -533,6 +534,44 @@ def set_priority(uid):
     if b["scope"] == "track":
         _mark_reviewed(uid, b["item_id"])
     return ok({"saved": True})
+
+
+@bp.route("/api/arbitrage")
+@auth
+def arbitrage_list(uid):
+    """Désaccords IA ↔ écoute à trancher, classés par impact."""
+    from daily import arbitrate
+    params = merged(settings_get(uid).get("engine"))
+    return ok(arbitrate.pending(uid, cached_catalog(uid, params), params))
+
+
+@bp.route("/api/arbitrage", methods=["POST"])
+@auth
+def arbitrage_decide(uid):
+    """{track_id, feature, value} ; value null = « je ne sais pas »."""
+    from daily import arbitrate
+    b = request.get_json(silent=True) or {}
+    tid, feature = b.get("track_id"), b.get("feature")
+    if not tid or not feature:
+        return err("track_id et feature requis")
+    params = merged(settings_get(uid).get("engine"))
+    try:
+        res = arbitrate.decide(uid, tid, feature, b.get("value"), params["confidence"]["human"])
+    except ValueError as e:
+        return err(str(e))
+    refresh_track(cached_catalog(uid, params), uid, tid, params)
+    return ok(res)
+
+
+@bp.route("/api/preview/<tid>")
+def track_preview(tid):
+    """Extrait de 30 s : redirige vers un lien frais. Public (un extrait est
+    public), pour que le lecteur iOS le charge directement dans le geste."""
+    from daily import arbitrate
+    if not tid.isalnum() or len(tid) > 40:
+        return err("Identifiant invalide", 400)
+    url = arbitrate.preview_url(tid)
+    return redirect(url, 302) if url else err("Pas d'extrait pour ce titre", 404)
 
 
 @bp.route("/api/suggestions")

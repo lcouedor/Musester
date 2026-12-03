@@ -1,0 +1,31 @@
+# Analyse audio Essentia des nouveaux titres (likes, découvertes, titres
+# souvent écoutés) → table audio_analysis. Incrémental : seuls les titres pas
+# encore analysés. En attendant, un titre non analysé garde la classification
+# IA seule : il n'est jamais écarté.
+# Nécessite le secret DATABASE_URL (URL Neon). Peut aussi tourner depuis ton
+# PC : voir tools/essentia/analyze.py.
+name: audio-analysis
+on:
+  schedule:
+    - cron: "40 3 * * *"
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Nombre maximum de titres à analyser"
+        default: "400"
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - uses: actions/cache@v4
+        with: { path: models, key: essentia-models-v1 }
+      - run: pip install essentia-tensorflow numpy psycopg2-binary
+      - run: test -f models/voice_instrumental.json || sh tools/essentia/models.sh models
+      - run: python tools/essentia/analyze.py --limit ${{ inputs.limit || '400' }}
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          ESSENTIA_MODELS: models

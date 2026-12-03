@@ -326,3 +326,19 @@ details > summary .ic { margin-right: 6px; }
 .radio-card > .ic { width: 26px; height: 26px; color: var(--accent); }
 #radio-pill { background: none; color: var(--accent); border-color: var(--accent); }
 #radio-pill .ic { width: 13px; height: 13px; }
+
+/* À trancher (IA ↔ écoute) */
+.judge { padding: 12px 14px; transition: opacity .25s, transform .25s; }
+.judge.gone { opacity: 0; transform: translateX(30px); }
+.judge .jf { margin-top: 10px; }
+.judge .chips { margin: 6px 0 2px; }
+.chip.cand { border-color: var(--accent); }
+.chip small { display: block; font-size: 10px; opacity: .75; margin-top: 1px; }
+.btn.pv.on { color: var(--accent); }
+.mine.audio { color: #6aa7ff; background: rgba(106,167,255,.14); }
+.trait .both { width: 100%; margin-bottom: 6px; }
+.calib-bar { margin: 12px 0 0; }
+.calib-bar .bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,.08); margin-top: 6px; overflow: hidden; }
+.calib-bar .bar i { display: block; height: 100%; background: var(--accent); }
+.card.calib { margin: 12px 0 0; padding: 10px 14px; }
+.card.calib .row { margin-top: 6px; }

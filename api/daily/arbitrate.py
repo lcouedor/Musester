@@ -1,0 +1,115 @@
+"""« À trancher » : les titres où l'IA et l'écoute (Essentia) se contredisent
+nettement, classés par impact, pour que tu décides en écoutant l'extrait.
+
+Chaque décision :
+- devient une correction humaine de la caractéristique (elle prime ensuite
+  sur l'IA et sur l'audio) ;
+- est gardée comme étiquette de vérité dans `arbitrations`, qui sert à
+  calibrer la fusion (engine/audio.calibration).
+« Je ne sais pas » retire le titre de la liste sans rien corriger.
+"""
+import json
+import urllib.request
+
+from db import fetchall, fetchone, execute
+from engine import audio as AU
+from util import jdumps, jloads, now_iso
+
+LABELS = {
+    "energy": ("Énergie", {1: "Très calme", 2: "Calme", 3: "Modérée", 4: "Énergique", 5: "À fond"}),
+    "danceability": ("Ça danse ?", {1: "Pas du tout", 2: "Un peu", 3: "Moyennement", 4: "Oui", 5: "Carrément"}),
+    "vocals": ("Voix", {"instrumental": "Instrumental", "sparse": "Quelques voix", "vocal": "Chanté"}),
+}
+HUMAN = ("human", "consolidated")
+
+
+def pending(user_id: str, catalog: dict, params: dict, limit: int = 30) -> dict:
+    meta = catalog.get("meta") or {}
+    done = {(r["track_id"], r["feature"]) for r in fetchall(
+        "SELECT track_id, feature FROM arbitrations WHERE user_id = ?", (user_id,))}
+    items = []
+    for tid, t in catalog["tracks"].items():
+        a = t.get("audio")
+        m = meta.get(tid)
+        if not a or not m:
+            continue
+        ai = {k: (m.get(k) or {}).get("ai_value") for k in AU.ARBITRATED}
+        feats = []
+        for k, v_ai, v_au, force in AU.disagreements(ai, a):
+            if (tid, k) in done or (m.get(k) or {}).get("source") in HUMAN:
+                continue
+            feats.append({"feature": k, "label": LABELS[k][0], "ai": v_ai, "audio": v_au, "force": round(force, 2),
+                          "options": [{"value": v, "label": lab} for v, lab in LABELS[k][1].items()],
+                          "applied": (m.get(k) or {}).get("source") == "audio"})
+        if not feats:
+            continue
+        # Impact : ce que tu écoutes et ce qui sort souvent dans tes playlists
+        # d'abord ; un écart fort compte plus qu'un écart limite.
+        status_w = 1.0 if t.get("liked") else (0.7 if t.get("heard") else 0.45)
+        use = 1 + 0.5 * min(3.0, t.get("plays_decay") or 0) + 0.4 * (t.get("top_short") or 0) \
+            + (0.4 if t.get("ever_proposed") else 0)
+        impact = status_w * use * (0.6 + 0.4 * max(f["force"] for f in feats)) * (1 + 0.15 * (len(feats) - 1))
+        items.append({"id": tid, "name": t["name"], "artists": t.get("artist_names") or [],
+                      "cover": t.get("cover_url"), "liked": t.get("liked"),
+                      "ai_known": (m.get("known") or {}).get("value", True) is not False,
+                      "impact": round(impact, 3), "features": feats})
+    items.sort(key=lambda x: -x["impact"])
+    return {"total": len(items), "items": items[:limit], "calibration": AU.calibration(user_id, params),
+            "analyzed": sum(1 for t in catalog["tracks"].values() if t.get("audio")),
+            "tracks": sum(1 for t in catalog["tracks"].values() if t.get("f"))}
+
+
+def decide(user_id: str, tid: str, feature: str, value, conf_human: float) -> dict:
+    """value = la bonne valeur, ou None pour « je ne sais pas »."""
+    if feature not in AU.ARBITRATED:
+        raise ValueError("Caractéristique non arbitrable")
+    ai_row = fetchone("SELECT data FROM track_ai WHERE track_id = ?", (tid,))
+    au_row = fetchone("SELECT features FROM audio_analysis WHERE track_id = ? AND status = 'ok'", (tid,))
+    ai_v = (jloads(ai_row["data"]) or {}).get(feature) if ai_row else None
+    au_v = AU.derive(jloads(au_row["features"], {}) or {}).get(feature) if au_row else None
+    if value is None:
+        choice = "unsure"
+    else:
+        if value not in LABELS[feature][1]:
+            raise ValueError("Valeur invalide")
+        choice = "ai" if value == ai_v else ("audio" if value == au_v else "other")
+    now = now_iso()
+    execute("""INSERT INTO arbitrations (user_id, track_id, feature, ai_value, audio_value, choice, value, decided_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT (user_id, track_id, feature) DO UPDATE SET ai_value = excluded.ai_value,
+               audio_value = excluded.audio_value, choice = excluded.choice, value = excluded.value,
+               decided_at = excluded.decided_at""",
+            (user_id, tid, feature, jdumps(ai_v), jdumps(au_v), choice, jdumps(value), now))
+    if value is not None:
+        execute("""INSERT INTO feature_overrides (user_id, track_id, feature, value, source, confidence, updated_at)
+                   VALUES (?, ?, ?, ?, 'human', ?, ?)
+                   ON CONFLICT (user_id, track_id, feature) DO UPDATE SET value = excluded.value,
+                   source = excluded.source, confidence = excluded.confidence, updated_at = excluded.updated_at""",
+                (user_id, tid, feature, jdumps(value), conf_human, now))
+    return {"choice": choice}
+
+
+def preview_url(tid: str):
+    """Extrait de 30 s à écouter. Les liens Deezer sont signés et expirent :
+    on en redemande un frais ; iTunes est stable."""
+    r = fetchone("SELECT source, source_id, preview_url FROM audio_analysis WHERE track_id = ?", (tid,))
+    if r and r["source"] == "deezer" and r["source_id"]:
+        url = _deezer(f"https://api.deezer.com/track/{r['source_id']}")
+        if url:
+            return url
+    if r and r["preview_url"] and r["source"] != "deezer":
+        return r["preview_url"]
+    t = fetchone("SELECT isrc FROM tracks WHERE id = ?", (tid,))
+    if t and t["isrc"]:
+        url = _deezer(f"https://api.deezer.com/track/isrc:{t['isrc']}")
+        if url:
+            return url
+    return r["preview_url"] if r else None
+
+
+def _deezer(url: str):
+    try:
+        with urllib.request.urlopen(url, timeout=8) as resp:
+            return (json.load(resp) or {}).get("preview") or None
+    except Exception:
+        return None

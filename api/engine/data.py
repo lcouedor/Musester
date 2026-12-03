@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from db import fetchall
 from engine.waves import detect
 from engine import signals as SIG
+from engine import audio as AU
 from util import jloads, days_since, parse_iso, norm, norm_title
 
 TERM_W = {"short_term": 1.0, "medium_term": 0.6, "long_term": 0.3}
@@ -22,8 +23,9 @@ FEATURES = ["family", "family2", "subgenre", "energy", "valence", "heaviness", "
             "lyrics_focus", "texture", "danceability", "moods", "contexts", "known"]
 
 
-def resolve_features(ai: dict, overrides: dict, params: dict) -> tuple:
-    """→ (features, meta). meta[feature] = {value, source, confidence, ai_value}."""
+def resolve_features(ai: dict, overrides: dict, params: dict, audio: dict = None, calib: dict = None) -> tuple:
+    """→ (features, meta). meta[feature] = {value, source, confidence, ai_value[, audio_value]}.
+    Ordre de priorité : ta correction > audio (là où il fait foi) > IA."""
     conf_map = params["confidence"]
     ai_conf = conf_map.get((ai or {}).get("confidence", "medium"), 0.6)
     if not (ai or {}).get("known", True):
@@ -51,6 +53,8 @@ def resolve_features(ai: dict, overrides: dict, params: dict) -> tuple:
         f["_ctx_forced"] = forced
     f["moods"] = f.get("moods") or []
     f["_confidence"] = ai_conf if not overrides else max(ai_conf, min(o["confidence"] for o in overrides.values()))
+    if audio and (params.get("audio") or {}).get("use", 1):
+        AU.fuse(f, meta, ai, overrides, audio, calib, params)
     return f, meta
 
 
@@ -82,6 +86,10 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
             "value": jloads(r["value"]), "source": r["source"], "confidence": r["confidence"]}
 
     reviewed = {r["track_id"] for r in fetchall("SELECT track_id FROM track_reviews WHERE user_id = ?", (user_id,))}
+    # Analyse audio : absente pour un titre → classification IA seule
+    audio = AU.load({r["id"] for r in rows})
+    AU.center_embeddings(audio)
+    calib = AU.calibration(user_id, params) if audio else None
 
     # Une découverte qui est en fait une autre édition d'un titre liké (autre
     # album, single, remaster…) n'est pas une découverte : on l'écarte.
@@ -197,7 +205,8 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
         for a in aids[:2]:
             artist_plays[a] = artist_plays.get(a, 0) + p_decay.get(tid, 0)
         ai = jloads(r["ai"])
-        f, meta = (resolve_features(ai, overrides.get(tid, {}), params) if ai else (None, None))
+        au = audio.get(tid)
+        f, meta = (resolve_features(ai, overrides.get(tid, {}), params, au, calib) if ai else (None, None))
         if f and tid in reviewed:
             # Fiche vérifiée par toi : on fait confiance au classement
             f["_confidence"] = max(f["_confidence"], params["confidence"]["consolidated"])
@@ -212,6 +221,8 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
             "bpm": r["bpm"], "dz_rank": r["dz_rank"], "lang": r["lang"], "reviewed": tid in reviewed,
             "plays_n": p_n.get(tid, 0), "plays_14d": p_14.get(tid, 0), "top_short": top_short.get(tid, 0),
             "heard": not liked and p_n.get(tid, 0) >= HEARD_MIN_PLAYS,
+            "emb": au["emb"] if au and (params.get("audio") or {}).get("use", 1) else None,
+            "audio": au["a"] if au else None,
         }
         # Fatigue (demi-vie courte, écoutes + skips) / tolérance propre au titre
         sg = sig.get(tid) or {}
@@ -251,7 +262,7 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
         "tracks": tracks, "artist_aff": artist_aff, "known_artists": known, "priorities": prios,
         "labels": labels, "waves": waves, "track_wave": track_wave,
         "wave_weight": {w["id"]: w["weight"] for w in waves}, "meta": metas,
-        "ctx_moments": SIG.ctx_moments(learned),
+        "ctx_moments": SIG.ctx_moments(learned), "calib": calib,
     }
 
 
@@ -299,7 +310,10 @@ def refresh_track(catalog: dict, user_id: str, tid: str, params: dict):
                             "WHERE user_id = ? AND track_id = ?", (user_id, tid))}
     reviewed = bool(fetchall("SELECT 1 AS x FROM track_reviews WHERE user_id = ? AND track_id = ?", (user_id, tid)))
     if ai:
-        f, meta = resolve_features(ai, ov, params)
+        au = AU.load([tid]).get(tid)
+        if au:
+            au["emb"] = t.get("emb")  # déjà centrée avec le reste du catalogue
+        f, meta = resolve_features(ai, ov, params, au, AU.calibration(user_id, params) if au else None)
         if reviewed:
             f["_confidence"] = max(f["_confidence"], params["confidence"]["consolidated"])
         t["f"] = f

@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.8.0'
+const VERSION = '5.9.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -26,6 +26,7 @@ const P = {
   badge: '<path d="M12 2.8l2.3 1.7 2.8-.1.9 2.7 2.3 1.6-.9 2.7.9 2.7-2.3 1.6-.9 2.7-2.8-.1L12 21.2l-2.3-1.7-2.8.1-.9-2.7-2.3-1.6.9-2.7-.9-2.7 2.3-1.6.9-2.7 2.8.1z"/><path d="M8.6 12.2l2.3 2.3 4.5-4.7"/>',
   sparkle: '<path d="M12 3.5l1.7 5 5 1.7-5 1.7-1.7 5-1.7-5-5-1.7 5-1.7z"/><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/>',
   play: '<path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none"/>',
+  pause: '<path d="M7.5 5.5h3.2v13H7.5zM13.3 5.5h3.2v13h-3.2z" fill="currentColor" stroke="none"/>',
   refresh: '<path d="M19.5 10.5A7.7 7.7 0 0 0 5.7 7.3L4.5 9"/><path d="M4.5 4.5V9H9"/><path d="M4.5 13.5a7.7 7.7 0 0 0 13.8 3.2l1.2-1.7"/><path d="M19.5 19.5V15H15"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   sliders: '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>',
@@ -745,12 +746,15 @@ function drawTrack(keepScroll = true) {
     const traitRows = TRAITS.filter(tr => f[tr.k] && f[tr.k].value !== null && f[tr.k].value !== undefined).map(tr => {
       const m = f[tr.k]
       const i = tr.vals.findIndex(x => String(x) === String(m.value))
-      const mine = m.source !== 'ai'
+      const mine = m.source !== 'ai' && m.source !== 'audio'
+      const word = (x) => { const j = tr.vals.findIndex(y => String(y) === String(x)); return tr.words[j] ?? x }
+      const heard = m.audio_value !== undefined && m.audio_value !== null
+      const both = heard ? `<div class="small muted both">IA : ${esc(word(m.ai_value))} · écoute : ${esc(word(m.audio_value))}</div>` : ''
       return `<div class="trait" id="trait-${tr.k}">
         <div class="top" onclick="toggleTrait('${tr.k}')"><span class="k">${tr.label}</span>
-          <span class="v">${esc(tr.words[i] ?? m.value)}${mine ? '<span class="mine">modifié par toi</span>' : ''} <span class="chev">${ic('chev')}</span></span></div>
+          <span class="v">${esc(tr.words[i] ?? m.value)}${mine ? '<span class="mine">modifié par toi</span>' : m.source === 'audio' ? '<span class="mine audio">entendu</span>' : ''} <span class="chev">${ic('chev')}</span></span></div>
         ${tr.scale ? `<div class="scale">${tr.vals.map((_, j) => `<i class="${j <= i ? 'on' : ''}"></i>`).join('')}</div>` : ''}
-        <div class="choices hidden">${tr.vals.map((x, j) => `<button class="chip ${j === i ? 'on' : ''}" onclick="setFeature('${id}','${tr.k}',${JSON.stringify(x).replace(/"/g, '&quot;')})">${tr.words[j]}</button>`).join('')}
+        <div class="choices hidden">${both}${tr.vals.map((x, j) => `<button class="chip ${j === i ? 'on' : ''}" onclick="setFeature('${id}','${tr.k}',${JSON.stringify(x).replace(/"/g, '&quot;')})">${tr.words[j]}</button>`).join('')}
           ${mine ? `<button class="linkish" onclick="resetFeature('${id}','${tr.k}')">revenir à l'avis de l'IA</button>` : ''}</div>
       </div>`
     }).join('')
@@ -785,7 +789,8 @@ function drawTrack(keepScroll = true) {
       <h3>Son profil</h3>
       ${famRow || traitRows ? `<div class="card" style="margin:0;padding:4px 14px">${famRow}${traitRows}</div>
         ${moods.length ? `<div class="moods"><span class="k">Ambiance</span>${moods.map(m => `<button class="chip static" onclick="moodInfo('${m}')">${MOODS[m][0]}</button>`).join('')}</div><div id="mood-info" class="info hidden"></div>` : ''}
-        <div class="info">Estimé par l'IA. Si quelque chose sonne faux, touche la ligne pour corriger : ton avis prime toujours.</div>` : '<p class="muted small">Pas encore analysé.</p>'}
+        <div class="info">${t.audio ? "Estimé par l'IA et par l'écoute d'un extrait de 30 s : l'écoute décide pour la voix, l'énergie, la danse et le rythme quand l'IA connaît mal le titre (« entendu »)." : "Estimé par l'IA (pas encore écouté)."} Si quelque chose sonne faux, touche la ligne pour corriger : ton avis prime toujours.</div>
+        ${t.audio ? `<button class="btn block pv" style="margin-top:8px" data-pv="${id}" data-l="Écouter l'extrait (30 s)" onclick="togglePreview('${id}')">${ic(_pvId === id && _pv && !_pv.paused ? 'pause' : 'play')}${_pvId === id && _pv && !_pv.paused ? 'Pause' : "Écouter l'extrait (30 s)"}</button>` : ''}` : '<p class="muted small">Pas encore analysé.</p>'}
 
       <h3>Historique</h3>
       <p class="small muted">${historyLine(t)}</p>`)
@@ -921,7 +926,7 @@ async function setStatus(scope, itemId, status, label) {
 }
 
 // ── mes goûts ────────────────────────────────────────────────────────────
-const LIB_TABS = [['track', 'Titres'], ['artist', 'Artistes'], ['album', 'Albums'], ['disc', 'Découvertes'], ['deep', 'À approfondir']]
+const LIB_TABS = [['track', 'Titres'], ['artist', 'Artistes'], ['album', 'Albums'], ['disc', 'Découvertes'], ['deep', 'À approfondir'], ['judge', 'À trancher']]
 const TYPE_PLURAL = { track: 'titres', artist: 'artistes', album: 'albums' }
 
 function renderLibrary() {
@@ -943,6 +948,7 @@ function renderLibBody() {
   if (!box) return
   if (S.lib.tab === 'disc') return renderDiscovery(box)
   if (S.lib.tab === 'deep') return renderSuggestions(box)
+  if (S.lib.tab === 'judge') return renderJudge(box)
   const k = S.lib.tab
   const filters = [['all', 'Tout', null], ['must', 'Indispensables', 'star'], ['favorite', "J'adore", 'heart'], ['deepen', 'À explorer', 'compass'], ['avoid', 'Pas pour moi', 'ban']]
   if (k === 'track') filters.push(['todo', 'À vérifier', null], ['reviewed', 'Vérifiés', 'badge'])
@@ -1017,6 +1023,70 @@ async function renderDiscovery(box) {
         ${i.reason ? `<div class="reasons"><span class="reason">${esc(i.reason)}</span></div>` : ''}</div>
         <button class="btn small ghost" onclick="event.stopPropagation();rejectDisc('${i.track_id}',this)" aria-label="Retirer">${ic('x')}</button></div>`).join('')}
     </details>`
+}
+
+// ── À trancher : l'IA et l'écoute de l'extrait ne sont pas d'accord ───────
+const FEAT_FR = { energy: 'Énergie', vocals: 'Voix', danceability: 'Ça danse ?' }
+async function renderJudge(box) {
+  box.innerHTML = '<div class="row" style="margin-top:16px"><span class="spinner"></span></div>'
+  let d
+  try { d = await api('/api/arbitrage') } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; return }
+  if (S.lib.tab !== 'judge') return
+  S.judge = d
+  const c = d.calibration || { total: 0, min: 50, features: {} }
+  const calib = c.active
+    ? `<div class="card calib"><b>${ic('check')}Calibré sur tes ${c.total} réponses</b>${Object.entries(c.features).map(([k, s]) => `
+        <div class="row between small"><span>${FEAT_FR[k] || k}</span><span class="muted">IA juste ${Math.round(s.ai * 100)} % · écoute ${Math.round(s.audio * 100)} %${s.winner ? ` → <b>${s.winner === 'audio' ? "l'écoute" : "l'IA"} l'emporte</b>` : ''}</span></div>`).join('')}</div>`
+    : `<div class="calib-bar"><div class="row between small"><span>Calibration</span><span class="muted">${c.total} / ${c.min} réponses</span></div><div class="bar"><i style="width:${Math.min(100, c.total / c.min * 100)}%"></i></div></div>`
+  box.innerHTML = `<div class="info" style="margin-top:4px">${ic('headphones')} Pour ces titres, l'IA et l'écoute d'un extrait de 30 s se contredisent nettement. Écoute, puis touche la bonne valeur : ta réponse corrige le titre et m'apprend à qui faire confiance. Les plus importants (ceux qui tournent le plus) d'abord.</div>
+    ${calib}
+    <p class="small muted" style="margin:10px 0 8px">${d.analyzed} titres sur ${d.tracks} écoutés · ${d.total} à trancher</p>
+    ${d.items.length ? `<div id="judge-list">${d.items.map(judgeCard).join('')}</div>`
+      : `<div class="card empty">${ic('check', 'big')}${d.analyzed ? "Rien à trancher : l'IA et l'écoute sont d'accord." : "Aucun titre n'a encore été analysé à l'écoute."}</div>`}`
+}
+
+function judgeCard(i) {
+  return `<div class="card judge" id="jg-${i.id}">
+    <div class="track" style="border:0;padding:0">${cover(i.cover)}
+      <div class="grow" onclick="showTrack('${i.id}')"><div class="tt">${esc(i.name)}</div><div class="ta">${esc(i.artists.join(', '))}${i.ai_known ? '' : ' · <span class="muted">inconnu de l\'IA</span>'}</div></div>
+      <button class="btn small pv" data-pv="${i.id}" onclick="togglePreview('${i.id}')" aria-label="Écouter l'extrait">${ic('play')}</button></div>
+    ${i.features.map(f => `<div class="jf" data-f="${f.feature}">
+      <div class="small"><b>${esc(f.label)}</b></div>
+      <div class="chips">${f.options.map(o => {
+        const tags = [String(o.value) === String(f.ai) ? 'IA' : '', String(o.value) === String(f.audio) ? 'écoute' : ''].filter(Boolean)
+        return `<button class="chip ${tags.length ? 'cand' : ''}" onclick="judge('${i.id}','${f.feature}',${JSON.stringify(o.value).replace(/"/g, '&quot;')},this)">${esc(o.label)}${tags.length ? `<small>${tags.join(' · ')}</small>` : ''}</button>`
+      }).join('')}</div>
+      <button class="linkish small" onclick="judge('${i.id}','${f.feature}',null,this)">Je ne sais pas</button></div>`).join('')}
+  </div>`
+}
+
+async function judge(id, feature, value, btn) {
+  const row = btn.closest('.jf'), card = btn.closest('.judge')
+  row.querySelectorAll('button').forEach(b => b.disabled = true)
+  try {
+    await api('/api/arbitrage', { method: 'POST', body: { track_id: id, feature, value } })
+    row.innerHTML = `<div class="small muted row">${ic('check')}${esc(FEAT_FR[feature] || feature)} : ${value === null ? 'passé' : 'noté'}</div>`
+    if (!card.querySelector('.jf .chips')) setTimeout(() => { card.classList.add('gone'); setTimeout(() => card.remove(), 250) }, 500)
+  } catch (e) { row.querySelectorAll('button').forEach(b => b.disabled = false); toast(e.message, true) }
+}
+
+// Extrait de 30 s : la source est une redirection publique, chargée
+// directement dans le geste (exigé par iOS pour lancer le son)
+let _pv = null, _pvId = null
+function togglePreview(id) {
+  if (!_pv) {
+    _pv = new Audio()
+    const sync = () => document.querySelectorAll('[data-pv]').forEach(b => {
+      const on = !_pv.paused && b.dataset.pv === _pvId
+      b.classList.toggle('on', on)
+      b.innerHTML = ic(on ? 'pause' : 'play') + (b.dataset.l ? (on ? 'Pause' : b.dataset.l) : '')
+    })
+    _pv.onplay = _pv.onpause = _pv.onended = sync
+    _pv.onerror = () => { toast("Pas d'extrait pour ce titre", true); sync() }
+  }
+  if (_pvId === id && !_pv.paused) return _pv.pause()
+  if (_pvId !== id) { _pv.src = `${API}/api/preview/${id}`; _pvId = id }
+  _pv.play().catch(() => {})
 }
 
 // Artistes / albums à approfondir, repérés automatiquement
@@ -1316,6 +1386,7 @@ const ENGINE = [
   { label: 'Retour des titres déjà proposés', desc: 'Un titre entendu hier peut-il revenir vite ?', opts: ['Rarement', 'Normal', 'Volontiers'], paths: ['weights.repetition'], vals: [[1.4], [0.9], [0.45]] },
   { label: "Même artiste dans une playlist", desc: "Nombre maximum de titres d'un même artiste par heure.", opts: ['2', '3', '4'], paths: ['artist.per_hour'], vals: [[2], [3], [4]] },
   { label: 'Selon le moment de la journée', desc: "Un titre que tu passes surtout le soir (ou le week-end) n'est évité qu'à ce moment-là, au lieu d'être mis de côté partout.", opts: ['Non', 'Oui'], paths: ['moment_prefs'], vals: [[0], [1]] },
+  { label: "L'écoute audio", desc: "Un extrait de 30 s de chaque titre est analysé : il fait foi pour la voix, l'énergie et la danse quand l'IA connaît mal le titre, et affine la ressemblance sonore. « Non » = IA seule.", opts: ['Non', 'Oui'], paths: ['audio.use'], vals: [[0], [1]] },
   { label: "Variété d'un jour à l'autre", desc: 'Plus de hasard = des playlists plus différentes à chaque fois.', opts: ['Peu', 'Normale', 'Beaucoup'], paths: ['weights.noise'], vals: [[0.1], [0.18], [0.3]] },
 ]
 

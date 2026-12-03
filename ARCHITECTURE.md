@@ -131,6 +131,18 @@ web/             front mobile-first, vanilla JS
 - Relevé toutes les 20 s par l'app ouverte (`POST /api/radio/tick`) : l'instance Render peut dormir. Si autre chose joue sur Spotify, la radio se met en veille et n'ajoute rien.
 - Nécessite Spotify Premium et les autorisations `user-read-playback-state` / `user-modify-playback-state`. Elles sont demandées à la connexion mais restent facultatives : leur absence n'affiche pas le bandeau « reconnexion nécessaire », seulement un bouton dans le panneau radio.
 
+**Écoute audio + IA (5.9, `engine/audio.py`, `tools/essentia/analyze.py`, `daily/arbitrate.py`)** : la classification est le pilier de tout, et l'IA ne connaît pas un tiers de la bibliothèque (rap allemand ou russe, phonk, artistes de niche) : sur ces titres, elle devine.
+- **Mesure** hors serveur (Render n'a ni la mémoire ni TensorFlow) : `analyze.py` depuis ton PC, ou le workflow `audio-analysis` (chaque nuit, et manuel). Extrait de 30 s pris sur Deezer par ISRC (même enregistrement ; 79/80 trouvés sur un échantillon de tes likes), sinon par recherche Deezer, sinon iTunes. Les modèles Essentia mesurent : voix / instrumental, dansant, 4 humeurs, éveil / valence (DEAM), BPM, plus une empreinte discogs-effnet (1280 dims, réduite à 64 par projection aléatoire fixe). Table `audio_analysis`, incrémentale ; un titre sans extrait est retenté au bout de 30 jours. Comptez 1,5 à 2,5 s par titre.
+- **Valeurs** : les probabilités brutes sont stockées, et la correspondance vers les échelles Musester est faite à la lecture (`derive`), donc modifiable sans réanalyser. L'énergie combine l'éveil, l'agressivité, l'absence de détente et la danse ; elle a été réglée sur 46 titres connus. Sur un titre agressif, une voix noyée dans les guitares saturées passe facilement pour de l'instrumental : le seuil « instrumental » y monte à 0,95.
+- **Rôles** (`fuse`) : l'audio fait foi pour ce qu'il entend (voix, énergie, danse, tempo) quand l'IA ne connaît pas le titre ou doute. Quand les deux valeurs sont à un cran l'une de l'autre, la finesse de l'IA est gardée. L'IA garde le genre, le sous-genre, les paroles et les contextes ; tes corrections passent avant les deux. La fiche affiche « entendu » quand c'est l'audio qui décide, et « IA : … · écoute : … » sous chaque caractéristique.
+- **Sans analyse audio** (nouveau like pas encore passé à l'écoute, ou titre sans extrait) : le titre garde la classification IA seule et reste candidat partout.
+- **Ressemblance sonore** : les empreintes sont centrées sur la moyenne de ta bibliothèque, puis normées. Sans ce centrage, deux titres quelconques se ressemblent déjà à 0,4. La cohérence d'une playlist, le titre de départ, les remplacements et la radio utilisent ½ caractéristiques + ½ empreinte (`audio.emb_weight`) quand les deux titres ont une empreinte, et les caractéristiques seules sinon.
+- **À trancher** (Mes goûts) : il liste les contradictions nettes (énergie à 2 crans ou plus d'écart, chanté contre instrumental, dansant contre pas dansant), classées par impact (likés, beaucoup écoutés, souvent proposés d'abord), avec l'extrait à écouter (`/api/preview/<id>`, une redirection vers un lien frais, puisque les liens Deezer expirent).
+  - Chaque réponse est une correction humaine et une étiquette de vérité (table `arbitrations`).
+  - « Je ne sais pas » retire seulement le titre de la liste.
+- **Calibration** : à partir de 50 réponses (`audio.calib_min`), et 8 par caractéristique, on compte qui avait raison, de l'IA ou de l'écoute (à un cran près). Avec 10 points d'écart ou plus, le gagnant tranche les désaccords sur cette caractéristique, y compris pour les titres que l'IA connaît, avec son taux de justesse comme confiance.
+- Réglage `audio.use` : 0 revient à l'IA seule.
+
 ## 5. Emplacements Spotify (« slots »)
 
 - Propriété établie **uniquement** par la table `managed_playlists`. Le nom Spotify n'est jamais une preuve.
@@ -190,4 +202,4 @@ web/             front mobile-first, vanilla JS
 | Préférences selon le moment | activées | Réglages → Le moteur |
 | Part de découverte | 0,1 / 0,4 / 0,65 / 0,9 selon la réponse, × facteur du contexte | Réglages → `novelty_factor` |
 | Pause des découvertes non écoutées | 3 propositions **dépassées** sans écoute → 45 j | `ingest/discovery.py` |
-| Audio mesuré (Essentia) | évalué, pas branché : voir `tools/essentia/README.md` | workflow `essentia-eval` (manuel) |
+| Audio mesuré (Essentia) | branché : fait foi sur voix / énergie / danse / tempo quand l'IA doute ; empreinte = ½ de la ressemblance | `audio` (`use`, `emb_weight`, `calib_min`) |

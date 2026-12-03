@@ -486,3 +486,63 @@ def test_radio_skips_feed_fatigue(env):
                    [((now - timedelta(days=d)).strftime("%Y-%m-%dT%H:%M:%SZ"),) for d in range(1, 4)])
     t = load_catalog("u1", merged())["tracks"]["rock4"]
     assert t["skips_21d"] == 3
+
+
+def _audio(tid, raw):
+    import json
+    db.execute("""INSERT INTO audio_analysis (track_id, status, source, source_id, preview_url, features, embedding,
+                  model, analyzed_at) VALUES (?, 'ok', 'itunes', '1', 'https://example.test/p.m4a', ?, ?, 'x',
+                  '2026-12-01T00:00:00Z')""", (tid, json.dumps(raw), json.dumps([0.1 * (hash(tid) % 7)] * 64)))
+
+
+def test_arbitrage_queue_decide_and_calibration(client):
+    from tests.test_audio import PIANO, DISCO
+    # rock (IA : énergie 4, chanté) entendu comme du piano calme → désaccord
+    _audio("rock1", PIANO)
+    _audio("rock2", PIANO)
+    _audio("pop1", DISCO)  # pop « modérée » pour l'IA, à fond à l'écoute → désaccord aussi
+    _audio("pop2", {**DISCO, "arousal": 5.0, "relaxed": 0.5})  # proche de l'IA → rien
+    from engine.data import invalidate
+    invalidate("u1")
+    r = client.get("/api/arbitrage").get_json()["data"]
+    ids = [i["id"] for i in r["items"]]
+    assert set(ids) == {"rock1", "rock2", "pop1"} and r["analyzed"] == 4
+    feats = {f["feature"] for f in r["items"][0]["features"]}
+    assert feats == {"energy", "vocals"}
+    # Je tranche : l'écoute a raison sur l'énergie, l'IA sur la voix
+    assert client.post("/api/arbitrage", json={"track_id": "rock1", "feature": "energy", "value": 1}
+                       ).get_json()["data"]["choice"] == "audio"
+    assert client.post("/api/arbitrage", json={"track_id": "rock1", "feature": "vocals", "value": "vocal"}
+                       ).get_json()["data"]["choice"] == "ai"
+    assert client.post("/api/arbitrage", json={"track_id": "rock2", "feature": "energy", "value": None}
+                       ).get_json()["data"]["choice"] == "unsure"
+    assert client.post("/api/arbitrage", json={"track_id": "rock2", "feature": "energy", "value": 9}
+                       ).status_code == 400
+    r = client.get("/api/arbitrage").get_json()["data"]
+    left = {(i["id"], f["feature"]) for i in r["items"] for f in i["features"]}
+    assert left == {("rock2", "vocals"), ("pop1", "energy")}
+    assert r["calibration"]["total"] == 2 and not r["calibration"]["active"]
+    t = client.get("/api/track/rock1").get_json()["data"]
+    assert t["features"]["energy"]["value"] == 1 and t["features"]["energy"]["source"] == "human"
+    assert t["audio"]["energy"] == 1
+    r = client.get("/api/preview/rock1")
+    assert r.status_code == 302 and r.headers["Location"].startswith("https://example.test")
+
+
+def test_unanalysed_tracks_still_used(env):
+    """Des titres analysés et d'autres pas : tout le monde reste candidat."""
+    from tests.test_audio import PIANO
+    for i in range(30):
+        _audio(f"score{i}", PIANO)
+    from engine.data import load_catalog
+    from engine.params import merged
+    cat = load_catalog("u1", merged())
+    with_audio = [t for t in cat["tracks"].values() if t.get("emb")]
+    without = [t for t in cat["tracks"].values() if not t.get("emb") and t.get("f")]
+    assert len(with_audio) == 30 and len(without) == 150
+    gen = env
+    from tests.test_flow import FakeJob
+    gen.run(FakeJob(), "u1", "2026-12-03", "guided", {"contexts": ["focus", "drive"], "discovery": "balanced"})
+    from db import fetchall
+    picked = {r["track_id"] for r in fetchall("SELECT track_id FROM proposals WHERE user_id = 'u1'")}
+    assert any(p.startswith("score") and int(p[5:]) >= 30 for p in picked)  # non analysés aussi
