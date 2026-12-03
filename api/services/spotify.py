@@ -120,6 +120,24 @@ class Spotify:
         return self.get("/me/player/recently-played", **params).get("items", [])
 
     # ------------------------------------------------------------- catalog
+    def tracks(self, ids: list) -> list:
+        """Métadonnées de titres (batch de 50, sinon un par un)."""
+        out = []
+        try:
+            for i in range(0, len(ids), 50):
+                out.extend(t for t in self.get("/tracks", ids=",".join(ids[i:i + 50])).get("tracks", []) if t)
+            return out
+        except SpotifyError as e:
+            if e.status not in (403, 404, 410, 400):
+                raise
+        for tid in ids[len(out):]:
+            try:
+                out.append(self.get(f"/tracks/{tid}"))
+            except SpotifyError as e:
+                if e.status != 404:
+                    raise
+        return out
+
     def artists(self, ids: list) -> list:
         out = []
         if self._batch_artists_ok:

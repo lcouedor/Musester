@@ -70,6 +70,7 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
         WHERE t.id IN (SELECT track_id FROM library WHERE user_id = ? AND removed_at IS NULL)
            OR t.id IN (SELECT track_id FROM discovery WHERE user_id = ? AND status = 'active')
            OR t.id IN (SELECT track_id FROM plays WHERE user_id = ? AND played_at >= ?
+                       AND (ms_played IS NULL OR ms_played >= 30000)
                        GROUP BY track_id HAVING COUNT(*) >= ?)
     """, (user_id, user_id, user_id, _iso_days_ago(now, HEARD_DAYS), HEARD_MIN_PLAYS))
 
@@ -105,6 +106,8 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
     p_decay, p_last, p_36, p_n, p_14 = {}, {}, set(), {}, {}
     for p in plays:
         tid = p["track_id"]
+        if p.get("ms_played") is not None and p["ms_played"] < 30000:
+            continue  # écoute de moins de 30 s (historique importé) : un skip, pas une écoute
         d = days_since(p["played_at"], now)
         p_decay[tid] = p_decay.get(tid, 0) + 0.5 ** (d / hl)
         p_last[tid] = min(p_last.get(tid, 1e9), d)

@@ -309,3 +309,35 @@ def test_history_reports_how_far_playlists_were_heard(client, env):
     h = client.get("/api/history").get_json()["data"]
     pl = h["generations"][0]["summary"]["playlists"][0]
     assert pl["listen"] == {"heard": 3, "reached": 5}
+
+
+def test_import_extended_history_dedupes_api_plays(client):
+    import io, json, zipfile
+    # Une écoute déjà collectée par l'API (même titre, horodatage dans la fenêtre de l'écoute exportée)
+    db.execute("INSERT INTO plays (user_id, played_at, track_id, context_uri) VALUES ('u1', '2026-11-10T08:03:10Z', 'rock1', NULL)")
+    export = [
+        {"ts": "2026-11-10T08:03:20Z", "ms_played": 200000, "spotify_track_uri": "spotify:track:rock1",
+         "reason_start": "trackdone", "reason_end": "trackdone", "shuffle": False, "skipped": False, "platform": "ios"},
+        {"ts": "2026-11-10T08:04:00Z", "ms_played": 12000, "spotify_track_uri": "spotify:track:rock2",
+         "reason_start": "trackdone", "reason_end": "fwdbtn", "shuffle": False, "skipped": True, "platform": "ios"},
+        {"ts": "2025-06-01T20:00:00Z", "ms_played": 180000, "spotify_track_uri": "spotify:track:score1",
+         "reason_start": "clickrow", "reason_end": "endplay", "shuffle": True, "skipped": None, "platform": "osx"},
+        {"ts": "2025-06-01T21:00:00Z", "ms_played": 900000, "spotify_episode_uri": "spotify:episode:pod"},
+    ]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("Spotify Extended Streaming History/Streaming_History_Audio_2025-2026.json", json.dumps(export))
+        z.writestr("Spotify Extended Streaming History/Streaming_History_Video_2025.json", "[]")
+    from ingest import history_import
+    r = history_import.run(FakeJob(), "u1", [("my_spotify_data.zip", buf.getvalue())])
+    assert r == {"read": 3, "added": 2, "merged": 1, "tracks_fetched": 0, "from": "2025-06-01", "to": "2026-11-10"}
+    rows = {x["track_id"]: x for x in db.fetchall("SELECT * FROM plays WHERE user_id = 'u1'")}
+    assert rows["rock1"]["ms_played"] == 200000 and rows["rock1"]["platform"] == "ios"  # complétée, pas dupliquée
+    assert rows["rock2"]["reason_end"] == "fwdbtn" and rows["rock2"]["source"] == "export"
+    # Réimporter ne duplique rien
+    r2 = history_import.run(FakeJob(), "u1", [("my_spotify_data.zip", buf.getvalue())])
+    assert db.fetchone("SELECT COUNT(*) AS n FROM plays WHERE user_id = 'u1'")["n"] == 3
+    # Route HTTP (multipart)
+    resp = client.post("/api/import/history", data={"files": (io.BytesIO(buf.getvalue()), "x.zip")},
+                       content_type="multipart/form-data")
+    assert resp.status_code == 200 and resp.get_json()["data"]["job_id"]

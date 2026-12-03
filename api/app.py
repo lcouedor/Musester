@@ -15,13 +15,14 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logging.getLogger("urllib3").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-VERSION = "5.5.0"
+VERSION = "5.6.0"
 FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "..", "web")
 
 
 def create_app() -> Flask:
     app = Flask(__name__, static_folder=None)
     app.secret_key = os.getenv("SECRET_KEY") or secrets.token_hex(32)
+    app.config["MAX_CONTENT_LENGTH"] = 150 * 1024 * 1024  # export Spotify (zip)
     is_prod = bool(os.getenv("RENDER") or os.getenv("FLASK_ENV") == "production")
     app.config.update(SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=is_prod, SESSION_COOKIE_HTTPONLY=True)
     CORS(app, origins=[config.FRONTEND_URL], allow_headers=["Content-Type", "Authorization"],

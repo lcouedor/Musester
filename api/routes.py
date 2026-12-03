@@ -764,6 +764,22 @@ def permanent_track(uid, pid, tid):
     return ok({"removed": True})
 
 
+@bp.route("/api/import/history", methods=["POST"])
+@auth
+def import_history(uid):
+    """Historique d'écoute complet (export Spotify) : fichiers JSON ou zip."""
+    from ingest import history_import
+    files = request.files.getlist("files")
+    blobs = [(f.filename or "x.json", f.read()) for f in files if f]
+    if not blobs:
+        return err("Aucun fichier reçu")
+    try:
+        sp = Spotify(get_valid_token(uid))
+    except Exception:
+        sp = None
+    return ok({"job_id": jobs.start("import", uid, history_import.run, uid, blobs, sp)})
+
+
 @bp.route("/api/vocab")
 def vocab():
     return ok({"families": FAMILY_LIST, "moods": MOODS, "tempos": TEMPOS, "vocals": VOCALS, "textures": TEXTURES,

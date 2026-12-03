@@ -22,9 +22,16 @@ LYRICS_EXCERPT = 300
 
 
 # ------------------------------------------------------------ candidates
+def _heard_since() -> str:
+    from datetime import datetime, timezone, timedelta
+    from engine.data import HEARD_DAYS
+    return (datetime.now(timezone.utc) - timedelta(days=HEARD_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def pending_tracks(user_id: str, kind: str, limit: int = 5000) -> list:
-    """Morceaux de la bibliothèque (likes) puis du pool de découverte qui
-    manquent d'enrichissement (kind='enrich') ou de classification ('ai')."""
+    """Morceaux de la bibliothèque (likes), du pool de découverte, puis
+    écoutés souvent sans like (≥ 3 fois en 18 mois), qui manquent
+    d'enrichissement (kind='enrich') ou de classification ('ai')."""
     table, cond = ("track_enrich", "e.track_id IS NULL") if kind == "enrich" else \
                   ("track_ai", f"(e.track_id IS NULL OR e.version < {config.CLASSIFIER_VERSION})")
     rows = fetchall(f"""
@@ -37,7 +44,13 @@ def pending_tracks(user_id: str, kind: str, limit: int = 5000) -> list:
         FROM discovery d JOIN tracks t ON t.id = d.track_id
         LEFT JOIN {table} e ON e.track_id = t.id
         WHERE d.user_id = ? AND d.status = 'active' AND {cond}
-    """, (user_id, user_id))
+        UNION ALL
+        SELECT t.id, t.name, t.artist_ids, t.artist_names, t.album_name, t.release_date, t.duration_ms, t.isrc, 2 AS pri
+        FROM tracks t LEFT JOIN {table} e ON e.track_id = t.id
+        WHERE {cond} AND t.id IN (SELECT track_id FROM plays WHERE user_id = ? AND played_at >= ?
+                                  AND (ms_played IS NULL OR ms_played >= 30000)
+                                  GROUP BY track_id HAVING COUNT(*) >= 3)
+    """, (user_id, user_id, user_id, _heard_since()))
     seen, out = set(), []
     for r in sorted(rows, key=lambda r: r["pri"]):
         if r["id"] in seen:

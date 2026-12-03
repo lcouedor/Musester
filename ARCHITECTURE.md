@@ -113,6 +113,8 @@ web/             front mobile-first, vanilla JS
 - **`context_uri`** : une écoute depuis une playlist Musester est un signal positif fiable. Elle renforce l'affinité, et la qualité d'une découverte. L'Historique affiche, pour chaque playlist, jusqu'à quel titre elle a été écoutée.
 - **Découvertes en pause** : une découverte n'est comptée « ignorée » que si l'écoute de la playlist a dépassé sa position (colonne `proposals.position`). Un titre jamais atteint est neutre.
 
+**Historique complet** (`ingest/history_import.py`, Réglages → Historique complet) : import de l'export Spotify « Extended streaming history » (zip ou fichiers JSON `Streaming_History_Audio_*`). Les podcasts et vidéos sont ignorés. Une écoute déjà collectée par l'API (même titre, horodatage dans la fenêtre de l'écoute exportée, ± 15 s) est **complétée** (durée écoutée, raisons de début et de fin, aléatoire, appareil), pas dupliquée. Réimporter ne crée aucun doublon. Les écoutes de moins de 30 s comptent comme des skips, pas comme des écoutes. Les titres inconnus écoutés au moins 3 fois sont récupérés sur Spotify, puis classés à la préparation suivante, comme tous les titres « déjà écoutés ». Ensuite, la collecte horaire suffit à tenir l'historique à jour.
+
 ## 5. Emplacements Spotify (« slots »)
 
 - Propriété établie **uniquement** par la table `managed_playlists`. Le nom Spotify n'est jamais une preuve.

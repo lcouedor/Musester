@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.5.0'
+const VERSION = '5.6.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -1016,6 +1016,14 @@ async function renderSettings() {
       <button class="btn block" onclick="maybeStartPrep(true);toast('Mise à jour lancée')">${ic('refresh')}Tout remettre à jour</button>
     </div>
 
+    <div class="section-title"><h3>${ic('clock')}Historique complet</h3></div>
+    <div class="card small stack">
+      <div>Demande ton « historique de streaming étendu » à Spotify (Compte → Confidentialité → Télécharger tes données), reçu sous 30 jours. Dépose ici le zip ou ses fichiers JSON : je saurai ce que tu écoutes vraiment depuis des années (et ce que tu passes), pas seulement depuis l'arrivée de Musester.</div>
+      <input type="file" id="hist-files" accept=".zip,.json,application/zip,application/json" multiple>
+      <div id="hist-job"></div>
+      <button class="btn block" id="hist-go" onclick="importHistory()">${ic('plus')}Importer</button>
+    </div>
+
     <div class="section-title"><h3>${ic('shield')}Mes règles</h3></div>
     <div id="rules"><span class="spinner"></span></div>
 
@@ -1026,6 +1034,26 @@ async function renderSettings() {
     <div class="row"><button class="btn grow" onclick="login()">Reconnecter Spotify</button><button class="btn grow danger" onclick="logout()">Déconnexion</button></div>
     <p class="muted small center" style="margin-top:20px">Musester ${VERSION}</p>`
   loadRules(); loadEngine()
+}
+
+async function importHistory() {
+  const files = [...($('hist-files')?.files || [])]
+  if (!files.length) { toast('Choisis le zip ou les fichiers JSON de ton export'); return }
+  const fd = new FormData()
+  files.forEach(f => fd.append('files', f))
+  const box = $('hist-job'), go = $('hist-go')
+  go.disabled = true
+  box.innerHTML = '<div class="row"><span class="spinner"></span>Envoi…</div>'
+  try {
+    const res = await fetch(API + '/api/import/history', { method: 'POST', body: fd, cache: 'no-store', headers: { Authorization: `Bearer ${localStorage.getItem(TOKEN_KEY) || ''}` } })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || data.error) throw new Error(data.error || `Erreur ${res.status}`)
+    const j = await pollJob(data.data.job_id, (j) => { if ($('hist-job')) $('hist-job').innerHTML = `<div class="row"><span class="spinner"></span>${esc(j.message || '…')}</div>` })
+    if (j.status === 'error') throw new Error(j.error || 'Import impossible')
+    const r = j.result || {}
+    if ($('hist-job')) $('hist-job').innerHTML = `<div class="info">${ic('check')} ${r.read} écoutes lues (du ${dateFr(r.from)} au ${dateFr(r.to)}) : ${r.added} ajoutées, ${r.merged} déjà connues complétées.</div>`
+    toast('Historique importé')
+  } catch (e) { if ($('hist-job')) $('hist-job').innerHTML = ''; toast(e.message, true) } finally { if ($('hist-go')) $('hist-go').disabled = false }
 }
 
 const RULE_KIND = { exclude: 'interdit', only: 'uniquement', prefer: 'plus souvent', limit: 'limite', other: 'vérifiée au cas par cas' }
