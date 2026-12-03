@@ -174,11 +174,17 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
     excluded = set(seq) | set(skipped) | {seed["id"]} | skipped_today(uid, local_today(params.get("tz") or "Europe/Paris"))
     rng = random.Random(rng_seed if rng_seed is not None else int(time.time()) + len(seq))
     mix = st.get("mix", "mix")
+    # Tes titres : likés ou déjà écoutés. Découverte : jamais écoutée (même
+    # une fois) et pas déjà dans tes playlists du jour
     known = lambda t: bool(t.get("liked") or t.get("heard"))
+
+    def is_new(t):
+        lp = t.get("last_proposed_days")
+        return not known(t) and not (t.get("plays_n") or 0) and not (lp is not None and lp < 1)
     out = []
     for _ in range(n):
         last_arts = {a for t in (seq + out)[-3:] if t in tracks for a in (tracks[t].get("artist_ids") or [])}
-        recent_new = [t for t in (seq + out)[-2:] if t in tracks and not known(tracks[t])] \
+        recent_new = [t for t in (seq + out)[-2:] if t in tracks and is_new(tracks[t])] \
             + [t for t in (seq + out)[-2:] if t in (st.get("fresh_all") or [])]
         # Découvertes : toujours ; un peu des deux : environ un titre sur trois
         want_new = mix == "discover" or (mix == "mix" and not recent_new)
@@ -193,7 +199,7 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
             tid = t["id"]
             if tid in excluded or tid in out or any(a in last_arts for a in (t.get("artist_ids") or [])):
                 continue
-            if (mix == "mine" and not known(t)) or (want_new and known(t)):
+            if (mix == "mine" and not known(t)) or (want_new and not is_new(t)):
                 continue
             fit = 1.0
             if ctx:

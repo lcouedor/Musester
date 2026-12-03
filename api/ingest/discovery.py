@@ -516,11 +516,18 @@ def radio_discoveries(sp: Spotify, user_id: str, catalog: dict, seed_id: str, n:
     with ThreadPoolExecutor(6) as ex:
         found = list(ex.map(check, songs[: n + 4]))
     pool = _Pool(user_id)
+    # Déjà écouté (même une fois, même avant Musester) : pas une découverte
+    ids = [st["id"] for _, st in found if st]
+    played = set()
+    if ids:
+        ph = ",".join("?" * len(ids))
+        played = {r["track_id"] for r in fetchall(
+            f"SELECT DISTINCT track_id FROM plays WHERE user_id = ? AND track_id IN ({ph})", [user_id] + ids)}
     added = []
     for s, st in found:
         if len(added) >= n:
             break
-        if st and pool.add(st, "radio", s["why"][:80], seed_id, 0.7):
+        if st and st["id"] not in played and pool.add(st, "radio", s["why"][:80], seed_id, 0.7):
             added.append(st["id"])
     pool.flush()
     return added
