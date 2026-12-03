@@ -14,7 +14,7 @@ from datetime import date
 
 import config
 from db import fetchall, fetchone, execute
-from engine.vocab import CONTEXTS, VIBES, DISCOVERY_LEVELS, UNIVERSES, ASKED_CONTEXTS, CONTEXT_MERGE, FAMILY_FR
+from engine.vocab import CONTEXTS, BASE_CONTEXTS, VIBES, DISCOVERY_LEVELS, UNIVERSES, ASKED_CONTEXTS, CONTEXT_MERGE, FAMILY_FR
 from services import llm
 from util import jloads, jdumps, days_since
 
@@ -37,10 +37,12 @@ DIMENSIONS = {
 SPECIAL = {
     "avoid": ["Un genre à éviter aujourd'hui ?", "Quelque chose que tu ne veux pas entendre ?"],
     "seed": ["Un titre ou un artiste en tête ?", "Une envie précise pour démarrer ?"],
+    "sounds": ["Qu'est-ce qui te ferait envie aujourd'hui ?", "Tu as envie d'entendre quoi aujourd'hui ?",
+               "Quels sons pour ta journée ?", "Tu pars de quels titres aujourd'hui ?"],
 }
 ENERGY_SHIFT = {"low": -1, "normal": 0, "high": 1}
 TIME_FACTOR = {"short": 0.6, "medium": 1.0, "long": 1.5, "allday": 2.2}
-QUESTIONS_VERSION = 4
+QUESTIONS_VERSION = 5
 
 FALLBACK = {
     "contexts": ["Qu'est-ce qui t'attend aujourd'hui ?", "Au programme de la journée ?",
@@ -83,7 +85,7 @@ def habits(user_id: str, day: str) -> dict:
         contexts = [c for c, s in sorted(ctx_score.items(), key=lambda x: -x[1]) if s >= 0.45 * top][:3]
     else:
         contexts = ["focus", "drive"] if wd < 5 else ["chill", "drive"]
-    return {"contexts": contexts, "vibe": "auto", "discovery": last_disc or "balanced",
+    return {"contexts": contexts, "sounds": [], "vibe": "auto", "discovery": last_disc or "balanced",
             "universes": last_univ, "energy": last.get("energy", "normal"), "time": last.get("time", "medium"),
             "discovery_by_ctx": last.get("discovery_by_ctx") or {}, "avoid": [], "seed": None,
             "_learned": bool(ctx_score)}
@@ -125,15 +127,16 @@ def build_questions(user_id: str, day: str, hour: int = 9) -> dict:
         if data.get("v") == QUESTIONS_VERSION:
             data["defaults"] = defaults
             data["families"] = _families(user_id)
+            data["suggestions"] = _suggestions(user_id, day)
             return data
 
     rng = random.Random(f"{user_id}-{day}")
     d = date.fromisoformat(day)
     # Une petite minute : tout est prérempli d'après tes habitudes, on peut
-    # enchaîner « Suivant ». Les univers ne sont demandés qu'un jour sur deux.
-    # Pas d'« humeur » pour toute la journée (trop dur à dire d'avance, et
-    # elle varie d'un moment à l'autre) : elle se dit en texte libre si besoin.
-    asked = ["contexts", "energy", "time", "discovery"] + (["universes"] if rng.random() < 0.5 else [])
+    # enchaîner « Suivant ». Pas d'« humeur » ni de « moment » à choisir dans
+    # une liste (trop dur à dire d'avance, et une activité dit mal quel son
+    # on veut) : on part de titres (5.15), le reste se dit en texte libre.
+    asked = ["energy", "time", "discovery"]
 
     questions = None
     try:
@@ -152,13 +155,24 @@ def build_questions(user_id: str, day: str, hour: int = 9) -> dict:
         questions = [{"dimension": k, "text": rng.choice(FALLBACK[k]), "multi": DIMENSIONS[k]["multi"],
                       "options": [{"value": v, "label": l} for v, l in DIMENSIONS[k]["options"].items()]}
                      for k in asked]
-    questions += [{"dimension": k, "text": rng.choice(SPECIAL[k]), "special": True} for k in ("avoid", "seed")]
+    questions = [{"dimension": "sounds", "text": rng.choice(SPECIAL["sounds"]), "special": True}] + questions
+    questions += [{"dimension": "avoid", "text": rng.choice(SPECIAL["avoid"]), "special": True}]
     data = {"day": day, "greeting": greeting, "questions": questions, "v": QUESTIONS_VERSION}
     execute("""INSERT INTO daily_questions (user_id, day, data) VALUES (?, ?, ?)
                ON CONFLICT (user_id, day) DO UPDATE SET data = excluded.data""", (user_id, day, jdumps(data)))
     data["defaults"] = defaults
     data["families"] = _families(user_id)
+    data["suggestions"] = _suggestions(user_id, day)
     return data
+
+
+def _suggestions(user_id: str, day: str) -> list:
+    from daily.seeds import suggest
+    try:
+        return suggest(user_id, day)
+    except Exception as e:
+        logger.warning("seed suggestions failed: %s", e)
+        return []
 
 
 def _families(user_id: str, n: int = 12) -> list:
@@ -190,8 +204,8 @@ def _validate(out: dict, asked: list):
 _FT_SCHEMA = {
     "type": "object",
     "properties": {
-        "add_contexts": {"type": "array", "items": {"type": "string", "enum": list(CONTEXTS)}},
-        "remove_contexts": {"type": "array", "items": {"type": "string", "enum": list(CONTEXTS)}},
+        "add_contexts": {"type": "array", "items": {"type": "string", "enum": list(BASE_CONTEXTS)}},
+        "remove_contexts": {"type": "array", "items": {"type": "string", "enum": list(BASE_CONTEXTS)}},
         "vibe": {"type": "string", "enum": list(VIBES)},
         "discovery": {"type": "string", "enum": ["unchanged"] + list(DISCOVERY_LEVELS)},
         "prefer_universes": {"type": "array", "items": {"type": "string", "enum": list(UNIVERSES)}},
@@ -199,20 +213,22 @@ _FT_SCHEMA = {
         "energy_shift": {"type": "integer", "enum": [-1, 0, 1]},
         "durations": {"type": "array", "items": {
             "type": "object",
-            "properties": {"context": {"type": "string", "enum": list(CONTEXTS)},
+            "properties": {"context": {"type": "string", "enum": list(BASE_CONTEXTS)},
                            "minutes": {"type": "integer"}},
             "required": ["context", "minutes"], "additionalProperties": False}},
+        "vocals": {"type": "string", "enum": ["any", "fewer", "instrumental", "vocal"]},
+        "calm": {"type": "boolean"},
         "summary": {"type": "string"},
     },
     "required": ["add_contexts", "remove_contexts", "vibe", "discovery", "prefer_universes",
-                 "avoid_universes", "energy_shift", "durations", "summary"],
+                 "avoid_universes", "energy_shift", "durations", "vocals", "calm", "summary"],
     "additionalProperties": False,
 }
 
 _FT_SYSTEM = """Traduis la demande libre d'un utilisateur (en français) en ajustements structurés pour un générateur de playlists. Contextes: """ + \
-    ", ".join(f"{k}={v['desc']}" for k, v in CONTEXTS.items()) + \
+    ", ".join(f"{k}={v['desc']}" for k, v in BASE_CONTEXTS.items()) + \
     ". Univers: " + ", ".join(f"{k}={v}" for k, v in UNIVERSES.items()) + \
-    """. vibe='auto' si rien n'est dit sur l'ambiance. N'invente rien qui n'est pas demandé. durations seulement si une durée est explicitement mentionnée. summary: reformulation en 8 mots max."""
+    """. vibe='auto' si rien n'est dit sur l'ambiance. vocals : 'instrumental' si la musique doit rester sans paroles (concentration, lecture…), 'fewer' si peu de chant gênerait moins (en fond pendant une partie, une discussion…), 'vocal' si on veut chanter, 'any' sinon. calm : true seulement si le moment demande une musique douce et sans agressivité (s'endormir, lire, dîner calme…). energy_shift : -1 si le moment appelle plus calme, +1 si plus d'énergie, 0 sinon. N'invente rien qui n'est pas demandé. durations seulement si une durée est explicitement mentionnée. summary: reformulation en 8 mots max."""
 
 
 def interpret_free_text(text: str) -> dict:

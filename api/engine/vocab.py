@@ -88,7 +88,18 @@ CONTEXTS = {
     "commute": {"label": "Trajet",   "desc": "Transports / marche"},
     "morning": {"label": "Matin",    "desc": "Réveil / matinée"},
 }
+# Moments « classiques » : jugés par l'IA titre par titre (classification)
 CONTEXT_LIST = list(CONTEXTS)
+BASE_CONTEXTS = dict(CONTEXTS)
+# Playlists « autour d'un titre » (5.15) : pas un moment d'écoute mais un
+# son, celui du titre choisi le matin. Clés internes, une par playlist.
+SOUND_CONTEXTS = ["sound1", "sound2", "sound3", "sound4"]
+for _k in SOUND_CONTEXTS:
+    CONTEXTS[_k] = {"label": "Autour de", "desc": "Autour d'un titre"}
+
+
+def is_sound(ctx) -> bool:
+    return ctx in SOUND_CONTEXTS
 
 VIBES = {
     "auto":        "Comme d'habitude",

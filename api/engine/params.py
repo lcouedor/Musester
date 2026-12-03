@@ -42,7 +42,11 @@ DEFAULTS = {
     "track_length": {
         "focus": [45, 720], "chill": [50, 660], "drive": [75, 480], "party": [75, 420],
         "social": [70, 480], "workout": [75, 480], "commute": [70, 480], "morning": [70, 420],
+        "sound1": [50, 600], "sound2": [50, 600], "sound3": [50, 600], "sound4": [50, 600],
     },
+    # Playlists autour d'un titre : nombre de plus proches voisins (en son)
+    # retenus avant les autres critères
+    "sound_neighbours": 120,
     "fit_threshold": 0.5,       # en dessous : morceau incompatible avec le contexte
     "must_fit_threshold": 0.6,  # un incontournable n'est placé que si vraiment compatible
     "coherence_floor": 0.6,     # en dessous : morceau hors-thème, exclu
@@ -58,11 +62,13 @@ DEFAULTS = {
     "durations": {               # minutes cibles par contexte (≥ min_minutes)
         "focus": 120, "drive": 70, "workout": 60, "chill": 75,
         "social": 120, "party": 120, "commute": 45, "morning": 50,
+        "sound1": 80, "sound2": 80, "sound3": 80, "sound4": 80,
     },
     # part de nouveauté qu'un contexte tolère (multiplie l'envie de découverte)
     "novelty_factor": {
         "focus": 0.6, "drive": 1.0, "workout": 0.8, "chill": 0.8,
         "social": 0.45, "party": 0.4, "commute": 1.0, "morning": 0.8,
+        "sound1": 0.8, "sound2": 0.8, "sound3": 0.8, "sound4": 0.8,
     },
     # vagues de likes
     "waves": {

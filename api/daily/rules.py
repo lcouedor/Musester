@@ -10,7 +10,7 @@ import logging
 import uuid
 
 import config
-from engine.vocab import FAMILY_LIST, MOODS, VOCALS, CONTEXTS, FAMILY_FR
+from engine.vocab import FAMILY_LIST, MOODS, VOCALS, CONTEXTS, BASE_CONTEXTS, FAMILY_FR
 from services import llm
 from util import settings_get, settings_set, now_iso
 
@@ -38,7 +38,7 @@ _SCHEMA = {
     "type": "object",
     "properties": {
         "kind": {"type": "string", "enum": ["exclude", "only", "prefer", "limit", "other"]},
-        "contexts": {"type": "array", "items": {"type": "string", "enum": list(CONTEXTS)}},
+        "contexts": {"type": "array", "items": {"type": "string", "enum": list(BASE_CONTEXTS)}},
         "families": {"type": "array", "items": {"type": "string", "enum": FAMILY_LIST}},
         "artists": {"type": "array", "items": {"type": "string"}},
         "moods": {"type": "array", "items": {"type": "string", "enum": MOODS}},
@@ -64,7 +64,7 @@ _SYSTEM = ("Tu traduis une règle écrite en français par un utilisateur, pour 
            "(noms exacts), moods, vocals, languages (codes ISO 639-1 de la langue chantée, ex. fr, en), "
            "energy_min / energy_max sur une échelle 1 (très calme) à 5 (maximale), 0 = pas de borne.\n"
            "contexts: les playlists concernées, vide = toutes. Contextes : "
-           + ", ".join(f"{k} = {v['desc']}" for k, v in CONTEXTS.items())
+           + ", ".join(f"{k} = {v['desc']}" for k, v in BASE_CONTEXTS.items())
            + ".\nFamilles : " + ", ".join(f"{k} ({v})" for k, v in FAMILY_FR.items())
            + "\nsummary : la règle reformulée simplement en français, 12 mots max, telle que tu l'as comprise.")
 

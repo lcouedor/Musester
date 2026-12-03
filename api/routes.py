@@ -16,7 +16,7 @@ from db import fetchall, fetchone, execute
 from engine.compose import explain_track, CATEGORY_FR
 from engine.data import load_catalog, cached_catalog, refresh_track, invalidate
 from engine.params import merged, DEFAULTS
-from engine.vocab import (CONTEXTS, VIBES, UNIVERSES, STATUSES, FAMILY_LIST, MOODS, TEMPOS,
+from engine.vocab import (CONTEXTS, BASE_CONTEXTS, VIBES, UNIVERSES, STATUSES, FAMILY_LIST, MOODS, TEMPOS,
                           VOCALS, TEXTURES, FAMILIES, FAMILY_FR, STATUS_ORDER, STATUS_FR, CONTEXT_MERGE)
 from ingest import prep, discovery as disc_mod
 from services import jobs
@@ -136,7 +136,7 @@ def status(uid):
         "gen_job": jobs.running("generate", uid),
         "generation": {**gen_row, "summary": _fresh_summary(uid, day, jloads(gen_row["summary"]))} if gen_row else None,
         "missing_scopes": missing_scopes(uid),
-        "vocab": {"contexts": {k: v["desc"] for k, v in CONTEXTS.items()}, "vibes": VIBES,
+        "vocab": {"contexts": {k: v["desc"] for k, v in BASE_CONTEXTS.items()}, "vibes": VIBES,
                   "universes": UNIVERSES, "statuses": STATUSES, "categories": CATEGORY_FR},
     })
 
@@ -255,7 +255,9 @@ def playlists(uid):
                                   "created_at", "updated_at", "sync_status")}
         item.update({"mix": ex.get("mix"), "theme": ex.get("theme"), "warnings": ex.get("warnings"),
                      "musts": ex.get("musts"), "count": len(jloads(r["track_ids"], [])),
-                     "rules": ex.get("rules"), "from": ex.get("from"),
+                     "rules": ex.get("rules"),
+                     "from": ({**ex["from"], "cover": (meta.get(ex["from"]["id"]) or {}).get("cover")}
+                              if (ex.get("from") or {}).get("kind") == "track" else ex.get("from")),
                      "families": [{"family": f, "label": FAMILY_FR.get(f, f), "share": sh}
                                   for f, sh in (ex.get("families") or [])[:4]],
                      "theme_label": FAMILY_FR.get(((ex.get("families") or [[ex.get("theme")]])[0][0]), ""),
@@ -470,7 +472,7 @@ def track_contexts(uid, tid):
     """Plusieurs contextes d'un coup : {values: {contexte: 0..3 | null}}.
     null = laisser l'IA décider (la correction est effacée)."""
     values = (request.get_json(silent=True) or {}).get("values") or {}
-    if not isinstance(values, dict) or any(c not in CONTEXTS for c in values):
+    if not isinstance(values, dict) or any(c not in BASE_CONTEXTS for c in values):
         return err("Contexte inconnu")
     conf = merged(settings_get(uid).get("engine"))["confidence"]["human"]
     now = now_iso()
@@ -948,7 +950,7 @@ def import_history(uid):
 @bp.route("/api/vocab")
 def vocab():
     return ok({"families": FAMILY_LIST, "moods": MOODS, "tempos": TEMPOS, "vocals": VOCALS, "textures": TEXTURES,
-               "contexts": {k: v["desc"] for k, v in CONTEXTS.items()}, "statuses": STATUSES,
+               "contexts": {k: v["desc"] for k, v in BASE_CONTEXTS.items()}, "statuses": STATUSES,
                "status_order": STATUS_ORDER, "status_fr": STATUS_FR, "family_fr": FAMILY_FR,
                "universes": UNIVERSES, "family_universe": FAMILIES})
 

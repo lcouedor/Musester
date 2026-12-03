@@ -284,6 +284,8 @@ input[type=file] { font: var(--t-small); color: var(--text-2); }
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cg fill='none' stroke='%23000' stroke-opacity='.16' stroke-width='4'%3E%3Ccircle cx='100' cy='0' r='22'/%3E%3Ccircle cx='100' cy='0' r='38'/%3E%3Ccircle cx='100' cy='0' r='54'/%3E%3Ccircle cx='100' cy='0' r='70'/%3E%3Ccircle cx='100' cy='0' r='86'/%3E%3C/g%3E%3C/svg%3E") center / 100% 100%; }
 .mcover span { position: absolute; left: 7%; bottom: 6%; right: 6%; color: var(--ink); font: 900 16cqw/1 var(--font); letter-spacing: -0.04em; }
 .mcover.sw { width: 30px; height: 30px; border-radius: 6px; }
+.mcover > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.mcover.img::before, .mcover.img span { display: none; }
 .mcover.sw::before, .mcover.sw span { display: none; }
 
 .mosaic { width: 64px; height: 64px; border-radius: var(--r-cover); overflow: hidden; display: grid; grid-template-columns: 1fr 1fr; flex: none; background: var(--surface-2); }
@@ -700,3 +702,18 @@ details.card summary .n { margin-left: auto; color: var(--text-2); font: 500 13p
 #sheet.snap { transition: transform 220ms var(--ease-out); }
 .btn.pv.wait { opacity: .4; }
 .chip.filter.off { opacity: .45; } .chip.filter.off.on { opacity: 1; }
+
+/* ====================================================================== titres de départ (5.15) */
+.seed-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 10px; }
+.seed-card { display: flex; flex-direction: column; gap: 2px; text-align: left; min-width: 0; color: var(--text); }
+.seed-card .cv { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; background: var(--surface-2); display: grid; place-items: center; color: var(--text-3);
+  margin-bottom: 6px; box-shadow: 0 0 0 0 var(--accent); transition: box-shadow .15s var(--ease-out), transform .15s var(--ease-out); }
+.seed-card .cv img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.seed-card .ck { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border-radius: 50%; background: rgba(0,0,0,.45); border: 2px solid rgba(255,255,255,.8);
+  display: grid; place-items: center; color: var(--on-accent); }
+.seed-card .ck .ic { width: 14px; height: 14px; }
+.seed-card.on .cv { box-shadow: 0 0 0 3px var(--accent); transform: scale(.96); }
+.seed-card.on .ck { background: var(--accent); border-color: var(--accent); }
+.seed-card .t { font-weight: 600; font-size: 14px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seed-card .s { font-size: 12.5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seed-card .g { font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

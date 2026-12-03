@@ -538,7 +538,7 @@ def neighbours(sp: Spotify, user_id: str, anchor: dict, avoid_ids=(), avoid_arti
         if st["id"] in seen or st["id"] in avoid_ids or (norm(a), norm_title(st.get("name"))) in lib_keys:
             continue
         out.append({"id": st["id"], "artist": d["artist"]["name"], "dz_artist": str(d["artist"]["id"]),
-                    "why": f"Proche de {anchor.get('artist') or 'ce titre'}", "_t": st})
+                    "name": st.get("name") or "", "why": f"Proche de {anchor.get('artist') or 'ce titre'}", "_t": st})
         if len(out) >= n:
             break
     store_tracks([o.pop("_t") for o in out])  # pour afficher titre et pochette
@@ -590,3 +590,27 @@ def _hygiene(user_id: str, catalog: dict):
             # status_at remis à maintenant : seules les propositions futures comptent
             execute("""UPDATE discovery SET status = 'active', status_at = ? WHERE user_id = ? AND track_id = ?""",
                     (now, user_id, r["track_id"]))
+
+
+def around(sp: Spotify, user_id: str, catalog: dict, seed_tid: str, n: int = 10) -> list:
+    """Découvertes pour une playlist autour d'un titre (5.15) : de proche en
+    proche, à partir de l'artiste du titre (radio d'artiste Deezer), puis un
+    pas plus loin par ses deux premiers voisins. → ids ajoutés au pool."""
+    t = catalog["tracks"].get(seed_tid) or {}
+    anchor = {"artist": (t.get("artist_names") or [""])[0], "artist_id": (t.get("artist_ids") or [None])[0]}
+    if not anchor["artist"]:
+        return []
+    pool = _Pool(user_id)
+    got = neighbours(sp, user_id, anchor, avoid_ids=pool.existing, n=n)
+    for g in list(got[:2]):
+        if len(got) >= n:
+            break
+        got += neighbours(sp, user_id, {"artist": g["artist"], "dz_artist": g["dz_artist"]},
+                          avoid_ids=pool.existing | {x["id"] for x in got}, n=max(2, (n - len(got)) // 2 + 1))
+    added = []
+    for g in got[:n]:
+        st = {"id": g["id"], "name": g["name"], "artists": [{"name": g["artist"]}]}
+        if pool.add(st, "around", g["why"][:80], anchor["artist"], 0.7):
+            added.append(g["id"])
+    pool.flush()
+    return added

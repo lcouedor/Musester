@@ -19,7 +19,7 @@ from engine.compose import resolve_priority, _order
 from engine.data import load_catalog
 from engine.fit import context_fit, theme_coherence
 from engine.params import merged
-from engine.vocab import FAMILY_LIST, MOODS, VOCALS, TEMPOS, CONTEXTS, FAMILY_FR
+from engine.vocab import FAMILY_LIST, MOODS, VOCALS, TEMPOS, CONTEXTS, BASE_CONTEXTS, FAMILY_FR
 from services import llm
 from services.auth import get_valid_token
 from services.spotify import Spotify, SpotifyError
@@ -42,7 +42,7 @@ _SCHEMA = {
         "valence_max": {"type": "integer", "enum": [0, 1, 2, 3, 4, 5]},
         "vocals": {"type": "array", "items": {"type": "string", "enum": VOCALS}},
         "tempos": {"type": "array", "items": {"type": "string", "enum": TEMPOS}},
-        "contexts": {"type": "array", "items": {"type": "string", "enum": list(CONTEXTS)}},
+        "contexts": {"type": "array", "items": {"type": "string", "enum": list(BASE_CONTEXTS)}},
         "artists": {"type": "array", "items": {"type": "string"}},
         "exclude_artists": {"type": "array", "items": {"type": "string"}},
         "include_discoveries": {"type": "boolean"},
@@ -64,7 +64,7 @@ _SYSTEM = ("Tu traduis la demande d'un utilisateur (français) pour une playlist
            "demande veut des titres hors de ses likes. size : nombre de titres demandé, 0 si non précisé. name : "
            "titre court et sympa (3-5 mots, français), sans date. summary : comment tu as compris la demande, une "
            "phrase simple en français. check : la demande reformulée en anglais pour un relecteur qui jugera "
-           "chaque titre.\nContextes : " + ", ".join(f"{k} = {v['desc']}" for k, v in CONTEXTS.items())
+           "chaque titre.\nContextes : " + ", ".join(f"{k} = {v['desc']}" for k, v in BASE_CONTEXTS.items())
            + "\nFamilles : " + ", ".join(f"{k} ({v})" for k, v in FAMILY_FR.items()))
 
 

@@ -159,8 +159,10 @@ def test_playlist_deleted_by_user_is_recreated(env):
 def test_auto_mode_uses_habits(env):
     gen = env
     gen.run(FakeJob(), "u1", "2026-11-25", "guided", {"contexts": ["focus", "drive"], "discovery": "balanced"})
+    # 5.15 : « Fais-moi confiance » part des titres proposés le matin
     s = gen.run(FakeJob(), "u1", "2026-12-02", "auto")
-    assert {p["context"] for p in s["playlists"]} == {"focus", "drive"}
+    assert len(s["playlists"]) == 2 and all(p["context"].startswith("sound") for p in s["playlists"])
+    assert all(p["name"].startswith("Autour de ") for p in s["playlists"])
 
 
 def test_rules_violations_are_replaced(env, monkeypatch):
@@ -377,9 +379,14 @@ def test_new_answers_shape_the_day(env):
 def test_questions_ask_more_with_prefilled_defaults(client):
     q = client.get("/api/today?day=2026-12-01&hour=9").get_json()["data"]
     dims = [x["dimension"] for x in q["questions"]]
-    for d in ("contexts", "energy", "time", "discovery", "avoid", "seed"):
+    assert dims[0] == "sounds"
+    for d in ("energy", "time", "discovery", "avoid"):
         assert d in dims
-    assert "vibe" not in dims
+    assert "vibe" not in dims and "contexts" not in dims
+    sug = q["suggestions"]
+    assert len(sug) >= 3 and len({x["id"] for x in sug}) == len(sug)
+    # Des sons différents : pas trois titres du même genre en tête
+    assert len({x["genre"] for x in sug[:3]}) >= 2
     assert q["defaults"]["energy"] == "normal" and q["defaults"]["time"] == "medium"
     assert {f["value"] for f in q["families"]} >= {"rock", "pop", "film score"}
 
@@ -644,3 +651,38 @@ def test_jobs_orphaned_by_restart_are_flagged(env):
     jobs.mark_orphans()
     j = jobs.get("j1")
     assert j["status"] == "error" and j["interrupted"]
+
+
+# ------------------------------------------------------------------ 5.15
+def test_day_built_from_chosen_tracks(env):
+    """Chaque titre choisi le matin donne une playlist qui démarre par lui et
+    reste dans son son ; un titre ajouté ensuite fait une playlist de plus."""
+    gen = env
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided",
+                {"sounds": [{"id": "rock3", "label": "rock3"}, {"id": "score5", "label": "score5"}],
+                 "discovery": "balanced"})
+    assert [p["context"] for p in s["playlists"]] == ["sound1", "sound2"] and not s["errors"]
+    by = {p["context"]: FakeSpotify.playlists[p["spotify_id"]] for p in s["playlists"]}
+    assert by["sound1"]["items"][0] == "rock3" and by["sound1"]["name"] == "Autour de rock3"
+    assert by["sound2"]["items"][0] == "score5"
+    assert all(t.startswith("rock") for t in by["sound1"]["items"])
+    assert all(t.startswith("score") for t in by["sound2"]["items"])
+    before = list(by["sound1"]["items"])
+    s2 = gen.run(FakeJob(), "u1", "2026-12-01", "seed", None, None, {"kind": "track", "id": "pop7", "label": "pop7"})
+    assert [p["context"] for p in s2["playlists"]] == ["sound3"]
+    assert FakeSpotify.playlists[s2["playlists"][0]["spotify_id"]]["items"][0] == "pop7"
+    assert by["sound1"]["items"] == before  # les autres ne bougent pas
+    assert FakeSpotify.created == 3
+
+
+def test_described_moment_adjusts_the_sound(env):
+    gen = env
+    from engine.params import merged
+    p = merged()
+    intent = gen.build_intent({"sounds": [{"id": "pop1", "label": "x"}], "time": "long",
+                               "_free": {"add_contexts": ["party"], "remove_contexts": [], "vocals": "fewer",
+                                         "calm": False, "energy_shift": -1, "durations": [], "summary": "en jouant"}},
+                              p)
+    assert intent["contexts"] == ["sound1"]  # le texte libre n'ajoute pas de moment fixe
+    assert intent["moment"] == {"vocals": "fewer"} and intent["energy_shift"] == -1
+    assert intent["durations"]["sound1"] > p["durations"]["sound1"]

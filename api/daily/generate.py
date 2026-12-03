@@ -18,7 +18,7 @@ from engine.fit import context_fit, theme_coherence
 from ingest import classify, discovery
 from engine.params import merged
 from engine.slots import assign_slots, FREE_NAME, FREE_DESC
-from engine.vocab import DISCOVERY_LEVELS, CONTEXTS, VIBES, FAMILY_FR
+from engine.vocab import DISCOVERY_LEVELS, CONTEXTS, VIBES, FAMILY_FR, SOUND_CONTEXTS, is_sound
 from services.auth import get_valid_token
 from services.spotify import Spotify, SpotifyError
 from util import jloads, jdumps, now_iso, settings_get
@@ -26,8 +26,18 @@ from util import jloads, jdumps, now_iso, settings_get
 logger = logging.getLogger(__name__)
 
 
+def sound_answers(answers: dict) -> list:
+    """Titres de départ choisis le matin (5.15) : [{id, label}]."""
+    return [s for s in (answers.get("sounds") or []) if isinstance(s, dict) and s.get("id")][:len(SOUND_CONTEXTS)]
+
+
 def build_intent(answers: dict, params: dict) -> dict:
-    contexts = [c for c in answers.get("contexts", []) if c in CONTEXTS]
+    sounds = sound_answers(answers)
+    if sounds:
+        # Une playlist par titre choisi, construite autour de son son
+        contexts = SOUND_CONTEXTS[:min(len(sounds), params["max_playlists"])]
+    else:
+        contexts = [c for c in answers.get("contexts", []) if c in CONTEXTS]
     intent = {
         "contexts": contexts,
         "vibe": answers.get("vibe") if answers.get("vibe") in VIBES else "auto",
@@ -47,15 +57,23 @@ def build_intent(answers: dict, params: dict) -> dict:
            if v in DISCOVERY_LEVELS and c in CONTEXTS}
     if byc:
         intent["discovery_by_ctx"] = byc
+    if sounds:
+        intent["seeds"] = {c: {"kind": "track", "id": s["id"], "label": s.get("label") or ""}
+                           for c, s in zip(contexts, sounds)}
     seed = answers.get("seed")
-    if isinstance(seed, dict) and seed.get("kind") in ("track", "artist") and seed.get("id"):
+    if not sounds and isinstance(seed, dict) and seed.get("kind") in ("track", "artist") and seed.get("id"):
         intent["seed"] = {k: seed.get(k) for k in ("kind", "id", "label", "context")}
     adj = answers.get("_free") or {}
     if adj:
-        for c in adj.get("add_contexts", []):
-            if c not in intent["contexts"]:
-                intent["contexts"].append(c)
-        intent["contexts"] = [c for c in intent["contexts"] if c not in adj.get("remove_contexts", [])]
+        if not sounds:
+            for c in adj.get("add_contexts", []):
+                if c not in intent["contexts"]:
+                    intent["contexts"].append(c)
+            intent["contexts"] = [c for c in intent["contexts"] if c not in adj.get("remove_contexts", [])]
+        # Le moment décrit en quelques mots : ajuste le son (voix, calme)
+        moment = {k: adj[k] for k in ("vocals", "calm") if adj.get(k) not in (None, "any", False)}
+        if moment:
+            intent["moment"] = moment
         if adj.get("vibe") and adj["vibe"] != "auto":
             intent["vibe"] = adj["vibe"]
         if adj.get("discovery") in DISCOVERY_LEVELS:
@@ -65,7 +83,8 @@ def build_intent(answers: dict, params: dict) -> dict:
         if adj.get("energy_shift"):
             intent["energy_shift"] = adj["energy_shift"]
         for d in adj.get("durations", []):
-            intent["durations"][d["context"]] = max(params["min_minutes"], min(300, d["minutes"]))
+            for c in (intent["contexts"] if sounds else [d["context"]]):
+                intent["durations"][c] = max(params["min_minutes"], min(300, d["minutes"]))
     intent["contexts"] = merge_contexts(intent["contexts"])[: params["max_playlists"]]
     return intent
 
@@ -78,7 +97,9 @@ def _fmt_day(day: str) -> str:
 def _description(plan: dict, day: str = None) -> str:
     mix = plan["mix"]
     parts = [f"{n} {CATEGORY_FR[c].lower()}" for c, n in sorted(mix.items(), key=lambda x: -x[1]) if n]
-    return (f"Musester · {CONTEXTS[plan['context']]['desc']} · {round(plan['duration_ms'] / 60000)} min · "
+    what = (f"Des titres qui sonnent comme « {plan['seed']['label']} »" if is_sound(plan["context"]) and plan.get("seed")
+            else CONTEXTS[plan["context"]]["desc"])
+    return (f"Musester · {what} · {round(plan['duration_ms'] / 60000)} min · "
             + ", ".join(parts[:4]) + (f" · du {_fmt_day(day)}" if day else ""))
 
 
@@ -98,6 +119,8 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
         mode = prev["mode"]
     elif mode == "auto":
         answers = {k: v for k, v in habits(user_id, day).items() if not k.startswith("_")}
+        answers.pop("contexts", None)
+        answers["sounds"] = _auto_sounds(user_id, day)
     elif mode == "again" and prev:
         answers = jloads(prev["answers"], {})
         mode = prev["mode"]
@@ -109,8 +132,23 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
             mode = prev["mode"]
         else:
             answers = {k: v for k, v in habits(user_id, day).items() if not k.startswith("_")}
+            answers.pop("contexts", None)
             mode = "auto"
-    if seed_pick:
+    sound_pick = None
+    if seed_pick and seed_pick.get("kind") == "track" and (sound_answers(answers) or not prev):
+        # Nouvelle façon (5.15) : le titre devient une playlist de plus du
+        # jour, ou remplace la dernière si elles sont déjà toutes prises
+        sounds = [s for s in sound_answers(answers) if s["id"] != seed_pick["id"]]
+        if len(sounds) >= params["max_playlists"]:
+            sounds = sounds[:params["max_playlists"] - 1]
+        sounds.append({"id": seed_pick["id"], "label": seed_pick.get("label") or ""})
+        answers["sounds"] = sounds
+        answers.pop("contexts", None)
+        sound_pick = SOUND_CONTEXTS[len(sounds) - 1]
+        if prev:
+            only_context = sound_pick
+        mode = "guided" if mode in ("seed", "auto") else mode
+    elif seed_pick:
         answers["seed"] = seed_pick
 
     if answers.get("free_text") and "_free" not in answers:
@@ -119,14 +157,14 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
 
     intent = build_intent(answers, params)
     if not intent["contexts"]:
-        raise ValueError("Aucun contexte d'écoute retenu pour aujourd'hui")
+        raise ValueError("Choisis au moins un titre pour démarrer")
 
     job.update("Chargement de ta bibliothèque…", force=True)
     catalog = load_catalog(user_id, params)
     classified = sum(1 for t in catalog["tracks"].values() if t.get("f"))
     if classified < 30:
         raise ValueError("Bibliothèque pas encore analysée — lance la préparation d'abord")
-    if seed_pick and prev and not only_context:
+    if seed_pick and prev and not only_context and not sound_pick:
         from engine.compose import seed_info
         sd = seed_info(catalog, intent.get("seed"), intent["contexts"], intent.get("energy_shift", 0))
         if not sd:
@@ -175,9 +213,10 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
     if max([intent["discovery"]] + list((intent.get("discovery_by_ctx") or {}).values())) >= 0.35:
         gaps = _discovery_gaps(plans, catalog, params, intent)
         if gaps:
-            job.update("Je cherche des découvertes pour " + ", ".join(CONTEXTS[c]["label"] for c, _, _ in gaps)
-                       + "…", force=True)
-            if _fetch_discoveries(sp, user_id, catalog, gaps, answers):
+            job.update("Je cherche des découvertes pour " + ", ".join(
+                f"« {intent['seeds'][c]['label']} »" if c in (intent.get("seeds") or {}) else CONTEXTS[c]["label"]
+                for c, _, _ in gaps) + "…", force=True)
+            if _fetch_discoveries(sp, user_id, catalog, gaps, answers, intent):
                 catalog = load_catalog(user_id, params)
                 plans = compose()
 
@@ -274,7 +313,9 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                      for i, tid in enumerate(plan["tracks"])])
         results.append({"context": ctx, "name": name, "spotify_id": sid, "tracks": len(plan["tracks"]),
                         "minutes": round(plan["duration_ms"] / 60000), "warnings": plan["warnings"],
-                        "mix": plan["mix"], "theme": plan["theme"], "created": created})
+                        "mix": plan["mix"], "theme": plan["theme"], "created": created,
+                        **({"cover": (catalog["tracks"].get(plan["seed"]["id"]) or {}).get("cover_url")}
+                           if plan.get("seed") and plan["seed"].get("kind") == "track" else {})})
 
     # Emplacements dont on n'a plus besoin : vidés et renommés, pas supprimés
     removed = []
@@ -317,6 +358,12 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
     return summary
 
 
+def _auto_sounds(user_id: str, day: str, n: int = 2) -> list:
+    """« Fais-moi confiance » : les premières propositions du jour."""
+    from daily.seeds import suggest
+    return [{"id": s["id"], "label": s["label"]} for s in suggest(user_id, day)[:n]]
+
+
 def _discovery_gaps(plans, catalog, params, intent) -> list:
     """[(contexte, thème, nombre voulu)] pour les playlists où le pool ne
     contient pas assez de découvertes compatibles (contexte + style)."""
@@ -334,19 +381,23 @@ def _discovery_gaps(plans, catalog, params, intent) -> list:
                 continue
             if theme_coherence(t["f"], p["theme"]) < params["coherence_floor"]:
                 continue
-            if context_fit(t["f"], p["context"])[0] >= params["fit_threshold"]:
+            if is_sound(p["context"]) or context_fit(t["f"], p["context"])[0] >= params["fit_threshold"]:
                 avail += 1
         if avail < 2 * needed:
             gaps.append((p["context"], p["theme"], min(12, 2 * needed - avail + 2)))
     return gaps[:3]
 
 
-def _fetch_discoveries(sp, user_id, catalog, gaps, answers) -> int:
+def _fetch_discoveries(sp, user_id, catalog, gaps, answers, intent=None) -> int:
     extra = (answers.get("_free") or {}).get("summary") or ""
+    seeds = (intent or {}).get("seeds") or {}
 
     def one(g):
         ctx, theme, n = g
         try:
+            if ctx in seeds:
+                # Autour d'un titre : de proche en proche à partir de son artiste
+                return discovery.around(sp, user_id, catalog, seeds[ctx]["id"], n)
             return discovery.themed(sp, user_id, catalog, theme, ctx, n, extra)
         except Exception as e:
             logger.warning("themed discovery %s/%s failed: %s", ctx, theme, e)

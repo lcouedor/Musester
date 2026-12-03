@@ -90,7 +90,11 @@ def _range_score(v, lo, hi):
 def context_fit(f: dict, ctx: str, energy_shift: float = 0.0) -> tuple:
     """(fit ∈ [0,1], raison si veto). Mélange le jugement direct de l'IA
     (contexts[ctx] ∈ 0..3) et le profil calculé sur les caractéristiques."""
-    prof = PROFILES[ctx]
+    prof = PROFILES.get(ctx)
+    if prof is None:
+        # Playlist « autour d'un titre » : jugée sur le son (sound_fit), pas
+        # ici ; valeur neutre pour les appels génériques
+        return 0.7, None
     forced = (f.get("_ctx_forced") or {}).get(ctx)
     if forced is not None:
         # Correction humaine : elle prime sur l'IA et sur le profil calculé.
@@ -219,3 +223,64 @@ def sound_sim(v: tuple, c: tuple, emb_weight: float = EMB_WEIGHT) -> float:
         s2 = max(0.0, min(1.0, 0.6 + 0.6 * cos))
         s = (1 - emb_weight) * s + emb_weight * s2
     return s
+
+
+# --- Playlist « autour d'un titre » ----------------------------------------
+# Pas de moment d'écoute fixe : un titre va dans la playlist s'il SONNE comme
+# le titre de départ (empreinte + caractéristiques), à une énergie voisine,
+# avec les ajustements éventuels du moment décrit en texte libre.
+VOCAL_PREFS = {
+    "instrumental": {"instrumental": 1.0, "sparse": 0.75, "vocal": 0.25},
+    "fewer": {"instrumental": 1.0, "sparse": 0.9, "vocal": 0.6},
+    "vocal": {"instrumental": 0.4, "sparse": 0.75, "vocal": 1.0},
+}
+
+
+def sound_profile(seed_f: dict, vec: tuple, energy_shift: float = 0, moment: dict = None) -> dict:
+    moment = moment or {}
+    e0 = seed_f.get("energy") or 3
+    lo, hi = e0 - 1 + energy_shift, e0 + 1 + energy_shift
+    if moment.get("energy_min"):
+        lo = max(lo, moment["energy_min"]) if moment["energy_min"] <= hi else moment["energy_min"]
+    if moment.get("energy_max"):
+        hi = min(hi, moment["energy_max"]) if moment["energy_max"] >= lo else moment["energy_max"]
+    lo, hi = max(1, min(lo, hi)), min(5, max(lo, hi))
+    return {"vec": vec, "energy": (lo, hi), "vocals": VOCAL_PREFS.get(moment.get("vocals")),
+            "calm": bool(moment.get("calm"))}
+
+
+def sound_fits(pool, prof: dict, emb_weight: float = EMB_WEIGHT, keep: int = 120) -> dict:
+    """{id: fit} pour une playlist autour d'un titre. Le seuil s'adapte au
+    titre de départ : on garde ses ~`keep` plus proches voisins de ta
+    bibliothèque (un titre isolé, comme une musique de film, a des voisins
+    moins proches qu'un tube pop, mais il en a quand même). Un titre sans
+    empreinte audio doit ressembler davantage (ses caractéristiques seules
+    se ressemblent trop facilement)."""
+    sims = {}
+    has_emb = bool(prof["vec"] and prof["vec"][1])
+    for t in pool:
+        v = t.get("_vec")
+        if not v:
+            continue
+        sim = sound_sim(v, prof["vec"], emb_weight)
+        if has_emb and not v[1]:
+            sim = 0.45 + (sim - 0.45) * 0.6
+        sims[t["id"]] = (t, sim)
+    ranked = sorted((x[1] for x in sims.values()), reverse=True)
+    if not ranked:
+        return {}
+    cut = max(0.5, ranked[min(keep, len(ranked) - 1)])
+    hi = max(cut + 0.05, ranked[min(10, len(ranked) - 1)])
+    out = {}
+    for tid, (t, sim) in sims.items():
+        if sim < cut:
+            continue
+        f = t["f"]
+        parts = [_range_score(f.get("energy"), *prof["energy"])]
+        if prof.get("vocals"):
+            parts.append(prof["vocals"].get(f.get("vocals"), 0.6))
+        if prof.get("calm"):
+            parts.append(_range_score(f.get("heaviness"), 1, 2))
+        closeness = 0.5 + 0.5 * min(1.0, (sim - cut) / (hi - cut))
+        out[tid] = round(closeness * (0.75 + 0.25 * sum(parts) / len(parts)), 3)
+    return out

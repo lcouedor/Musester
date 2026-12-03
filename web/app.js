@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.14.0'
+const VERSION = '5.15.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -241,12 +241,18 @@ function coverTint(url) {
 }
 
 // ── moments : couleur et pochette générée ───────────────────────────────
-const CTX_KEY = { focus: 'travail', drive: 'route', commute: 'route', workout: 'sport', chill: 'detente', social: 'fond', party: 'fete', morning: 'matin' }
+const CTX_KEY = { focus: 'travail', drive: 'route', commute: 'route', workout: 'sport', chill: 'detente', social: 'fond', party: 'fete', morning: 'matin',
+  sound1: 'route', sound2: 'detente', sound3: 'travail', sound4: 'fete' }
 const CTX_SHORT = { focus: 'Travail', drive: 'Route', commute: 'Route', workout: 'Sport', chill: 'Détente', social: 'Fond sonore', party: 'Fête', morning: 'Matin' }
 const CTX_HEX = { travail: '#5B6CFF', route: '#FF7A2E', sport: '#D7F94A', detente: '#3FD1C1', fond: '#A99BFF', fete: '#FF4FA8', matin: '#FFC93C' }
 const ctxVars = (ctx) => { const k = CTX_KEY[ctx] || 'fond'; return `--c:var(--ctx-${k});--ink:var(--ctx-${k}-ink)` }
 const ctxTint = (ctx, a = .5) => { const h = CTX_HEX[CTX_KEY[ctx] || 'fond']; return `rgba(${parseInt(h.slice(1, 3), 16)},${parseInt(h.slice(3, 5), 16)},${parseInt(h.slice(5, 7), 16)},${a})` }
-const mcover = (ctx, cls = '', extra = '') => `<div class="mcover ${cls}" style="${ctxVars(ctx)}" ${extra}><span>${esc(CTX_SHORT[ctx] || '')}</span></div>`
+// Pochette d'une playlist : celle du titre de départ s'il y en a un (5.15),
+// sinon la couleur du moment
+const mcover = (ctx, cls = '', extra = '', img = '') => img
+  ? `<div class="mcover img ${cls}" style="${ctxVars(ctx)}" ${extra}><img src="${esc(img)}" alt="" loading="lazy"></div>`
+  : `<div class="mcover ${cls}" style="${ctxVars(ctx)}" ${extra}><span>${esc(CTX_SHORT[ctx] || '')}</span></div>`
+const plCover = (p, cls = '') => mcover(p.context || '', cls, '', p.from?.cover || p.cover || '')
 
 // Mix d'une playlist : la phrase (3 catégories principales) et la barre détaillée
 const MIX_VAR = { familiar: 'familiar', wave: 'wave', rediscovery: 'rediscovery', heard: 'familiar', deep_cut: 'deep-cut', new_artist: 'new-artist' }
@@ -376,7 +382,7 @@ async function loadQuestions() {
   try {
     S.questions = await api(`/api/today?day=${today()}&hour=${new Date().getHours()}`)
     const d = S.questions.defaults || {}
-    S.answers = { contexts: [...(d.contexts || [])], vibe: d.vibe || 'auto', discovery: d.discovery || 'balanced', universes: [...(d.universes || [])], free_text: '',
+    S.answers = { contexts: [], sounds: [], vibe: d.vibe || 'auto', discovery: d.discovery || 'balanced', universes: [...(d.universes || [])], free_text: '',
       energy: d.energy || 'normal', time: d.time || 'medium', discovery_by_ctx: { ...(d.discovery_by_ctx || {}) }, avoid: [...(d.avoid || [])], seed: d.seed || null }
     if (S.screen === 'today' && !S.inQuestions && !S.genJob) renderToday()
   } catch (e) { console.warn(e) }
@@ -423,15 +429,14 @@ function renderToday() {
     loadHome(true)
     return
   }
-  const d = q?.defaults || {}
-  const auto = d.contexts || []
+  const sug = (q?.suggestions || []).slice(0, 2)
   const greet = (q?.greeting || 'Bonne journée !').replace(/\s*!$/, ' !')
   el.innerHTML = `${scopeBanner}
     <div class="today-head"><div class="date-label">${dateStr}</div><h1>${esc(greet)}<br>On met quoi aujourd'hui ?</h1></div>
     <button class="q-card tap" onclick="startQuestions()"><span class="grooves-deco"></span>${ic('chat')}<span class="go">${ic('arrowRight')}</span>
       <span class="t">Quelques questions</span><span class="s">${q ? q.questions.length + 1 : '…'} petites questions, déjà préremplies · environ 1 min</span></button>
-    <button class="trust-card tap" onclick="generate('auto')"><span class="stackc">${(auto.length ? auto : ['chill', 'drive']).slice(0, 4).map(c => mcover(c)).join('')}</span>
-      <span class="grow"><b>Fais-moi confiance</b><span class="small muted">${auto.length ? esc(auto.map(c => CTX_SHORT[c] || c).join(' · ')) + ', comme d\'habitude' : 'D\'après tes habitudes'}</span></span><span class="chev">${ic('chev')}</span></button>
+    <button class="trust-card tap" onclick="generate('auto')"><span class="stackc">${(sug.length ? sug.map((x, i) => mcover('sound' + (i + 1), '', '', x.cover)) : [mcover('sound1'), mcover('sound2')]).join('')}</span>
+      <span class="grow"><b>Fais-moi confiance</b><span class="small muted">${sug.length ? 'Autour de ' + sug.map(x => '« ' + esc(x.label) + ' »').join(' et ') : 'D\'après ce que tu écoutes en ce moment'}</span></span><span class="chev">${ic('chev')}</span></button>
     ${radioCard()}
     ${!isLibraryReady() ? `<p class="warn" style="margin-top:12px">${ic('warn')}Analyse encore en cours : ${st.counts.classified_liked}/${st.counts.liked} likes classés.</p>` : ''}
     <div id="home"></div>`
@@ -584,10 +589,10 @@ function renderQuestion() {
     <div class="qbars">${bars}</div><span class="mono">${S.qIndex + 1} / ${total}</span></div>`
   const anim = S.qDir < 0 ? 'q-back' : S.qDir > 0 ? 'q-in' : ''
   if (S.qIndex >= qs.length) {
-    const ideas = ["Pas de rap aujourd'hui", 'Plutôt mélancolique', 'Envie de morceaux épiques', '2 h de route', 'Calme, je suis fatigué']
+    const ideas = ['En fond pendant que je joue', 'Pour bosser, sans paroles', "Pas de rap aujourd'hui", 'Calme, je suis fatigué', '2 h de route']
     el.innerHTML = `<div class="qwrap">${top}<div class="${anim}">
-      <h1>Autre chose à me dire ?</h1><p class="hint">Facultatif. Une humeur, une envie, quelque chose à éviter : écris comme tu parles, je comprends.</p>
-      <textarea id="free" placeholder="Ex. « pas de rap aujourd'hui », « 2 h de route »…">${esc(S.answers.free_text || '')}</textarea>
+      <h1>Un moment, une envie ?</h1><p class="hint">Facultatif. Ce que tu vas faire en écoutant, une humeur, quelque chose à éviter : écris comme tu parles. J'ajuste tes playlists sans perdre le son des titres choisis.</p>
+      <textarea id="free" placeholder="Ex. « en fond pendant que je joue », « pas de rap aujourd'hui »…">${esc(S.answers.free_text || '')}</textarea>
       <div class="ideas">${ideas.map(t => `<button class="chip" onclick="addIdea(${jsAttr(t)})">${esc(t)}</button>`).join('')}</div></div>
       <div class="qfoot"><button class="btn round" onclick="prevQ()" aria-label="Retour">${ic('back')}</button>
       <button class="btn primary" onclick="S.answers.free_text=$('free').value;quitQuestions(false);generate('guided')">Générer mes playlists</button></div></div>`
@@ -598,7 +603,18 @@ function renderQuestion() {
   const isOn = (v) => q.multi ? (cur || []).includes(v) : cur === v
   const chip = (on, onclick, label, extra = '') => `<button class="chip ${on ? 'on' : ''}" aria-pressed="${on}" onclick="${onclick}">${extra}${esc(label)}</button>`
   let body, hint = ''
-  if (q.dimension === 'contexts') {
+  if (q.dimension === 'sounds') {
+    hint = 'Coche 1 à 4 titres : chacun donne une playlist qui sonne comme lui. Ou cherches-en un autre.'
+    const sel = S.answers.sounds || []
+    const sug = S.questions.suggestions || []
+    const extra = sel.filter(x => !sug.some(y => y.id === x.id))
+    const card = (x, on) => `<button class="seed-card ${on ? 'on' : ''}" aria-pressed="${on}" onclick="pickSound(${jsAttr(JSON.stringify({ id: x.id, label: x.label, cover: x.cover || '', artists: x.artists || [], genre: x.genre || '' }))})">
+      <span class="cv">${x.cover ? `<img src="${esc(x.cover)}" alt="" loading="lazy">` : ic('note')}<span class="ck">${on ? ic('check') : ''}</span></span>
+      <span class="t">${esc(x.label)}</span><span class="s">${esc((x.artists || [])[0] || '')}</span>${x.genre ? `<span class="g">${esc(x.genre)}</span>` : ''}</button>`
+    body = `<div class="seed-grid">${[...extra, ...sug].map(x => card(x, sel.some(y => y.id === x.id))).join('')}</div>
+      <div class="search" style="margin-top:14px">${ic('search')}<input type="search" id="seed-q" placeholder="Un autre titre…" oninput="seedSearch(true)"></div>
+      <div id="seed-res"></div>`
+  } else if (q.dimension === 'contexts') {
     hint = 'Jusqu\'à 4 moments, une playlist chacun. Prérempli d\'après tes habitudes.'
     body = `<div class="ctx-tiles">${q.options.map(o => `<button class="ctx-tile ${isOn(o.value) ? 'on' : ''}" style="${ctxVars(o.value)}" aria-pressed="${isOn(o.value)}" onclick="pick('contexts','${o.value}',true)">
       <span class="sq">${isOn(o.value) ? ic('check') : ''}</span><span>${esc(o.label)}</span></button>`).join('')}</div>`
@@ -647,13 +663,27 @@ function pick(dim, val, multi) {
   window.scrollTo(0, y)
 }
 
+function pickSound(x) {
+  if (typeof x === 'string') x = JSON.parse(x)
+  const sel = S.answers.sounds || []
+  if (sel.some(y => y.id === x.id)) S.answers.sounds = sel.filter(y => y.id !== x.id)
+  else {
+    S.answers.sounds = [...sel, x]
+    if (S.answers.sounds.length > 4) { S.answers.sounds.shift(); toast('4 playlists maximum') }
+  }
+  const y = window.scrollY
+  S.qDir = 0
+  renderQuestion()
+  window.scrollTo(0, y)
+}
+
 function pickDisc(ctx, val) {
   S.answers.discovery_by_ctx = { ...(S.answers.discovery_by_ctx || {}), [ctx]: val }
   renderQuestion()
 }
 
 let _st
-function seedSearch() {
+function seedSearch(tracksOnly = false) {
   clearTimeout(_st)
   _st = setTimeout(async () => {
     const q = $('seed-q')?.value.trim() || ''
@@ -661,19 +691,27 @@ function seedSearch() {
     if (!box) return
     if (q.length < 2) { box.innerHTML = ''; return }
     try {
-      const [tr, ar] = await Promise.all([api(`/api/search?kind=track&q=${encodeURIComponent(q)}`), api(`/api/search?kind=artist&q=${encodeURIComponent(q)}`)])
+      const [tr, ar] = await Promise.all([api(`/api/search?kind=track&q=${encodeURIComponent(q)}`), tracksOnly ? [] : api(`/api/search?kind=artist&q=${encodeURIComponent(q)}`)])
       S.seedRes = [...ar.slice(0, 3).map(a => ({ kind: 'artist', id: a.id, label: a.name, sub: 'Artiste', cover: a.image })),
-        ...tr.slice(0, 8).map(t => ({ kind: 'track', id: t.id, label: `${t.name} — ${(t.artists || [])[0] || ''}`, sub: t.album || '', cover: t.cover }))]
+        ...tr.slice(0, 8).map(t => ({ kind: 'track', id: t.id, label: `${t.name} — ${(t.artists || [])[0] || ''}`, sub: t.album || '', cover: t.cover, name: t.name, artists: t.artists || [] }))]
       if (!$('seed-res')) return
       $('seed-res').innerHTML = S.seedRes.map((r, i) => `<div class="track" onclick="pickSeed(${i})">${cover(r.cover, r.kind === 'artist')}<div class="grow"><div class="tt">${esc(r.label)}</div><div class="ta">${esc(r.sub)}</div></div></div>`).join('') || '<p class="muted small">Rien trouvé dans ta bibliothèque.</p>'
     } catch (e) { toast(e.message, true) }
   }, 250)
 }
-function pickSeed(i) { const r = S.seedRes[i]; S.answers.seed = { kind: r.kind, id: r.id, label: r.label }; renderQuestion() }
+function pickSeed(i) {
+  const r = S.seedRes[i]
+  if (S.questions.questions[S.qIndex]?.dimension === 'sounds') {
+    if (!(S.answers.sounds || []).some(y => y.id === r.id)) pickSound({ id: r.id, label: r.name || r.label, cover: r.cover || '', artists: r.artists || [], genre: '' })
+    return
+  }
+  S.answers.seed = { kind: r.kind, id: r.id, label: r.label }; renderQuestion()
+}
 
 function nextQ() {
   const q = S.questions.questions[S.qIndex]
   if (q.dimension === 'contexts' && !(S.answers.contexts || []).length) { toast('Choisis au moins un moment'); return }
+  if (q.dimension === 'sounds' && !(S.answers.sounds || []).length) { toast('Choisis au moins un titre'); return }
   S.qIndex++; S.qDir = 1; renderQuestion(); window.scrollTo(0, 0)
 }
 
@@ -684,7 +722,10 @@ async function generate(mode, context = null, seed = null) {
     if (seed) body.seed = seed
     if (mode === 'guided') body.answers = S.answers
     const sumCtx = (S.status?.generation?.summary?.playlists || []).map(p => p.context)
-    S.genCtx = context ? [context] : mode === 'guided' ? [...(S.answers.contexts || [])] : mode === 'auto' ? [...(S.questions?.defaults?.contexts || [])] : sumCtx
+    const sounds = mode === 'guided' ? (S.answers.sounds || []) : mode === 'auto' ? (S.questions?.suggestions || []).slice(0, 2) : []
+    const sumPl = S.status?.generation?.summary?.playlists || []
+    S.genCtx = context ? [context] : sounds.length ? sounds.map((_, i) => 'sound' + (i + 1)) : mode === 'guided' ? [...(S.answers.contexts || [])] : sumCtx
+    S.genCovers = context ? [sumPl.find(p => p.context === context)?.cover || ''] : sounds.length ? sounds.map(x => x.cover || '') : seed ? [] : sumPl.map(p => p.cover || '')
     let j
     // Un redémarrage du serveur (mise en ligne) tue la tâche : on la relance
     // une fois toute seule (la génération est reprenable)
@@ -727,7 +768,7 @@ function renderGenerating() {
   const stage = $('gen-stage')
   if (!stage) {
     $('screen-today').innerHTML = `<div class="wait"><div class="stage" id="gen-stage"><div class="grooves"><i></i><i></i><i></i><i></i></div>
-      ${ctxs.map((c, i) => mcover(c, 'deal ' + deal[i])).join('')}</div><div id="gen-info"></div></div>`
+      ${ctxs.map((c, i) => mcover(c, 'deal ' + deal[i], '', (S.genCovers || [])[i] || '')).join('')}</div><div id="gen-info"></div></div>`
   }
   $('gen-info').innerHTML = `<div class="label">Composition · étape ${cur + 1} sur ${GEN_STEPS.length}</div>
     <h1>${esc(msg)}</h1>
@@ -754,18 +795,18 @@ async function renderTodayPlaylists() {
   if (title) title.textContent = n ? `Tes ${n > 1 ? n + ' ' : ''}playlist${n > 1 ? 's sont prêtes' : ' est prête'}.` : 'Rien de prêt pour l\'instant.'
   if (sum.free_summary && $('today-understood')) $('today-understood').innerHTML = `<div class="understood">${ic('sparkle')}<span>J'ai compris : « ${esc(sum.free_summary)} »</span></div>`
   const extra = []
-  ;(sum.unplaced_musts || []).forEach(m => extra.push(`<div class="small muted row">${ic('star')}<span>${esc(m.label)} n'allait avec aucune playlist du jour : il reviendra dans un moment qui lui correspond.</span></div>`))
+  ;(sum.unplaced_musts || []).forEach(m => extra.push(`<div class="small muted row">${ic('star')}<span>${esc(m.label)} ne ressemblait à aucun de tes points de départ du jour : il reviendra dans une playlist qui lui va.</span></div>`))
   ;(sum.errors || []).forEach(e => extra.push(`<div class="err">${esc(e)}</div>`))
   box.innerHTML = pls.map((p, i) => {
     const nRem = (p.rules?.removed || []).length
     const lines = [
-      p.from ? `<div>${ic('wand')}<span>À partir de « ${esc(p.from.label)} »</span></div>` : '',
+      p.from && !/^sound/.test(p.context) ? `<div>${ic('wand')}<span>À partir de « ${esc(p.from.label)} »</span></div>` : '',
       p.rules?.rules ? `<div><span class="ok">${ic('shield')}</span><span>Règles respectées${nRem ? ` · ${nRem} titre${nRem > 1 ? 's' : ''} remplacé${nRem > 1 ? 's' : ''}` : ''}</span></div>` : '',
       (p.musts || []).length ? `<div><span class="star">${ic('starFill')}</span><span>${p.musts.map(m => esc(m.label)).join(', ')}</span></div>` : '',
       ...(p.warnings || []).map(w => `<div class="warn">${ic('warn')}<span>${esc(w)}</span></div>`),
     ].filter(Boolean)
     return `<div class="card pl rise" style="--i:${Math.min(i, 5)}">
-      <div class="head" onclick="showPlaylist('${p.spotify_id}')">${mcover(p.context)}
+      <div class="head" onclick="showPlaylist('${p.spotify_id}')">${plCover(p)}
         <div class="grow"><div class="name">${esc(p.name.split(' — ')[0])}</div>
           <div class="meta">${mins(p.duration_ms)} min · ${p.count} titres${p.theme_label ? ' · ' + esc(p.theme_label) : ''}</div></div></div>
       ${mixPhrase(p.mix)}
@@ -795,9 +836,9 @@ async function showPlaylist(id, scroll = 0) {
     const removed = p.rules?.removed || []
     const nRem = removed.length
     const rules = p.rules?.rules ? `<div class="rules">${ic('shield')}<span>Règles respectées${nRem ? ` · ${nRem} titre${nRem > 1 ? 's' : ''} remplacé${nRem > 1 ? 's' : ''}` : ''}</span></div>` : ''
-    openSheet(`<div class="pl-hero">${mcover(p.context)}</div>
+    openSheet(`<div class="pl-hero">${plCover(p)}</div>
       <div class="pl-title"><h1>${esc(p.name.split(' — ')[0])}</h1>
-        <div class="sub">${p.from ? `À partir de « ${esc(p.from.label)} » · ` : ''}<span class="mono">${mins(p.duration_ms)} min · ${p.count} titres</span></div></div>
+        <div class="sub">${p.from && !/^sound/.test(p.context) ? `À partir de « ${esc(p.from.label)} » · ` : ''}<span class="mono">${mins(p.duration_ms)} min · ${p.count} titres</span></div></div>
       <div class="pl-bar">
         <button class="btn icon" onclick="closeSheet();regen('${p.context}')" aria-label="Refaire cette playlist">${ic('refresh')}</button>
         <button class="btn icon" onclick="$('pl-search').classList.toggle('hidden');$('pl-q').focus()" aria-label="Chercher dans la playlist">${ic('search')}</button>
@@ -1079,8 +1120,13 @@ function cycleCtx(id, ctx) {
 // Ajoute le titre à l'intention du jour : la playlist qui lui va le mieux est
 // refaite en partant de lui (ou la journée démarre, si rien n'est encore généré)
 async function seedPlaylist(id, label) {
-  const has = !!S.status?.generation?.summary
-  if (!await ask(has ? 'Partir de ce titre ?' : 'Générer à partir de ce titre ?', has ? `La playlist du jour qui lui va le mieux est refaite en partant de « ${label} ».` : `Les playlists du jour sont générées, l'une partant de « ${label} ».`, { ok: has ? 'Refaire la playlist' : 'Générer', icon: 'wand' })) return
+  const sum = S.status?.generation?.summary
+  const legacy = sum && !sum.intent?.seeds  // journée composée avec les anciens « moments »
+  const full = (sum?.playlists || []).length >= 4
+  const msg = legacy ? `La playlist du jour qui lui va le mieux est refaite en partant de « ${label} ».`
+    : sum ? (full ? `Ta dernière playlist du jour est remplacée par une playlist autour de « ${label} ».` : `Une playlist de plus aujourd'hui, autour de « ${label} » : des titres qui sonnent comme lui. Les autres ne bougent pas.`)
+    : `Une playlist autour de « ${label} » : des titres qui sonnent comme lui.`
+  if (!await ask(sum ? 'Partir de ce titre ?' : 'Générer à partir de ce titre ?', msg, { ok: legacy ? 'Refaire la playlist' : 'Créer la playlist', icon: 'wand' })) return
   closeSheet()
   generate('seed', null, { kind: 'track', id, label })
 }
@@ -1597,7 +1643,7 @@ async function renderHistory() {
     <p class="lib-sentence">Musester réutilise toujours les mêmes playlists dans Spotify : celles d'un jour passé ont depuis été remplies à nouveau.</p>
     ${Object.entries(byDay).sort((x, y) => y[0].localeCompare(x[0])).map(([day, g]) => `<div class="day-label">${dayLabel(day)}</div>
       ${g.summary.playlists.map(p => `<div class="hist-row ${day === todayStr ? '' : 'gone'}" ${day === todayStr ? `onclick="window.open('https://open.spotify.com/playlist/${p.spotify_id}','_blank')" style="cursor:pointer"` : ''}>
-        ${mcover(p.context || '')}
+        ${plCover(p)}
         <div class="grow"><div class="tt">${esc(p.name.split(' — ')[0])}</div>
         <div class="ta"><span class="mono">${p.minutes}</span> min · <span class="mono">${p.tracks}</span> titres${g.mode === 'auto' ? ' · mode confiance' : ''}</div>
         ${p.listen ? `<div class="ta">${p.listen.reached > 0 ? `écoutée jusqu'au titre ${p.listen.reached} · ${p.listen.heard} entendu${p.listen.heard > 1 ? 's' : ''}` : 'pas lancée depuis Musester'}</div>` : ''}</div>
