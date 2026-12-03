@@ -29,6 +29,11 @@ SPOTIFY_SCOPE    = " ".join([
     "playlist-modify-private",
     "playlist-modify-public",
 ])
+# Mode radio (facultatif, Spotify Premium) : lire l'état du lecteur et
+# ajouter à la file d'attente. Demandés à la connexion, mais leur absence ne
+# bloque rien d'autre (pas de bandeau « reconnexion nécessaire »).
+RADIO_SCOPE = ["user-read-playback-state", "user-modify-playback-state"]
+SPOTIFY_LOGIN_SCOPE = " ".join(SPOTIFY_SCOPE.split() + RADIO_SCOPE)
 
 # OpenAI — gpt-4.1(-mini) est déprécié (arrêt janvier 2027).
 # - Classification (one-shot par morceau, la qualité de la connaissance musicale

@@ -102,6 +102,13 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
     slots = {r["spotify_id"]: jloads(r["track_ids"], []) for r in fetchall(
         "SELECT spotify_id, track_ids FROM managed_playlists WHERE user_id = ?", (user_id,))}
     sig = SIG.analyze(plays, durs, slots) if plays else {}
+    # Skips vus en direct (mode radio) : certains, sans déduction
+    for r in fetchall("SELECT track_id, at FROM skips WHERE user_id = ? AND at >= ?",
+                      (user_id, _iso_days_ago(now, HEARD_DAYS))):
+        ts = SIG._ts({"played_at": r["at"]})
+        st_ = sig.setdefault(r["track_id"], {"skips": [], "loops": 0, "musester": 0})
+        if not any(abs(ts - x) < 600 for x in st_["skips"]):
+            st_["skips"].append(ts)
     now_ts = now.timestamp()
     try:
         tz = ZoneInfo(params.get("tz") or "Europe/Paris")

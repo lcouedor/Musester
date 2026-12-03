@@ -322,3 +322,7 @@ details > summary .ic { margin-right: 6px; }
 .tabs button { flex: 1 0 auto; white-space: nowrap; }
 .sug-row { align-items: flex-start; }
 .sug-row .reason { white-space: normal; border-radius: 10px; max-width: none; overflow: visible; text-overflow: clip; }
+.radio-card { width: 100%; text-align: left; gap: 12px; margin: 12px 0; color: var(--text); }
+.radio-card > .ic { width: 26px; height: 26px; color: var(--accent); }
+#radio-pill { background: none; color: var(--accent); border-color: var(--accent); }
+#radio-pill .ic { width: 13px; height: 13px; }

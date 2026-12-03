@@ -124,6 +124,13 @@ web/             front mobile-first, vanilla JS
 - **Récupérer l'activité récente** (Réglages, `POST /api/collect`) : même collecte que le passage horaire (écoutes + nouveaux likes), puis recalcul des signaux ; les nouveaux likes lancent l'analyse. « Resynchroniser toute la bibliothèque » est l'ancien « Tout remettre à jour » (préparation complète).
 - **Nouvelles sorties** : les trois niveaux de découverte ne les couvraient pas (albums au hasard des artistes à explorer, titres phares). Ajout d'une source `new_release` : sorties de moins de 2 mois des artistes que tu écoutes le plus, 1 à 2 titres chacune, raison « Nouvelle sortie de … ».
 
+**Mode radio (5.8, `daily/radio.py`)** : Musester choisit le titre suivant pendant que tu écoutes.
+- Emplacement dédié « Musester · Radio » (`managed_playlists.status = 'radio'`, hors des emplacements du jour) : 3 titres de départ (composés comme une playlist du contexte choisi, ou à partir d'un titre), lecture lancée dessus.
+- Spotify ne permet que d'**ajouter** à la file d'attente : 2 à 3 titres d'avance seulement, complétés dès qu'il en reste moins de 2, pour pouvoir changer de direction vite. Chaque ajout est choisi par `pick_replacement` dans la continuité sonore des derniers titres écoutés (hors skips), et compte comme une proposition (mémoire de répétition, `proposals.category = 'radio'`, exclue de la mise en pause des découvertes).
+- Skip = changement de titre avant la moitié du précédent (durée écoutée estimée entre deux relevés). Les skips sont enregistrés dans la table `skips` et nourrissent la fatigue comme les autres. Après 2 skips d'affilée : changement de direction, vers un genre voisin pas encore essayé, sinon un cran d'énergie.
+- Relevé toutes les 20 s par l'app ouverte (`POST /api/radio/tick`) : l'instance Render peut dormir. Si autre chose joue sur Spotify, la radio se met en veille et n'ajoute rien.
+- Nécessite Spotify Premium et les autorisations `user-read-playback-state` / `user-modify-playback-state`. Elles sont demandées à la connexion mais restent facultatives : leur absence n'affiche pas le bandeau « reconnexion nécessaire », seulement un bouton dans le panneau radio.
+
 ## 5. Emplacements Spotify (« slots »)
 
 - Propriété établie **uniquement** par la table `managed_playlists`. Le nom Spotify n'est jamais une preuve.

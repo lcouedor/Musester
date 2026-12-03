@@ -505,7 +505,8 @@ def _hygiene(user_id: str, catalog: dict):
     from engine.signals import playlist_reach
     props = fetchall("""SELECT p.playlist_id, p.day, p.track_id, p.position, p.proposed_at, d.status_at
                         FROM proposals p JOIN discovery d ON d.user_id = p.user_id AND d.track_id = p.track_id
-                        WHERE p.user_id = ? AND d.status = 'active'""", (user_id,))
+                        WHERE p.user_id = ? AND d.status = 'active'
+                        AND (p.category IS NULL OR p.category != 'radio')""", (user_id,))
     if props:
         pids = sorted({p["playlist_id"] for p in props})
         ph = ",".join("?" * len(pids))

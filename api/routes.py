@@ -142,6 +142,39 @@ def collect_recent(uid):
         return err("Spotify injoignable pour l'instant, réessaie dans un instant", 502)
 
 
+# ------------------------------------------------------------------ radio
+@bp.route("/api/radio", methods=["GET"])
+@auth
+def radio_state(uid):
+    from daily import radio
+    return ok(radio.public(uid))
+
+
+@bp.route("/api/radio/start", methods=["POST"])
+@auth
+def radio_start(uid):
+    from daily import radio
+    b = request.get_json(silent=True) or {}
+    try:
+        return ok(radio.start(uid, b.get("context") or "chill", b.get("seed")))
+    except radio.RadioError as e:
+        return err(str(e), 409)
+
+
+@bp.route("/api/radio/tick", methods=["POST"])
+@auth
+def radio_tick(uid):
+    from daily import radio
+    return ok(radio.tick(uid))
+
+
+@bp.route("/api/radio/stop", methods=["POST"])
+@auth
+def radio_stop(uid):
+    from daily import radio
+    return ok(radio.stop(uid))
+
+
 @bp.route("/api/jobs/<job_id>")
 @auth
 def job_status(uid, job_id):

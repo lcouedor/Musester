@@ -218,6 +218,15 @@ TABLES = [
         category    TEXT,
         PRIMARY KEY (user_id, playlist_id, track_id, day)
     )""",
+    # Skips observés en direct (mode radio) : nourrissent la fatigue
+    """CREATE TABLE IF NOT EXISTS skips (
+        user_id   TEXT NOT NULL,
+        track_id  TEXT NOT NULL,
+        at        TEXT NOT NULL,
+        listened_ms INTEGER,
+        source    TEXT,
+        PRIMARY KEY (user_id, track_id, at)
+    )""",
     """CREATE TABLE IF NOT EXISTS daily_questions (
         user_id    TEXT NOT NULL,
         day        TEXT NOT NULL,

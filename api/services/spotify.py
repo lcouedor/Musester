@@ -183,6 +183,27 @@ class Spotify:
     def album_tracks(self, album_id: str) -> list:
         return list(self._pages(f"/albums/{album_id}/tracks", {"limit": 50}))
 
+    # ------------------------------------------------------------- lecteur
+    def playback(self) -> dict:
+        """État du lecteur ({} si rien ne joue / aucun appareil)."""
+        return self.get("/me/player") or {}
+
+    def user_queue(self) -> list:
+        return (self.get("/me/player/queue") or {}).get("queue") or []
+
+    def add_to_queue(self, track_id: str, device_id: str = None):
+        params = {"uri": f"spotify:track:{track_id}"}
+        if device_id:
+            params["device_id"] = device_id
+        return self._req("POST", "/me/player/queue", params=params)
+
+    def play_context(self, context_uri: str, device_id: str = None):
+        return self._req("PUT", "/me/player/play", params={"device_id": device_id} if device_id else None,
+                         json={"context_uri": context_uri})
+
+    def devices(self) -> list:
+        return (self.get("/me/player/devices") or {}).get("devices") or []
+
     def search_tracks(self, query: str, limit: int = 10) -> list:
         return self.get("/search", q=query, type="track", limit=min(limit, 10)).get("tracks", {}).get("items", [])
 

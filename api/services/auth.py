@@ -29,7 +29,7 @@ def get_auth_url(state: str) -> str:
         "client_id":     config.SPOTIFY_ID,
         "response_type": "code",
         "redirect_uri":  config.SPOTIFY_REDIRECT,
-        "scope":         config.SPOTIFY_SCOPE,
+        "scope":         config.SPOTIFY_LOGIN_SCOPE,
         "state":         state,
         "show_dialog":   "true",
     }

@@ -412,3 +412,77 @@ def test_suggestions_and_explore(client, monkeypatch):
     r = client.post("/api/explore", json={"scope": "artist", "item_id": "pop_a2", "label": "Pop 2"})
     assert r.status_code == 200
     assert db.fetchone("SELECT status FROM priorities WHERE user_id = 'u1' AND item_id = 'pop_a2'")["status"] == "deepen"
+
+
+class FakePlayer(FakeSpotify):
+    """Lecteur simulé : la file passe avant la suite de la playlist."""
+    queue, current, progress, ctx = [], None, 0, None
+
+    def play_context(self, uri, device_id=None):
+        pid = uri.split(":")[-1]
+        FakePlayer.ctx = uri
+        FakePlayer.current = FakeSpotify.playlists[pid]["items"][0]
+        FakePlayer.progress = 0
+
+    def add_to_queue(self, tid, device_id=None):
+        FakePlayer.queue.append(tid)
+
+    def user_queue(self):
+        return [{"id": t} for t in FakePlayer.queue]
+
+    def playback(self):
+        return {"item": {"id": FakePlayer.current, "duration_ms": 205000}, "progress_ms": FakePlayer.progress,
+                "context": {"uri": FakePlayer.ctx}, "is_playing": True}
+
+    @staticmethod
+    def next_track(progress=5000):
+        FakePlayer.current = FakePlayer.queue.pop(0)
+        FakePlayer.progress = progress
+
+
+def test_radio_keeps_a_small_lead_detects_skips_and_turns(env, monkeypatch):
+    from daily import radio
+    monkeypatch.setattr(radio, "get_valid_token", lambda uid: "tok")
+    monkeypatch.setattr(radio, "missing_scopes", lambda uid: [])
+    FakePlayer.queue = []
+    sp = FakePlayer()
+    st = radio.start("u1", "drive", sp=sp)
+    assert st["on"] and st["playlist"] and len(FakePlayer.queue) == radio.LEAD_MAX
+    first_theme = st["theme"]
+    # Écoute complète du premier titre (tick à 190 s), puis titre suivant
+    t0 = 1_000_000.0
+    radio.tick("u1", sp=sp, now=t0)
+    FakePlayer.progress = 190000
+    radio.tick("u1", sp=sp, now=t0 + 190)
+    FakePlayer.next_track(progress=10000)
+    s = radio.tick("u1", sp=sp, now=t0 + 215)
+    assert s["skipped"] == 0 and s["streak"] == 0
+    assert len(FakePlayer.queue) >= radio.LEAD_MIN  # file complétée
+    # Deux skips d'affilée (passés après ~15 s) → changement de direction
+    for k in range(2):
+        base = t0 + 300 + 100 * k
+        FakePlayer.progress = 15000
+        radio.tick("u1", sp=sp, now=base)
+        FakePlayer.next_track(progress=2000)
+        s = radio.tick("u1", sp=sp, now=base + 5)
+    assert s["skipped"] == 2 and s["turns"]
+    assert s["theme"] != first_theme or s["energy_shift"] != 0
+    assert db.fetchone("SELECT COUNT(*) AS n FROM skips WHERE user_id = 'u1'")["n"] == 2
+    assert len(FakePlayer.queue) >= radio.LEAD_MIN
+    # Autre chose joue : la radio se met en veille et n'ajoute rien
+    n = len(FakePlayer.queue)
+    FakePlayer.current, FakePlayer.ctx = "elsewhere", "spotify:album:x"
+    s = radio.tick("u1", sp=sp, now=t0 + 1000)
+    assert s["idle"] and len(FakePlayer.queue) == n
+    assert not radio.stop("u1")["on"]
+
+
+def test_radio_skips_feed_fatigue(env):
+    from engine.data import load_catalog
+    from engine.params import merged
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    db.executemany("INSERT INTO skips (user_id, track_id, at, listened_ms, source) VALUES ('u1', 'rock4', ?, 9000, 'radio')",
+                   [((now - timedelta(days=d)).strftime("%Y-%m-%dT%H:%M:%SZ"),) for d in range(1, 4)])
+    t = load_catalog("u1", merged())["tracks"]["rock4"]
+    assert t["skips_21d"] == 3

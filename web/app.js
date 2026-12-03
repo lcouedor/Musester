@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.7.0'
+const VERSION = '5.8.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -48,6 +48,7 @@ const P = {
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5"/><circle cx="12" cy="8" r=".6" fill="currentColor"/>',
   list: '<path d="M8.5 7h11M8.5 12h11M8.5 17h11"/><circle cx="4.7" cy="7" r=".9" fill="currentColor"/><circle cx="4.7" cy="12" r=".9" fill="currentColor"/><circle cx="4.7" cy="17" r=".9" fill="currentColor"/>',
   disc: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.4"/>',
+  radio: '<rect x="3.5" y="8.5" width="17" height="11.5" rx="2.4"/><path d="M7 8.5l10-4.5"/><circle cx="15.5" cy="14.2" r="2.6"/><path d="M6.8 12.5h3.4M6.8 15.8h3.4"/>',
   more: '<circle cx="5.5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="18.5" cy="12" r="1.3" fill="currentColor"/>',
 }
 const ic = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] || ''}</svg>`
@@ -107,8 +108,8 @@ function unlockScroll() {
   window.scrollTo(0, _lockY)
   _lockY = null
 }
-function openSheet(html) { $('sheet-body').innerHTML = html; $('sheet').classList.remove('hidden'); $('sheet-backdrop').classList.remove('hidden'); $('sheet').scrollTop = 0; lockScroll() }
-function closeSheet() { $('sheet').classList.add('hidden'); $('sheet-backdrop').classList.add('hidden'); unlockScroll(); S.track = null }
+function openSheet(html) { $('sheet').dataset.radio = ''; $('sheet-body').innerHTML = html; $('sheet').classList.remove('hidden'); $('sheet-backdrop').classList.remove('hidden'); $('sheet').scrollTop = 0; lockScroll() }
+function closeSheet() { $('sheet').classList.add('hidden'); $('sheet-backdrop').classList.add('hidden'); unlockScroll(); S.track = null; S.radioOpen = false; $('sheet').dataset.radio = '' }
 
 function mosaic(covers, size = '') {
   const c = (covers || []).filter(Boolean)
@@ -140,6 +141,7 @@ async function boot() {
     renderToday()
     maybeStartPrep()
     loadQuestions()
+    api('/api/radio').then(r => { S.radio = r; updateRadioPill(); if (r.on) { radioLoop(); radioTick() } }).catch(() => {})
   } catch (e) {
     if (localStorage.getItem(TOKEN_KEY)) { $('loading-text').textContent = 'Serveur injoignable — réessaie dans un instant.'; setTimeout(boot, 4000) }
   } finally { clearTimeout(slow) }
@@ -252,6 +254,7 @@ function renderToday() {
     el.innerHTML = `${scopeBanner}<div class="hero"><div class="hero-ic">${ic('sun')}</div><h2>${esc(greet)}</h2><div class="date">${dateStr}</div><div class="small" style="margin-top:6px;color:#cfe3d5">Tes playlists du jour sont prêtes.</div></div><div id="today-playlists"><div class="row"><span class="spinner"></span></div></div><div id="home"></div>`
     renderTodayPlaylists()
     loadHome(true)
+    $('home').insertAdjacentHTML('beforebegin', radioCard())
     return
   }
   const d = q?.defaults || {}
@@ -262,6 +265,7 @@ function renderToday() {
       <button class="primary" onclick="startQuestions()">${ic('chat')}<span class="t">Quelques questions</span><span class="s">${q ? q.questions.length + 1 : '…'} petites questions, déjà préremplies · ~1 min</span></button>
       <button onclick="generate('auto')">${ic('wand')}<span class="t">Fais-moi confiance</span><span class="s">${autoCtx ? esc(autoCtx) : 'D\'après tes habitudes'}</span></button>
     </div>
+    ${radioCard()}
     ${!isLibraryReady() ? `<p class="warn">Analyse encore en cours : ${st.counts.classified_liked}/${st.counts.liked} likes classés.</p>` : ''}
     <div id="home"></div>`
   loadHome(false)
@@ -289,6 +293,90 @@ async function loadHome(generated) {
   parts.push(shelf('Tu écoutes en ce moment', 'headphones', h.recent_plays.map(t => trackTile(t))))
   parts.push(shelf('Tes derniers likes', 'heart', h.recent_likes.map(t => trackTile(t, ago(t.at)))))
   box.innerHTML = parts.join('')
+}
+
+// ── mode radio ───────────────────────────────────────────────────────────
+// Musester choisit le titre suivant pendant que tu écoutes. L'app ouverte
+// relance le serveur toutes les 20 s (il peut dormir) ; Spotify ne permet
+// que d'AJOUTER à la file, d'où une petite avance de 2-3 titres.
+const RADIO_CTX = ['chill', 'focus', 'drive', 'workout', 'social', 'party', 'morning']
+function radioCard() {
+  const r = S.radio
+  return `<button class="card radio-card row" onclick="openRadio()">${ic('radio')}<span class="grow"><b>Mode radio</b><span class="small muted" style="display:block">${r?.on ? `En cours · ${esc(r.theme_label || '')}${r.current ? ' · ' + esc(r.current.name) : ''}` : 'Je choisis le titre suivant pendant que tu écoutes'}</span></span><span class="chev">${ic('chev')}</span></button>`
+}
+
+async function openRadio(seed = null) {
+  if (!S.radio) { try { S.radio = await api('/api/radio') } catch (e) { toast(e.message, true); return } }
+  S.radioSeed = seed
+  S.radioOpen = true
+  drawRadio()
+}
+
+function drawRadio() {
+  const r = S.radio || {}
+  if (!S.radioOpen) return
+  const tr = (t) => t ? `<div class="track" onclick="showTrack('${t.id}')">${cover(t.cover)}<div class="grow"><div class="tt">${esc(t.name)}</div><div class="ta">${esc((t.artists || []).join(', '))}</div></div></div>` : ''
+  let body
+  if (r.missing_scopes?.length) {
+    body = `<p class="small">Le mode radio a besoin de deux nouvelles autorisations Spotify (voir ce qui joue, ajouter à la file d'attente) et d'un compte <b>Premium</b>.</p>
+      <button class="btn primary block" onclick="login()">Reconnecter Spotify</button>`
+  } else if (!r.on) {
+    const g = S.status?.generation?.summary?.intent?.contexts?.[0]
+    S.radioCtx = S.radioCtx || (RADIO_CTX.includes(g) ? g : 'chill')
+    body = `<p class="small muted">Lance la lecture, je choisis la suite au fil de l'eau : si tu passes deux titres d'affilée, je change de direction (genre voisin ou autre énergie). Les titres passés comptent comme des skips.</p>
+      ${S.radioSeed ? `<div class="info">${ic('wand')} À partir de « ${esc(S.radioSeed.label)} »</div>` : ''}
+      <div class="small muted" style="margin:12px 0 6px">Pour quel moment ?</div>
+      <div class="chips">${RADIO_CTX.map(c => `<button class="chip ${S.radioCtx === c ? 'on' : ''}" onclick="S.radioCtx='${c}';drawRadio()">${esc(CTX_FR[c] || c)}</button>`).join('')}</div>
+      <p class="small muted" style="margin-top:12px">Spotify doit être ouvert sur un de tes appareils (Premium).</p>
+      <button class="btn primary block" id="radio-go" onclick="radioStart()">${ic('play')}Démarrer la radio</button>`
+  } else {
+    body = `${r.idle ? `<div class="warn">Autre chose joue sur Spotify : la radio attend (elle reprend dès qu'un de ses titres joue).</div>` : ''}
+      <div class="small muted">${esc(r.context_label || '')} · ${esc(r.theme_label || '')}${r.energy_shift ? (r.energy_shift > 0 ? ' · plus d\'énergie' : ' · plus calme') : ''} · ${r.played} écouté${r.played > 1 ? 's' : ''}, ${r.skipped} passé${r.skipped > 1 ? 's' : ''}</div>
+      <div class="section-title"><h3>${ic('play')}En ce moment</h3></div>${tr(r.current) || '<p class="muted small">—</p>'}
+      <div class="section-title"><h3>${ic('list')}À suivre</h3><span class="n">${(r.ahead || []).length}</span></div>${(r.ahead || []).map(tr).join('') || '<p class="muted small">Je choisis la suite…</p>'}
+      ${(r.turns || []).length ? `<div class="small muted" style="margin-top:10px">${ic('shuffle')} Changements de direction : ${r.turns.map(t => esc(t.to)).join(', ')}</div>` : ''}
+      ${r.streak ? `<div class="small muted">${r.streak} titre passé : encore un et je change de direction.</div>` : ''}
+      <div class="row" style="margin-top:14px"><a class="btn grow spotify" href="https://open.spotify.com/playlist/${r.playlist}" target="_blank" rel="noopener">${ic('play')}Spotify</a><button class="btn grow danger" onclick="radioStop()">Arrêter la radio</button></div>
+      <p class="small muted" style="margin-top:10px">Garde l'app ouverte (même en arrière-plan quelques minutes) : c'est elle qui me réveille pour choisir la suite. Arrêter la radio ne coupe pas la musique.</p>`
+  }
+  openSheet(`<div class="sheet-head"><div class="cover">${ic('radio')}</div><div class="grow"><h3>Mode radio</h3><div class="small muted">${r.on ? 'Allumée' : 'Éteinte'}</div></div></div>${body}`)
+  $('sheet').dataset.radio = '1'
+}
+
+async function radioStart() {
+  const go = $('radio-go'); if (go) { go.disabled = true; go.innerHTML = '<span class="spinner"></span>Je lance…' }
+  try {
+    S.radio = await api('/api/radio/start', { method: 'POST', body: { context: S.radioCtx, seed: S.radioSeed?.id } })
+    S.radioSeed = null
+    radioLoop(); updateRadioPill(); drawRadio()
+    if (S.screen === 'today' && !S.inQuestions && !S.genJob) renderToday()
+  } catch (e) { toast(e.message, true); if ($('radio-go')) { $('radio-go').disabled = false; $('radio-go').innerHTML = `${ic('play')}Démarrer la radio` } }
+}
+
+async function radioStop() {
+  try { S.radio = await api('/api/radio/stop', { method: 'POST' }); updateRadioPill(); drawRadio(); if (S.screen === 'today') renderToday() } catch (e) { toast(e.message, true) }
+}
+
+let _radioTimer = null
+function radioLoop() {
+  clearInterval(_radioTimer)
+  _radioTimer = setInterval(radioTick, 20000)
+}
+async function radioTick() {
+  if (!S.radio?.on) { clearInterval(_radioTimer); return }
+  if (document.visibilityState !== 'visible' && Date.now() - (S.radioHidden || Date.now()) > 10 * 60000) return
+  try {
+    S.radio = await api('/api/radio/tick', { method: 'POST' })
+    if (S.radio.error) toast(S.radio.error, true)
+    updateRadioPill()
+    if (S.radioOpen && $('sheet').dataset.radio === '1' && !$('sheet').classList.contains('hidden')) drawRadio()
+  } catch (e) { console.warn(e) }
+}
+function updateRadioPill() {
+  const p = $('radio-pill')
+  if (!p) return
+  p.classList.toggle('hidden', !S.radio?.on)
+  p.innerHTML = `${ic('radio')}radio`
 }
 
 // ── questions ────────────────────────────────────────────────────────────
@@ -682,6 +770,7 @@ function drawTrack(keepScroll = true) {
       ${(t.why || []).length ? `<div class="reasons">${t.why.map(reasonChip).join('')}</div>` : ''}
       ${t.blocked ? `<div class="warn">Ce titre n'est jamais proposé : tu l'as marqué « Pas pour moi ».</div>` : ''}
       <a class="btn block spotify" style="margin-top:14px" href="https://open.spotify.com/track/${id}" target="_blank" rel="noopener">${ic('play')}Écouter sur Spotify</a>
+      ${t.features ? `<button class="btn block" style="margin-top:8px" onclick="openRadio({id:'${id}',label:${jsAttr(t.name)}})">${ic('radio')}Radio à partir de ce titre</button>` : ''}
       ${t.features ? `<button class="btn block" style="margin-top:8px" onclick="seedPlaylist('${id}',${jsAttr(t.name + ' — ' + (t.artists[0] || ''))})">${ic('wand')}Une playlist du jour à partir de ce titre</button>` : ''}
       ${reviewBar}
       ${propBar(t)}
@@ -1281,6 +1370,8 @@ async function logout() {
 }
 
 document.addEventListener('visibilitychange', async () => {
+  S.radioHidden = document.visibilityState === 'visible' ? null : Date.now()
+  if (document.visibilityState === 'visible' && S.radio?.on) radioTick()
   if (document.visibilityState === 'visible' && localStorage.getItem(TOKEN_KEY) && !$('app').classList.contains('hidden')) {
     try { await refreshStatus(); if (S.screen === 'today' && !S.genJob && !S.inQuestions) renderToday() } catch {}
   }
