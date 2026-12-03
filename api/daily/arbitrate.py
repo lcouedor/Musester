@@ -9,6 +9,10 @@ Chaque décision :
 « Je ne sais pas » retire le titre de la liste sans rien corriger.
 """
 import json
+import re
+import time
+import unicodedata
+import urllib.parse
 import urllib.request
 
 from db import fetchall, fetchone, execute
@@ -90,26 +94,72 @@ def decide(user_id: str, tid: str, feature: str, value, conf_human: float) -> di
 
 
 def preview_url(tid: str):
-    """Extrait de 30 s à écouter. Les liens Deezer sont signés et expirent :
-    on en redemande un frais ; iTunes est stable."""
+    """Extrait de 30 s jouable maintenant, ou None. Les liens Deezer sont
+    signés et expirent (~15 min) : on en redemande un frais et on vérifie
+    son échéance (l'API Deezer sert parfois une réponse en cache, déjà
+    périmée) ; iTunes est stable et sert de recours."""
     r = fetchone("SELECT source, source_id, preview_url FROM audio_analysis WHERE track_id = ?", (tid,))
+    if r and r["source"] == "itunes" and r["preview_url"]:
+        return r["preview_url"]
     if r and r["source"] == "deezer" and r["source_id"]:
         url = _deezer(f"https://api.deezer.com/track/{r['source_id']}")
         if url:
             return url
-    if r and r["preview_url"] and r["source"] != "deezer":
-        return r["preview_url"]
-    t = fetchone("SELECT isrc FROM tracks WHERE id = ?", (tid,))
-    if t and t["isrc"]:
+    t = fetchone("SELECT isrc, name, artist_names FROM tracks WHERE id = ?", (tid,))
+    if not t:
+        return None
+    if t["isrc"]:
         url = _deezer(f"https://api.deezer.com/track/isrc:{t['isrc']}")
         if url:
             return url
-    return r["preview_url"] if r else None
+    return _itunes(t["name"], (jloads(t["artist_names"], []) or [""])[0])
+
+
+def previews(tids) -> dict:
+    """{track_id: lien jouable ou None}, en parallèle."""
+    from concurrent.futures import ThreadPoolExecutor
+    tids = list(dict.fromkeys(tids))[:40]
+    with ThreadPoolExecutor(8) as pool:
+        return dict(zip(tids, pool.map(preview_url, tids)))
+
+
+def _get(url: str):
+    req = urllib.request.Request(url, headers={"User-Agent": "musester/1.0", "Cache-Control": "no-cache"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        return json.load(resp) or {}
+
+
+def _fresh(url: str) -> bool:
+    m = re.search(r"exp=(\d+)", url or "")
+    return not m or int(m.group(1)) > time.time() + 120
 
 
 def _deezer(url: str):
+    for bust in ("", f"{'&' if '?' in url else '?'}_={int(time.time() * 1000)}"):
+        try:
+            p = _get(url + bust).get("preview")
+        except Exception:
+            return None
+        if not p:
+            return None
+        if _fresh(p):
+            return p
+    return None
+
+
+def _norm(s):
+    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
+    return "".join(c for c in s if c.isalnum() or c == " ").strip()
+
+
+def _itunes(name: str, artist: str):
+    title = (name or "").split(" - ")[0].split(" (")[0]
+    na, nt = _norm(artist), _norm(title)
     try:
-        with urllib.request.urlopen(url, timeout=8) as resp:
-            return (json.load(resp) or {}).get("preview") or None
+        q = urllib.parse.quote(f"{artist} {title}")
+        for d in _get(f"https://itunes.apple.com/search?term={q}&entity=song&limit=8&country=FR").get("results") or []:
+            if d.get("previewUrl") and _norm(d.get("artistName")) == na and nt in _norm(d.get("trackName")):
+                return d["previewUrl"]
     except Exception:
-        return None
+        pass
+    return None

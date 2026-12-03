@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.10.0'
+const VERSION = '5.10.1'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -157,18 +157,46 @@ function openSheet(html, tint = null) {
   $('sheet-body').innerHTML = html
   sh.classList.remove('hidden'); bd.classList.remove('hidden')
   if (!was) { sh.classList.remove('opening'); void sh.offsetWidth; sh.classList.add('opening') }
-  sh.scrollTop = 0
+  $('sheet-body').scrollTop = 0
+  sh.style.transform = ''
   lockScroll()
 }
 function setTint(c) { $('sheet').style.setProperty('--tint', c || 'transparent') }
 function closeSheet() {
   const sh = $('sheet'), bd = $('sheet-backdrop')
   S.track = null; S.radioOpen = false; sh.dataset.radio = ''
-  if (_pv && !_pv.paused) _pv.pause()
+  if (_pv && _pvOn) _pv.pause()
   sh.classList.add('closing'); bd.classList.add('closing')
   unlockScroll()
-  _closeT = setTimeout(() => { sh.classList.add('hidden'); bd.classList.add('hidden'); sh.classList.remove('closing', 'opening'); bd.classList.remove('closing') }, 220)
+  _closeT = setTimeout(() => { sh.classList.add('hidden'); bd.classList.add('hidden'); sh.classList.remove('closing', 'opening', 'snap'); sh.style.transform = ''; bd.classList.remove('closing') }, 220)
 }
+// Glisser le tiroir vers le bas pour le fermer : depuis la barre du haut, ou
+// depuis le contenu quand il est déjà en haut
+;(function sheetDrag() {
+  const sh = $('sheet'), body = $('sheet-body')
+  let y0 = null, dy = 0, fromBar = false
+  sh.addEventListener('touchstart', (e) => {
+    fromBar = !!e.target.closest('#sheet-bar') && !e.target.closest('.sheet-x')
+    if (!fromBar && body.scrollTop > 0) { y0 = null; return }
+    y0 = e.touches[0].clientY; dy = 0
+  }, { passive: true })
+  sh.addEventListener('touchmove', (e) => {
+    if (y0 === null) return
+    dy = e.touches[0].clientY - y0
+    if (dy <= 0 || (!fromBar && body.scrollTop > 0)) { if (dy < 0 && !fromBar) y0 = null; return }
+    e.preventDefault()
+    sh.classList.remove('opening', 'snap'); sh.classList.add('dragging')
+    sh.style.transform = `translateY(${dy}px)`
+  }, { passive: false })
+  const end = () => {
+    if (y0 === null) return
+    y0 = null; sh.classList.remove('dragging')
+    if (dy > 90) { sh.style.transform = ''; closeSheet() }
+    else if (dy > 0) { sh.classList.add('snap'); sh.style.transform = '' }
+    dy = 0
+  }
+  sh.addEventListener('touchend', end); sh.addEventListener('touchcancel', end)
+})()
 
 // Couleur dominante d'une pochette (pour la teinte de la fiche) ; null si
 // l'image refuse d'être lue (CORS)
@@ -728,8 +756,7 @@ async function showPlaylist(id) {
     const removed = p.rules?.removed || []
     const nRem = removed.length
     const rules = p.rules?.rules ? `<div class="rules">${ic('shield')}<span>Règles respectées${nRem ? ` · ${nRem} titre${nRem > 1 ? 's' : ''} remplacé${nRem > 1 ? 's' : ''}` : ''}</span></div>` : ''
-    openSheet(`<button class="sheet-close" onclick="closeSheet()" aria-label="Fermer">${ic('chevDown')}</button>
-      <div class="pl-hero">${mcover(p.context)}</div>
+    openSheet(`<div class="pl-hero">${mcover(p.context)}</div>
       <div class="pl-title"><h1>${esc(p.name.split(' — ')[0])}</h1>
         <div class="sub">${p.from ? `À partir de « ${esc(p.from.label)} » · ` : ''}<span class="mono">${mins(p.duration_ms)} min · ${p.count} titres</span></div></div>
       <div class="pl-bar">
@@ -908,7 +935,7 @@ const quietTrack = (id) => showTrack(id, true)
 const CTX_GRID = ['focus', 'drive', 'workout', 'chill', 'social', 'party', 'morning']
 const LEVEL_WORD = { ideal: 'Idéal', ok: 'Possible', no: 'Exclu' }
 function drawTrack(keepScroll = true) {
-  const prevScroll = $('sheet').scrollTop
+  const prevScroll = $('sheet-body').scrollTop
   const t = S.track, v = S.vocab, id = t.id
   const f = t.features || {}
   const st = t.statuses || {}
@@ -921,11 +948,11 @@ function drawTrack(keepScroll = true) {
     return `<button class="tap" onclick="pickStatus('${sc}','${iid}',${jsAttr(lbl)},'${id}')" aria-label="${word} : ${STATUS_WORD[s]}"><span class="label">${word}</span><span class="v st-${s}">${STATUS_WORD[s]}</span></button>`
   }).join('')
   const tab = S.trackTab || 'ctx'
-  const playing = _pvId === id && _pv && !_pv.paused
+  if (t.audio) loadPreviews([id])
   const more = S.moreOpen ? `<div class="t-more">
       ${t.features ? `<button class="btn block" onclick="openRadio({id:'${id}',label:${jsAttr(t.name)}})">${ic('radio')}Radio à partir de ce titre</button>` : ''}
       ${t.features ? `<button class="btn block" onclick="seedPlaylist('${id}',${jsAttr(t.name + ' — ' + (t.artists[0] || ''))})">${ic('wand')}Une playlist du jour à partir de ce titre</button>` : ''}
-      ${t.audio ? `<button class="btn block pv" data-pv="${id}" data-l="Écouter l'extrait (30 s)" onclick="togglePreview('${id}')">${ic(playing ? 'pause' : 'play')}${playing ? 'Pause' : "Écouter l'extrait (30 s)"}</button>` : ''}
+      ${t.audio ? pvButton(id, 'btn block pv', "Écouter l'extrait (30 s)") : ''}
     </div>` : ''
   let pane = ''
   if (tab === 'ctx') {
@@ -994,7 +1021,7 @@ function drawTrack(keepScroll = true) {
     ${propBar(t)}
     <div class="segmented" role="tablist">${[['ctx', 'Convient pour'], ['profile', 'Profil'], ['hist', 'Historique']].map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" onclick="trackTab('${k}')">${l}</button>`).join('')}</div>
     <div class="pane" ${keepScroll ? 'style="animation:none"' : ''}>${pane}</div>`, $('sheet').style.getPropertyValue('--tint') || null)
-  if (keepScroll) $('sheet').scrollTop = prevScroll
+  if (keepScroll) $('sheet-body').scrollTop = prevScroll
 }
 function trackTab(k) { S.trackTab = k; S.traitOpen = null; drawTrack(); const p = document.querySelector('#sheet .pane'); if (p) { p.style.animation = 'none'; void p.offsetWidth; p.style.animation = '' } }
 // Idéal → Possible → Exclu → Auto (avis de l'IA)
@@ -1265,13 +1292,14 @@ async function renderJudge(box) {
     <p class="lib-sentence" style="margin-top:14px"><span class="mono">${d.analyzed}</span> titres sur <span class="mono">${d.tracks}</span> écoutés · <span class="mono">${d.total}</span> à trancher</p>
     ${d.items.length ? `<div id="judge-list">${d.items.map(judgeCard).join('')}</div>`
       : `<div class="card empty">${ic('check', 'big')}${d.analyzed ? "Rien à trancher : l'IA et l'écoute sont d'accord." : "Aucun titre n'a encore été analysé à l'écoute."}</div>`}`
+  loadPreviews(d.items.map(i => i.id))
 }
 
 function judgeCard(i) {
   return `<div class="card judge" id="jg-${i.id}">
     <div class="track">${cover(i.cover)}
       <div class="grow" onclick="showTrack('${i.id}')"><div class="tt">${esc(i.name)}</div><div class="ta">${esc(i.artists.join(', '))}${i.ai_known ? '' : ' · inconnu de l\'IA'}</div></div>
-      <button class="btn round pv" data-pv="${i.id}" onclick="togglePreview('${i.id}')" aria-label="Écouter l'extrait">${ic(_pvId === i.id && _pv && !_pv.paused ? 'pause' : 'play')}</button></div>
+      ${pvButton(i.id)}</div>
     ${i.features.map(f => `<div class="jf" data-f="${f.feature}">
       <span class="label">${esc(f.label)}</span>
       <div class="chips">${f.options.map(o => {
@@ -1292,23 +1320,59 @@ async function judge(id, feature, value, btn) {
   } catch (e) { row.querySelectorAll('button').forEach(b => b.disabled = false); toast(e.message, true) }
 }
 
-// Extrait de 30 s : la source est une redirection publique, chargée
-// directement dans le geste (exigé par iOS pour lancer le son)
-let _pv = null, _pvId = null
+// Extrait de 30 s. Le serveur dit d'abord quels titres ont un extrait jouable
+// (lien frais vérifié) : le bouton n'existe que pour eux, et il est désactivé
+// le temps de le savoir. Le lien connu est chargé directement dans le geste
+// (exigé par iOS pour lancer le son).
+let _pv = null, _pvId = null, _pvOn = false
+const _pvAsk = new Set()
+const pvButton = (id, cls = 'btn round pv', label = '') => {
+  const st = S.pv?.[id]
+  if (st === null) return ''
+  const on = _pvOn && _pvId === id
+  return `<button class="${cls} ${st ? '' : 'wait'}" data-pv="${id}" ${label ? `data-l="${esc(label)}"` : ''} ${st ? '' : 'disabled'} onclick="togglePreview('${id}')" aria-label="Écouter l'extrait">${ic(on ? 'pause' : 'play')}${label ? (on ? 'Pause' : esc(label)) : ''}</button>`
+}
+async function loadPreviews(ids, force = false) {
+  S.pv = S.pv || {}
+  const now = Date.now()
+  const want = ids.filter(id => !_pvAsk.has(id) && (force || S.pv[id] === undefined || (S.pv[id] && now - S.pv[id].at > 8 * 60000)))
+  if (!want.length) return
+  want.forEach(id => _pvAsk.add(id))
+  try {
+    const r = await api('/api/previews', { method: 'POST', body: { ids: want } })
+    want.forEach(id => { S.pv[id] = r[id] ? { url: r[id], at: Date.now() } : null })
+  } catch (e) { console.warn(e) } finally { want.forEach(id => _pvAsk.delete(id)) }
+  syncPv()
+}
+function syncPv() {
+  document.querySelectorAll('[data-pv]').forEach(b => {
+    const id = b.dataset.pv, st = S.pv?.[id]
+    if (st === null) { b.remove(); return }
+    b.disabled = !st; b.classList.toggle('wait', !st)
+    const on = _pvOn && _pvId === id
+    b.classList.toggle('on', on)
+    b.innerHTML = ic(on ? 'pause' : 'play') + (b.dataset.l ? (on ? 'Pause' : esc(b.dataset.l)) : '')
+  })
+}
 function togglePreview(id) {
+  const st = S.pv?.[id]
+  if (!st) return
   if (!_pv) {
     _pv = new Audio()
-    const sync = () => document.querySelectorAll('[data-pv]').forEach(b => {
-      const on = !_pv.paused && b.dataset.pv === _pvId
-      b.classList.toggle('on', on)
-      b.innerHTML = ic(on ? 'pause' : 'play') + (b.dataset.l ? (on ? 'Pause' : b.dataset.l) : '')
-    })
-    _pv.onplay = _pv.onpause = _pv.onended = sync
-    _pv.onerror = () => { toast("Pas d'extrait pour ce titre", true); sync() }
+    _pv.onplaying = () => { _pvOn = true; syncPv() }
+    _pv.onpause = _pv.onended = () => { _pvOn = false; syncPv() }
+    _pv.onerror = () => {
+      const bad = _pvId
+      _pvOn = false; _pvId = null
+      if (bad && S.pv) S.pv[bad] = null
+      toast("Cet extrait n'est plus disponible", true)
+      syncPv()
+    }
   }
-  if (_pvId === id && !_pv.paused) return _pv.pause()
-  if (_pvId !== id) { _pv.src = `${API}/api/preview/${id}`; _pvId = id }
-  _pv.play().catch(() => {})
+  if (_pvId === id && _pvOn) { _pv.pause(); return }
+  if (_pvId !== id) { _pv.src = st.url; _pvId = id }
+  _pvOn = true; syncPv()
+  _pv.play().catch(() => { _pvOn = false; syncPv() })
 }
 
 // Artistes / albums à approfondir, repérés automatiquement

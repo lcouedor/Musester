@@ -256,8 +256,19 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
     disc_for(None)
     _name_all(results, tracks, vibe)
     results.sort(key=lambda r: contexts.index(r["context"]))
+    # « N'allait avec aucune playlist » seulement s'il n'y est vraiment pas :
+    # la sélection normale a pu le prendre sans placement garanti
+    def present(u):
+        for r in results:
+            for tid in r["tracks"]:
+                t = tracks[tid]
+                if (u["scope"] == "track" and tid == u["id"]) or (u["scope"] == "album" and t.get("album_id") == u["id"]) \
+                        or (u["scope"] == "artist" and u["id"] in (t.get("artist_ids") or [])):
+                    return True
+        return False
+    unplaced = [u for u in must_report.get("_unplaced", []) if not present(u)]
     for r in results:
-        r["unplaced_musts"] = must_report.get("_unplaced", [])
+        r["unplaced_musts"] = unplaced
     return results
 
 

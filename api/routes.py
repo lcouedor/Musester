@@ -105,6 +105,22 @@ def me():
 
 
 # ---------------------------------------------------------------- status
+def _fresh_summary(uid, day, summary):
+    """Retire des « incontournables non placés » ceux qui sont bien dans une
+    playlist du jour (sélection normale, régénération d'une playlist…)."""
+    um = (summary or {}).get("unplaced_musts") or []
+    if not um:
+        return summary
+    rows = fetchall("""SELECT t.id, t.album_id, t.artist_ids FROM proposals p JOIN tracks t ON t.id = p.track_id
+                       WHERE p.user_id = ? AND p.day = ?""", (uid, day))
+    ids = {r["id"] for r in rows}
+    albums = {r["album_id"] for r in rows}
+    artists = {a for r in rows for a in (jloads(r["artist_ids"], []) or [])}
+    have = {"track": ids, "album": albums, "artist": artists}
+    summary["unplaced_musts"] = [u for u in um if u.get("id") not in have.get(u.get("scope"), set())]
+    return summary
+
+
 @bp.route("/api/status")
 @auth
 def status(uid):
@@ -118,7 +134,7 @@ def status(uid):
         "last_prep": state_get(uid, "last_prep"),
         "prep_job": jobs.running("prep", uid),
         "gen_job": jobs.running("generate", uid),
-        "generation": {**gen_row, "summary": jloads(gen_row["summary"])} if gen_row else None,
+        "generation": {**gen_row, "summary": _fresh_summary(uid, day, jloads(gen_row["summary"]))} if gen_row else None,
         "missing_scopes": missing_scopes(uid),
         "vocab": {"contexts": {k: v["desc"] for k, v in CONTEXTS.items()}, "vibes": VIBES,
                   "universes": UNIVERSES, "statuses": STATUSES, "categories": CATEGORY_FR},
@@ -572,6 +588,16 @@ def track_preview(tid):
         return err("Identifiant invalide", 400)
     url = arbitrate.preview_url(tid)
     return redirect(url, 302) if url else err("Pas d'extrait pour ce titre", 404)
+
+
+@bp.route("/api/previews", methods=["POST"])
+@auth
+def track_previews(uid):
+    """Quels titres ont un extrait jouable maintenant (le bouton « écouter »
+    n'apparaît que pour eux) ; renvoie aussi le lien, à jouer tel quel."""
+    from daily import arbitrate
+    ids = [i for i in ((request.get_json(silent=True) or {}).get("ids") or []) if isinstance(i, str) and i.isalnum()]
+    return ok(arbitrate.previews(ids))
 
 
 @bp.route("/api/suggestions")

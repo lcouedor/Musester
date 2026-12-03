@@ -606,3 +606,20 @@ def test_deepen_is_distilled_a_few_per_day():
     res = compose_day(cat, {"contexts": ["drive", "workout"], "discovery": 0.9}, p, seed=5)
     n = sum(1 for r in res for t in r["tracks"] if t.startswith("rock_d"))
     assert 1 <= n <= p["deepen_per_day"]
+
+
+def test_unplaced_must_not_reported_when_picked_anyway():
+    # Placement garanti impossible (seuil inatteignable) : si la sélection
+    # normale prend quand même Time, il ne doit pas être signalé absent
+    p = merged()
+    p["must_fit_threshold"] = 9
+    seen = 0
+    for seed in range(8):
+        cat = make_catalog(BASE, seed)
+        add_time(cat)
+        cat["priorities"][("track", "time")] = "must"
+        res = compose_day(cat, {"contexts": ["focus"], "discovery": 0.4}, p, seed=seed)
+        placed = any("time" in r["tracks"] for r in res)
+        seen += placed
+        assert bool(res[0]["unplaced_musts"]) == (not placed)
+    assert seen  # le cas se produit bien

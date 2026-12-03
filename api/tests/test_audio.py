@@ -75,3 +75,11 @@ def test_embedding_similarity_blends_with_features():
     # Titre sans empreinte : seulement les caractéristiques
     assert math.isclose(sound_sim((v, None), c), 1.0)
     assert sound_mean([]) is None
+
+
+def test_preview_link_freshness():
+    import time
+    from daily import arbitrate as A
+    assert not A._fresh(f"https://x/p.mp3?hdnea=exp={int(time.time()) - 60}~acl=x")
+    assert A._fresh(f"https://x/p.mp3?hdnea=exp={int(time.time()) + 900}~acl=x")
+    assert A._fresh("https://audio-ssl.itunes.apple.com/p.m4a")
