@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.17.0'
+const VERSION = '5.18.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -323,7 +323,11 @@ async function refreshStatus() {
   return S.status
 }
 
+// Un extrait ne survit pas à un changement d'écran, de question ou de fiche
+function stopPreview() { try { if (_pv && _pvOn) _pv.pause() } catch {} }
+
 function go(name) {
+  stopPreview()
   S.screen = name
   document.querySelectorAll('.screen').forEach(s => s.classList.add('hidden'))
   $(`screen-${name}`).classList.remove('hidden')
@@ -649,8 +653,8 @@ function renderQuestion() {
       <button class="btn primary" onclick="nextQ()">Suivant</button></div></div>`
   S.qDir = 0
 }
-function prevQ() { S.qIndex--; S.qDir = -1; renderQuestion(); window.scrollTo(0, 0) }
-function quitQuestions(render = true) { S.inQuestions = false; document.body.classList.remove('focus-mode'); if (render) renderToday() }
+function prevQ() { stopPreview(); S.qIndex--; S.qDir = -1; renderQuestion(); window.scrollTo(0, 0) }
+function quitQuestions(render = true) { stopPreview(); S.inQuestions = false; document.body.classList.remove('focus-mode'); if (render) renderToday() }
 function addIdea(t) { const f = $('free'); f.value = (f.value.trim() ? f.value.trim() + ', ' : '') + t.charAt(0).toLowerCase() + t.slice(1); f.focus() }
 
 function pick(dim, val, multi) {
@@ -711,6 +715,7 @@ function pickSeed(i) {
 }
 
 function nextQ() {
+  stopPreview()
   const q = S.questions.questions[S.qIndex]
   if (q.dimension === 'contexts' && !(S.answers.contexts || []).length) { toast('Choisis au moins un moment'); return }
   if (q.dimension === 'sounds' && !(S.answers.sounds || []).length) { toast('Choisis au moins un titre'); return }
@@ -830,6 +835,7 @@ async function regen(ctx) { if (await ask('Refaire cette playlist ?', 'Son conte
 async function regenAll() { if (await ask('Tout refaire ?', 'Toutes les playlists du jour sont recomposées avec les mêmes réponses.', { ok: 'Tout refaire', icon: 'refresh' })) generate('again') }
 
 async function showPlaylist(id, scroll = 0) {
+  stopPreview()
   openSheet(`<div class="pl-hero"><div class="skel" style="width:200px;height:200px"></div></div>${skeleton(5)}`)
   try {
     const all = await api(`/api/playlists?day=${today()}&detail=1`)
@@ -998,6 +1004,7 @@ async function propApply() {
 }
 
 async function showTrack(id, keepScroll = false) {
+  if (_pvId !== id) stopPreview()
   if (!keepScroll && S.sheetPl && !$('sheet').classList.contains('hidden')) {
     S.sheetBack = { pl: S.sheetPl, scroll: $('sheet-body').scrollTop }
   }

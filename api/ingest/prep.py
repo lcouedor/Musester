@@ -167,6 +167,12 @@ def collect_all():
                         "likes": library.sync_likes(sp, uid, full=False)["new"]}
             # Des likes pas encore analysés : on lance l'analyse tout de suite
             # (reprenable), pour que l'app soit prête à l'ouverture.
+            # Titres trouvés la nuit de proche en proche → pool (5.18)
+            try:
+                from ingest.discovery import resolve_crawl
+                res[uid]["crawl"] = resolve_crawl(sp, uid)
+            except Exception as e:
+                logger.warning("crawl resolve failed for %s: %s", uid, e)
             res[uid]["counts"] = library_counts(uid)
             last = state_get(uid, "last_prep_job")
             if last:

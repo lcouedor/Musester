@@ -614,3 +614,40 @@ def around(sp: Spotify, user_id: str, catalog: dict, seed_tid: str, n: int = 10)
             added.append(g["id"])
     pool.flush()
     return added
+
+
+def resolve_crawl(sp: Spotify, user_id: str, limit: int = 40) -> dict:
+    """Candidats notés la nuit par l'exploration de proche en proche
+    (tools/crawl/crawl.py, sur GitHub) → retrouvés sur Spotify → pool de
+    découvertes (source 'crawl'). L'IA les classe ensuite (préparation) et
+    Essentia les analyse la nuit suivante. Appelé par la collecte horaire."""
+    rows = fetchall("""SELECT dz_id, artist, title, isrc, anchor FROM crawl_candidates
+                       WHERE user_id = ? AND status = 'new' ORDER BY created_at LIMIT ?""", (user_id, limit))
+    if not rows:
+        return {"resolved": 0}
+    pool = _Pool(user_id)
+
+    def check(r):
+        try:
+            return r, verify_on_spotify(sp, r["artist"], r["title"], r.get("isrc"))
+        except Exception:
+            return r, None
+    with ThreadPoolExecutor(6) as ex:
+        found = list(ex.map(check, rows))
+    ids = [st["id"] for _, st in found if st]
+    played = set()
+    if ids:
+        ph = ",".join("?" * len(ids))
+        played = {r["track_id"] for r in fetchall(
+            f"SELECT DISTINCT track_id FROM plays WHERE user_id = ? AND track_id IN ({ph})", [user_id] + ids)}
+    now, added, upd = now_iso(), 0, []
+    for r, st in found:
+        if st and st["id"] not in played and pool.add(st, "crawl", f"Proche de {r['anchor']}"[:80], r["anchor"], 0.62):
+            upd.append(("added", st["id"], now, user_id, r["dz_id"]))
+            added += 1
+        else:
+            upd.append(("skip", st["id"] if st else None, now, user_id, r["dz_id"]))
+    pool.flush()
+    executemany("""UPDATE crawl_candidates SET status = ?, track_id = ?, resolved_at = ?
+                   WHERE user_id = ? AND dz_id = ?""", upd)
+    return {"resolved": len(rows), "added": added}

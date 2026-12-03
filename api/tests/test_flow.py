@@ -754,3 +754,26 @@ def test_several_described_moments_make_several_playlists(env):
     assert intent["moments"]["sound2"]["label"] == "Sport du soir"
     assert intent["seeds"]["sound2"]["id"].startswith("rock")            # nouvelle playlist, partie d'un titre qui bouge
     assert intent["durations"]["sound2"] == 45
+
+
+# ------------------------------------------------------------------ 5.18
+def test_crawled_candidates_join_the_discovery_pool(env, monkeypatch):
+    from ingest import discovery
+    now = "2026-12-03T03:00:00Z"
+    db.executemany("""INSERT INTO crawl_candidates (user_id, dz_id, artist, dz_artist, title, isrc, anchor, hop,
+                      status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'new', ?)""",
+                   [("u1", "d1", "New Band", "9", "Song A", None, "rock artist 1", now),
+                    ("u1", "d2", "Other", "8", "Song B", None, "rock artist 1", now),
+                    ("u1", "d3", "Ghost", "7", "Nowhere", None, "rock artist 1", now)])
+    db.execute("INSERT INTO plays (user_id, track_id, played_at) VALUES ('u1', 'spB', ?)", (now,))
+    found = {"Song A": {"id": "spA", "name": "Song A", "artists": [{"name": "New Band"}]},
+             "Song B": {"id": "spB", "name": "Song B", "artists": [{"name": "Other"}]}}
+    monkeypatch.setattr(discovery, "verify_on_spotify", lambda sp, a, t, isrc=None: found.get(t))
+    monkeypatch.setattr(discovery, "store_tracks", lambda tracks, album=None: None)
+    r = discovery.resolve_crawl(None, "u1")
+    assert r == {"resolved": 3, "added": 1}
+    d = db.fetchall("SELECT track_id, source, reason FROM discovery WHERE user_id = 'u1' AND source = 'crawl'")
+    assert [x["track_id"] for x in d] == ["spA"] and d[0]["reason"] == "Proche de rock artist 1"
+    st = {x["dz_id"]: x["status"] for x in db.fetchall("SELECT dz_id, status FROM crawl_candidates")}
+    assert st == {"d1": "added", "d2": "skip", "d3": "skip"}  # déjà écouté / introuvable
+    assert discovery.resolve_crawl(None, "u1") == {"resolved": 0}

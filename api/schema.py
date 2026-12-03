@@ -253,6 +253,26 @@ TABLES = [
         decided_at  TEXT NOT NULL,
         PRIMARY KEY (user_id, track_id, feature)
     )""",
+    # Exploration de proche en proche (5.18) : la nuit, GitHub Actions marche
+    # dans les radios d'artistes Deezer (bloqué depuis le serveur) et note des
+    # candidats ; le serveur les retrouve ensuite sur Spotify et les ajoute au
+    # pool de découvertes (classés par l'IA, analysés la nuit suivante).
+    # status : new | added | skip
+    """CREATE TABLE IF NOT EXISTS crawl_candidates (
+        user_id     TEXT NOT NULL,
+        dz_id       TEXT NOT NULL,
+        artist      TEXT NOT NULL,
+        dz_artist   TEXT,
+        title       TEXT NOT NULL,
+        isrc        TEXT,
+        anchor      TEXT,
+        hop         INTEGER,
+        status      TEXT NOT NULL,
+        track_id    TEXT,
+        created_at  TEXT NOT NULL,
+        resolved_at TEXT,
+        PRIMARY KEY (user_id, dz_id)
+    )""",
     """CREATE TABLE IF NOT EXISTS daily_questions (
         user_id    TEXT NOT NULL,
         day        TEXT NOT NULL,

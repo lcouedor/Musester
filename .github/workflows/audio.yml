@@ -25,6 +25,12 @@ jobs:
         with: { path: models, key: essentia-models-v1 }
       - run: pip install essentia-tensorflow numpy psycopg2-binary
       - run: test -f models/voice_instrumental.json || sh tools/essentia/models.sh models
+      # Exploration de proche en proche (radios d'artistes Deezer, refusées
+      # depuis le serveur) : candidats repris par le serveur dans la journée
+      - run: python tools/crawl/crawl.py --per-user 80
+        continue-on-error: true
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
       - run: python tools/essentia/analyze.py --limit ${{ inputs.limit || '400' }}
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
