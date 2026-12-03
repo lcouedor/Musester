@@ -8,7 +8,7 @@ os.environ.setdefault("MUSESTER_TESTING", "1")
 import pytest
 
 import db
-from util import jdumps
+from util import jdumps, jloads
 
 
 class FakeJob:
@@ -146,3 +146,37 @@ def test_auto_mode_uses_habits(env):
     gen.run(FakeJob(), "u1", "2026-11-25", "guided", {"contexts": ["focus", "drive"], "discovery": "balanced"})
     s = gen.run(FakeJob(), "u1", "2026-12-02", "auto")
     assert {p["context"] for p in s["playlists"]} == {"focus", "drive"}
+
+
+def test_rules_violations_are_replaced(env, monkeypatch):
+    gen = env
+    from daily import rules as rules_mod
+    rules_mod.add("u1", "pas de cet artiste")
+    flagged = {}
+
+    def fake_verify(plans, rules, tracks):
+        out = []
+        for p in plans:
+            target = tracks[p["tracks"][0]]["artist_names"][0]
+            for tid in p["tracks"]:
+                if target in tracks[tid]["artist_names"]:
+                    out.append({"context": p["context"], "track_id": tid, "rule_id": rules[0]["id"], "why": "artiste exclu"})
+                    flagged[tid] = True
+        return out
+    monkeypatch.setattr(gen.rules_mod, "verify", fake_verify)
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["drive"], "discovery": "comfort"})
+    pl = next(iter(FakeSpotify.playlists.values()))
+    assert flagged and not set(flagged) & set(pl["items"])
+    row = db.fetchone("SELECT explain FROM managed_playlists")
+    assert jloads(row["explain"])["rules"]["removed"]
+
+
+def test_rules_disabled_are_ignored(env, monkeypatch):
+    gen = env
+    from daily import rules as rules_mod
+    rules_mod.save("u1", {"enabled": False, "items": [{"id": "r1", "text": "x", "on": True, "kind": "exclude",
+                                                         "families": ["rock"], "contexts": []}]})
+    called = []
+    monkeypatch.setattr(gen.rules_mod, "verify", lambda *a: called.append(1) or [])
+    gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["drive"], "discovery": "comfort"})
+    assert not called

@@ -5,12 +5,16 @@ historique. Idempotent : régénérer réutilise les playlists Spotify du jour
 import hashlib
 import logging
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
+from daily import rules as rules_mod
 from daily.questions import habits, interpret_free_text
 from db import fetchall, fetchone, execute, executemany
-from engine.compose import compose_day, merge_contexts, CATEGORY_FR
+from engine.compose import compose_day, merge_contexts, category_targets, CATEGORY_FR
 from engine.data import load_catalog
+from engine.fit import context_fit, theme_coherence
+from ingest import classify, discovery
 from engine.params import merged
 from engine.retention import playlists_to_delete
 from engine.vocab import DISCOVERY_LEVELS, CONTEXTS, VIBES
@@ -111,10 +115,43 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                 for a in (catalog["tracks"].get(tid) or {}).get("artist_ids", []):
                     today_artists[a] = today_artists.get(a, 0) + 1
 
+    active_rules = rules_mod.active(user_id)
+    run_intent["rules"] = active_rules
     seed = int(hashlib.sha1(f"{user_id}|{day}|{attempt}|{only_context}".encode()).hexdigest()[:8], 16)
     job.update("Composition des playlists…", force=True)
-    plans = compose_day(catalog, run_intent, params, seed=seed, today_used=today_used,
-                        today_artists=today_artists, today_themes=today_themes)
+
+    def compose(banned=None):
+        return compose_day(catalog, run_intent, params, seed=seed, today_used=today_used,
+                           today_artists=today_artists, today_themes=today_themes, banned=banned)
+    plans = compose()
+    sp = Spotify(get_valid_token(user_id))
+
+    # Découverte dynamique : si une playlist du jour manque de titres à te
+    # faire découvrir dans SON style et SON contexte, on en cherche maintenant.
+    if intent["discovery"] >= 0.35:
+        gaps = _discovery_gaps(plans, catalog, params, intent)
+        if gaps:
+            job.update("Je cherche des découvertes pour " + ", ".join(CONTEXTS[c]["label"] for c, _, _ in gaps)
+                       + "…", force=True)
+            if _fetch_discoveries(sp, user_id, catalog, gaps, answers):
+                catalog = load_catalog(user_id, params)
+                plans = compose()
+
+    # Règles personnelles : vérification par l'IA, retrait + remplacement
+    checks = {}
+    if active_rules:
+        job.update("Je vérifie tes règles…", force=True)
+        viol = rules_mod.verify(plans, active_rules, catalog["tracks"])
+        if viol:
+            banned = {}
+            for v in viol:
+                banned.setdefault(v["context"], set()).add(v["track_id"])
+            plans = compose(banned)
+        for p in plans:
+            removed = [{"name": catalog["tracks"][v["track_id"]]["name"],
+                        "artist": (catalog["tracks"][v["track_id"]]["artist_names"] or [""])[0], "why": v["why"]}
+                       for v in viol if v["context"] == p["context"]]
+            checks[p["context"]] = {"rules": len(active_rules), "removed": removed}
 
     gen_id = uuid.uuid4().hex
     now = now_iso()
@@ -122,7 +159,6 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)""",
             (gen_id, user_id, day, mode, jdumps(answers), jdumps(intent), attempt, now, now))
 
-    sp = Spotify(get_valid_token(user_id))
     by_ctx = {p["context"]: p for p in active_today}
     results, errors = [], []
 
@@ -170,8 +206,8 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                    explain = ?, sync_status = ?, updated_at = ?, regen_count = regen_count + ?
                    WHERE spotify_id = ?""",
                 (name, gen_id, plan["duration_ms"], jdumps(plan["tracks"]),
-                 jdumps({k: plan[k] for k in ("explain", "mix", "targets", "theme", "theme_masses", "warnings",
-                                               "musts", "pool_size")}),
+                 jdumps({**{k: plan[k] for k in ("explain", "mix", "targets", "theme", "theme_masses", "warnings",
+                                                 "musts", "pool_size")}, "rules": checks.get(ctx)}),
                  sync, now_iso(), 0 if created else 1, sid))
         execute("DELETE FROM proposals WHERE user_id = ? AND playlist_id = ?", (user_id, sid))
         executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category)
@@ -210,6 +246,56 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
     execute("UPDATE generations SET status = ?, summary = ?, updated_at = ? WHERE id = ?",
             (status, jdumps(summary), now_iso(), gen_id))
     return summary
+
+
+def _discovery_gaps(plans, catalog, params, intent) -> list:
+    """[(contexte, thème, nombre voulu)] pour les playlists où le pool ne
+    contient pas assez de découvertes compatibles (contexte + style)."""
+    gaps = []
+    for p in plans:
+        n_tracks = max(10, len(p["tracks"]))
+        tg = category_targets(intent["discovery"], params["novelty_factor"].get(p["context"], 0.8))
+        needed = max(2, round((tg["new_artist"] + tg["deep_cut"]) * n_tracks))
+        avail = 0
+        for t in catalog["tracks"].values():
+            if t["liked"] or not t.get("f") or not t.get("disc"):
+                continue
+            if theme_coherence(t["f"], p["theme"]) < params["coherence_floor"]:
+                continue
+            if context_fit(t["f"], p["context"])[0] >= params["fit_threshold"]:
+                avail += 1
+        if avail < 2 * needed:
+            gaps.append((p["context"], p["theme"], min(12, 2 * needed - avail + 2)))
+    return gaps[:3]
+
+
+def _fetch_discoveries(sp, user_id, catalog, gaps, answers) -> int:
+    extra = (answers.get("_free") or {}).get("summary") or ""
+
+    def one(g):
+        ctx, theme, n = g
+        try:
+            return discovery.themed(sp, user_id, catalog, theme, ctx, n, extra)
+        except Exception as e:
+            logger.warning("themed discovery %s/%s failed: %s", ctx, theme, e)
+            return []
+    with ThreadPoolExecutor(3) as ex:
+        ids = [i for lst in ex.map(one, gaps) for i in lst]
+    if not ids:
+        return 0
+    # Analyse immédiate des nouveaux titres (paroles + classement IA)
+    ph = ",".join("?" * len(ids))
+    rows = fetchall(f"""SELECT id, name, artist_ids, artist_names, album_name, release_date, duration_ms, isrc
+                        FROM tracks WHERE id IN ({ph})""", ids)
+    for r in rows:
+        r["artist_names"] = jloads(r["artist_names"], [])
+        r["artist_ids"] = jloads(r["artist_ids"], [])
+    try:
+        classify.enrich(rows)
+        return classify.classify(rows)
+    except Exception as e:
+        logger.warning("themed classify failed: %s", e)
+        return 0
 
 
 def _delete(sp: Spotify, p: dict, reason: str) -> bool:

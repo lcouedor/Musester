@@ -10,13 +10,14 @@ from flask import Blueprint, request, jsonify, redirect, session
 import config
 from daily import generate as gen
 from daily.questions import build_questions
+from daily import rules as rules_mod, permanent
 from db import fetchall, fetchone, execute
 from engine.compose import explain_track, CATEGORY_FR
 from engine.data import load_catalog
 from engine.params import merged, DEFAULTS
 from engine.vocab import (CONTEXTS, VIBES, UNIVERSES, STATUSES, FAMILY_LIST, MOODS, TEMPOS,
                           VOCALS, TEXTURES, FAMILIES, FAMILY_FR, STATUS_ORDER, STATUS_FR, CONTEXT_MERGE)
-from ingest import prep
+from ingest import prep, discovery as disc_mod
 from services import jobs
 from services.auth import (get_auth_url, exchange_code, save_token, get_valid_token, missing_scopes,
                            create_session_token, get_user_id_by_session_token, clear_session_token)
@@ -190,6 +191,7 @@ def playlists(uid):
                                   "created_at", "updated_at", "sync_status")}
         item.update({"mix": ex.get("mix"), "theme": ex.get("theme"), "warnings": ex.get("warnings"),
                      "musts": ex.get("musts"), "count": len(jloads(r["track_ids"], [])),
+                     "rules": ex.get("rules"),
                      "theme_label": FAMILY_FR.get(ex.get("theme"), ""),
                      "covers": _covers(jloads(r["track_ids"], []), meta)})
         if detail:
@@ -306,8 +308,10 @@ def track_detail(uid, tid):
         out["blocked"] = ex.get("blocked")
         # « Convient pour » : contextes compatibles (corrigeables à la main)
         out["contexts"] = [{"id": c, "label": CONTEXTS[c]["desc"], "on": r["status"] == "compatible",
+                            "level": "ideal" if r["fit"] >= 0.75 else "ok" if r["status"] == "compatible" else "no",
                             "human": ("ctx:" + c) in (out["features"] or {})}
                            for c, r in ex["contexts"].items() if c not in CONTEXT_MERGE]
+        out["reviewed"] = bool(t.get("reviewed"))
         out["family_label"] = FAMILY_FR.get((t.get("f") or {}).get("family"), "")
         pr = catalog["priorities"]
         out["statuses"] = {"track": pr.get(("track", tid), "normal"),
@@ -333,7 +337,24 @@ def track_feature(uid, tid):
                ON CONFLICT (user_id, track_id, feature) DO UPDATE SET value = excluded.value,
                source = excluded.source, confidence = excluded.confidence, updated_at = excluded.updated_at""",
             (uid, tid, feature, jdumps(body.get("value")), source, p[source], now_iso()))
+    _mark_reviewed(uid, tid)
     return ok({"saved": True})
+
+
+def _mark_reviewed(uid, tid):
+    execute("""INSERT INTO track_reviews (user_id, track_id, reviewed_at) VALUES (?, ?, ?)
+               ON CONFLICT (user_id, track_id) DO UPDATE SET reviewed_at = excluded.reviewed_at""",
+            (uid, tid, now_iso()))
+
+
+@bp.route("/api/track/<tid>/review", methods=["PUT", "DELETE"])
+@auth
+def track_review(uid, tid):
+    if request.method == "DELETE":
+        execute("DELETE FROM track_reviews WHERE user_id = ? AND track_id = ?", (uid, tid))
+        return ok({"reviewed": False})
+    _mark_reviewed(uid, tid)
+    return ok({"reviewed": True})
 
 
 @bp.route("/api/priority", methods=["PUT"])
@@ -349,6 +370,8 @@ def set_priority(uid):
                    ON CONFLICT (user_id, scope, item_id) DO UPDATE SET status = excluded.status,
                    label = COALESCE(excluded.label, priorities.label), updated_at = excluded.updated_at""",
                 (uid, b["scope"], b["item_id"], b["status"], b.get("label"), now_iso()))
+    if b["scope"] == "track":
+        _mark_reviewed(uid, b["item_id"])
     return ok({"saved": True})
 
 
@@ -398,12 +421,32 @@ def waves(uid):
 @bp.route("/api/discovery")
 @auth
 def discovery_pool(uid):
+    try:
+        disc_mod.dedupe(uid)
+    except Exception as e:
+        logger.warning("dedupe failed: %s", e)
+    recent = fetchall("""SELECT p.track_id, p.day, m.name AS playlist,
+                         CASE WHEN EXISTS (SELECT 1 FROM plays x WHERE x.user_id = p.user_id AND x.track_id = p.track_id
+                              AND x.played_at >= p.proposed_at) THEN 1 ELSE 0 END AS heard,
+                         d.reason, d.status
+                         FROM proposals p JOIN discovery d ON d.user_id = p.user_id AND d.track_id = p.track_id
+                         LEFT JOIN managed_playlists m ON m.spotify_id = p.playlist_id
+                         WHERE p.user_id = ? ORDER BY p.proposed_at DESC LIMIT 60""", (uid,))
+    seen, rec = set(), []
+    for r in recent:
+        if r["track_id"] in seen or r["status"] in ("rejected", "duplicate"):
+            continue
+        seen.add(r["track_id"])
+        rec.append(r)
+    rmeta = _track_meta([r["track_id"] for r in rec[:30]])
     rows = fetchall("""SELECT d.track_id, d.source, d.reason, d.status, d.added_at, d.quality FROM discovery d
                        WHERE d.user_id = ? ORDER BY d.added_at DESC LIMIT 150""", (uid,))
     meta = _track_meta([r["track_id"] for r in rows])
     counts = fetchall("SELECT source, status, COUNT(*) AS n FROM discovery WHERE user_id = ? GROUP BY source, status",
                       (uid,))
-    return ok({"items": [{**r, **meta.get(r["track_id"], {})} for r in rows], "counts": counts})
+    return ok({"items": [{**r, **meta.get(r["track_id"], {})} for r in rows], "counts": counts,
+               "recent": [{**r, **rmeta.get(r["track_id"], {}), "playlist": (r["playlist"] or "").split(" — ")[0]}
+                          for r in rec[:30]]})
 
 
 @bp.route("/api/discovery/<tid>", methods=["DELETE"])
@@ -422,6 +465,212 @@ def settings(uid):
         settings_set(uid, "engine", b.get("engine") or {})
     s = settings_get(uid)
     return ok({"overrides": s.get("engine") or {}, "effective": merged(s.get("engine")), "defaults": DEFAULTS})
+
+
+# ------------------------------------------------------------------ home
+@bp.route("/api/home")
+@auth
+def home(uid):
+    day = _day()
+    plays = fetchall("""SELECT track_id, MAX(played_at) AS at FROM plays WHERE user_id = ? GROUP BY track_id
+                        ORDER BY at DESC LIMIT 12""", (uid,))
+    likes = fetchall("""SELECT track_id, added_at FROM library WHERE user_id = ? AND removed_at IS NULL
+                        ORDER BY added_at DESC LIMIT 12""", (uid,))
+    earlier = fetchall("""SELECT spotify_id, day, name, duration_ms, track_ids FROM managed_playlists
+                          WHERE user_id = ? AND status = 'active' AND day < ? ORDER BY day DESC, created_at LIMIT 8""",
+                       (uid, day))
+    perms = fetchall("""SELECT id, spotify_id, name, track_ids FROM permanent_playlists WHERE user_id = ?
+                        AND status = 'active' ORDER BY updated_at DESC LIMIT 10""", (uid,))
+    todays = fetchall("""SELECT track_ids, name FROM managed_playlists WHERE user_id = ? AND day = ? AND status = 'active'""",
+                      (uid, day))
+    liked = {r["track_id"] for r in fetchall("SELECT track_id FROM library WHERE user_id = ? AND removed_at IS NULL", (uid,))}
+    disc_today = []
+    for p in todays:
+        for t in jloads(p["track_ids"], []):
+            if t not in liked and t not in [d[0] for d in disc_today]:
+                disc_today.append((t, p["name"].split(" — ")[0]))
+    ids = [r["track_id"] for r in plays] + [r["track_id"] for r in likes] + [d[0] for d in disc_today[:12]]
+    cover_ids = [t for p in earlier + perms for t in jloads(p["track_ids"], [])[:8]]
+    meta = _track_meta(list(set(ids + cover_ids)))
+    reviewed = fetchone("SELECT COUNT(*) AS n FROM track_reviews WHERE user_id = ?", (uid,))
+    return ok({
+        "recent_plays": [meta[r["track_id"]] | {"at": r["at"]} for r in plays if r["track_id"] in meta],
+        "recent_likes": [meta[r["track_id"]] | {"at": r["added_at"]} for r in likes if r["track_id"] in meta],
+        "discoveries": [meta[t] | {"playlist": n} for t, n in disc_today[:12] if t in meta],
+        "earlier": [{"spotify_id": p["spotify_id"], "day": p["day"], "name": p["name"].split(" — ")[0],
+                     "minutes": round((p["duration_ms"] or 0) / 60000),
+                     "covers": _covers(jloads(p["track_ids"], []), meta)} for p in earlier],
+        "permanents": [{"id": p["id"], "spotify_id": p["spotify_id"], "name": p["name"],
+                        "count": len(jloads(p["track_ids"], [])), "covers": _covers(jloads(p["track_ids"], []), meta)}
+                       for p in perms],
+        "reviewed": reviewed["n"] if reviewed else 0,
+    })
+
+
+# --------------------------------------------------------------- browse
+@bp.route("/api/browse")
+@auth
+def browse(uid):
+    """Parcourir ses likes par type, sans connaître les titres par cœur."""
+    kind = request.args.get("kind", "track")
+    qv = norm(request.args.get("q", ""))
+    offset = max(0, int(request.args.get("offset", 0) or 0))
+    filt = request.args.get("filter", "all")
+    limit = 50
+    prios = {(r["scope"], r["item_id"]): r["status"] for r in
+             fetchall("SELECT scope, item_id, status FROM priorities WHERE user_id = ?", (uid,))}
+    rows = fetchall("""SELECT t.id, t.name, t.artist_ids, t.artist_names, t.album_id, t.album_name, t.cover_url,
+                              l.added_at FROM library l JOIN tracks t ON t.id = l.track_id
+                       WHERE l.user_id = ? AND l.removed_at IS NULL ORDER BY l.added_at DESC""", (uid,))
+    by_artist, by_album = request.args.get("artist"), request.args.get("album")
+    if kind == "track":
+        reviewed = {r["track_id"] for r in fetchall("SELECT track_id FROM track_reviews WHERE user_id = ?", (uid,))}
+        items = []
+        for r in rows:
+            names = jloads(r["artist_names"], [])
+            if by_artist and by_artist not in jloads(r["artist_ids"], []):
+                continue
+            if by_album and r["album_id"] != by_album:
+                continue
+            if qv and qv not in norm(r["name"] + " " + " ".join(names) + " " + (r["album_name"] or "")):
+                continue
+            rv = r["id"] in reviewed
+            if (filt == "reviewed" and not rv) or (filt == "todo" and rv):
+                continue
+            items.append({"id": r["id"], "name": r["name"], "sub": ", ".join(names), "cover": r["cover_url"],
+                          "status": prios.get(("track", r["id"]), "normal"), "reviewed": rv})
+    elif kind == "album":
+        agg = {}
+        for r in rows:
+            a = agg.setdefault(r["album_id"], {"id": r["album_id"], "name": r["album_name"], "n": 0,
+                                               "sub": ", ".join(jloads(r["artist_names"], [])[:2]),
+                                               "cover": r["cover_url"], "last": r["added_at"]})
+            a["n"] += 1
+        items = [a for a in agg.values() if a["name"] and (not qv or qv in norm(a["name"] + " " + a["sub"]))]
+        items.sort(key=lambda a: (-a["n"], a["name"].lower()))
+        for a in items:
+            a["status"] = prios.get(("album", a["id"]), "normal")
+    else:
+        agg = {}
+        for r in rows:
+            for aid, name in zip(jloads(r["artist_ids"], []), jloads(r["artist_names"], [])):
+                a = agg.setdefault(aid, {"id": aid, "name": name, "n": 0, "cover": None})
+                a["n"] += 1
+        imgs = {}
+        ids = list(agg)
+        for i in range(0, len(ids), 400):
+            chunk = ids[i:i + 400]
+            ph = ",".join("?" * len(chunk))
+            for r in fetchall(f"SELECT id, image_url, genres FROM artists WHERE id IN ({ph})", chunk):
+                imgs[r["id"]] = r
+        items = [a for a in agg.values() if not qv or qv in norm(a["name"])]
+        items.sort(key=lambda a: (-a["n"], a["name"].lower()))
+        for a in items:
+            im = imgs.get(a["id"]) or {}
+            a["cover"] = im.get("image_url")
+            a["sub"] = ", ".join(jloads(im.get("genres"), [])[:2]) if im else ""
+            a["status"] = prios.get(("artist", a["id"]), "normal")
+    if filt in ("must", "favorite", "deepen", "avoid"):
+        items = [i for i in items if i["status"] == filt]
+    return ok({"items": items[offset:offset + limit], "total": len(items), "offset": offset})
+
+
+# ----------------------------------------------------------------- rules
+@bp.route("/api/rules", methods=["GET", "POST", "PUT"])
+@auth
+def rules_root(uid):
+    if request.method == "POST":
+        text = ((request.get_json(silent=True) or {}).get("text") or "").strip()
+        if len(text) < 4:
+            return err("Écris ta règle en quelques mots")
+        return ok(rules_mod.add(uid, text))
+    data = rules_mod.get(uid)
+    if request.method == "PUT":
+        data["enabled"] = bool((request.get_json(silent=True) or {}).get("enabled"))
+        rules_mod.save(uid, data)
+    return ok(data)
+
+
+@bp.route("/api/rules/<rid>", methods=["PUT", "DELETE"])
+@auth
+def rules_item(uid, rid):
+    data = rules_mod.get(uid)
+    if request.method == "DELETE":
+        data["items"] = [i for i in data["items"] if i["id"] != rid]
+    else:
+        b = request.get_json(silent=True) or {}
+        for i in data["items"]:
+            if i["id"] == rid:
+                if "on" in b:
+                    i["on"] = bool(b["on"])
+                if b.get("text"):
+                    i.update({"text": b["text"].strip()[:300], **rules_mod.compile_rule(b["text"])})
+    rules_mod.save(uid, data)
+    return ok(data)
+
+
+# ------------------------------------------------------------ permanentes
+@bp.route("/api/permanent", methods=["GET", "POST"])
+@auth
+def permanent_root(uid):
+    if request.method == "POST":
+        prompt = ((request.get_json(silent=True) or {}).get("prompt") or "").strip()
+        if len(prompt) < 4:
+            return err("Décris la playlist que tu veux")
+        return ok({"job_id": jobs.start("permanent", uid, permanent.create, uid, prompt)})
+    rows = fetchall("""SELECT * FROM permanent_playlists WHERE user_id = ? AND status != 'deleted'
+                       ORDER BY created_at DESC""", (uid,))
+    meta = _track_meta([t for r in rows for t in jloads(r["track_ids"], [])[:8]])
+    out = []
+    for r in rows:
+        c = jloads(r["criteria"], {}) or {}
+        ids = jloads(r["track_ids"], [])
+        out.append({"id": r["id"], "spotify_id": r["spotify_id"], "name": r["name"], "prompt": r["prompt"],
+                    "status": r["status"], "auto_update": bool(r["auto_update"]), "count": len(ids),
+                    "understood": c.get("summary"), "covers": _covers(ids, meta), "updated_at": r["updated_at"],
+                    "last": jloads(r["summary"], {})})
+    return ok(out)
+
+
+@bp.route("/api/permanent/<pid>", methods=["GET", "POST", "PUT", "DELETE"])
+@auth
+def permanent_item(uid, pid):
+    row = fetchone("SELECT * FROM permanent_playlists WHERE id = ? AND user_id = ?", (pid, uid))
+    if not row:
+        return err("Playlist introuvable", 404)
+    if request.method == "DELETE":
+        permanent.delete(uid, pid)
+        return ok({"deleted": True})
+    b = request.get_json(silent=True) or {}
+    if request.method == "PUT":
+        if "auto_update" in b:
+            execute("UPDATE permanent_playlists SET auto_update = ? WHERE id = ?", (1 if b["auto_update"] else 0, pid))
+        if b.get("name"):
+            execute("UPDATE permanent_playlists SET name = ? WHERE id = ?", (b["name"].strip()[:60], pid))
+        return ok({"saved": True})
+    if request.method == "POST":
+        reinterpret = False
+        if b.get("prompt") and b["prompt"].strip() != row["prompt"]:
+            execute("UPDATE permanent_playlists SET prompt = ? WHERE id = ?", (b["prompt"].strip()[:600], pid))
+            reinterpret = True
+        return ok({"job_id": jobs.start("permanent", uid, permanent.refresh, uid, pid, reinterpret)})
+    ids = jloads(row["track_ids"], [])
+    meta = _track_meta(ids)
+    c = jloads(row["criteria"], {}) or {}
+    return ok({"id": pid, "spotify_id": row["spotify_id"], "name": row["name"], "prompt": row["prompt"],
+               "auto_update": bool(row["auto_update"]), "understood": c.get("summary"), "status": row["status"],
+               "tracks": [meta[t] for t in ids if t in meta], "covers": _covers(ids, meta),
+               "excluded": len(jloads(row["excluded"], []))})
+
+
+@bp.route("/api/permanent/<pid>/track/<tid>", methods=["DELETE"])
+@auth
+def permanent_track(uid, pid, tid):
+    try:
+        permanent.remove_track(uid, pid, tid)
+    except ValueError as e:
+        return err(str(e), 404)
+    return ok({"removed": True})
 
 
 @bp.route("/api/vocab")

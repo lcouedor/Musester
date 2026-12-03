@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from db import fetchall
 from engine.waves import detect
-from util import jloads, days_since, parse_iso
+from util import jloads, days_since, parse_iso, norm, norm_title
 
 TERM_W = {"short_term": 1.0, "medium_term": 0.6, "long_term": 0.3}
 FEATURES = ["family", "family2", "subgenre", "energy", "valence", "heaviness", "tempo", "vocals",
@@ -56,7 +56,7 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
 
     rows = fetchall("""
         SELECT t.id, t.name, t.artist_ids, t.artist_names, t.album_id, t.album_name, t.duration_ms,
-               t.release_date, t.cover_url, a.data AS ai, e.rank AS dz_rank, e.bpm AS bpm
+               t.release_date, t.cover_url, a.data AS ai, e.rank AS dz_rank, e.bpm AS bpm, e.language AS lang
         FROM tracks t
         LEFT JOIN track_ai a ON a.track_id = t.id
         LEFT JOIN track_enrich e ON e.track_id = t.id
@@ -69,6 +69,17 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
                       (user_id,)):
         overrides.setdefault(r["track_id"], {})[r["feature"]] = {
             "value": jloads(r["value"]), "source": r["source"], "confidence": r["confidence"]}
+
+    reviewed = {r["track_id"] for r in fetchall("SELECT track_id FROM track_reviews WHERE user_id = ?", (user_id,))}
+
+    # Une découverte qui est en fait une autre édition d'un titre liké (autre
+    # album, single, remaster…) n'est pas une découverte : on l'écarte.
+    liked_keys = set()
+    for r in rows:
+        if r["id"] in lib:
+            names = jloads(r["artist_names"], [])
+            if names:
+                liked_keys.add((norm(names[0]), norm_title(r["name"])))
 
     hl = params["plays_half_life_days"]
     plays = fetchall("SELECT track_id, played_at FROM plays WHERE user_id = ? AND played_at >= ?",
@@ -113,6 +124,10 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
         tid = r["id"]
         aids = jloads(r["artist_ids"], [])
         liked = tid in lib
+        if not liked:
+            names = jloads(r["artist_names"], [])
+            if names and (norm(names[0]), norm_title(r["name"])) in liked_keys:
+                continue
         if liked:
             known.update(aids)
             for a in aids[:2]:
@@ -121,6 +136,9 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
             artist_plays[a] = artist_plays.get(a, 0) + p_decay.get(tid, 0)
         ai = jloads(r["ai"])
         f, meta = (resolve_features(ai, overrides.get(tid, {}), params) if ai else (None, None))
+        if f and tid in reviewed:
+            # Fiche vérifiée par toi : on fait confiance au classement
+            f["_confidence"] = max(f["_confidence"], params["confidence"]["consolidated"])
         t = {
             "id": tid, "name": r["name"], "artist_ids": aids, "artist_names": jloads(r["artist_names"], []),
             "album_id": r["album_id"], "album_name": r["album_name"], "duration_ms": r["duration_ms"] or 200000,
@@ -129,7 +147,7 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
             "plays_decay": p_decay.get(tid, 0), "last_play_days": p_last.get(tid), "played_36h": tid in p_36,
             "top_track": top_t.get(tid, 0), "proposals_decay": prop_decay.get(tid, 0),
             "last_proposed_days": prop_last.get(tid), "ever_proposed": tid in ever,
-            "bpm": r["bpm"], "dz_rank": r["dz_rank"],
+            "bpm": r["bpm"], "dz_rank": r["dz_rank"], "lang": r["lang"], "reviewed": tid in reviewed,
         }
         if not liked and tid in disc:
             d = disc[tid]

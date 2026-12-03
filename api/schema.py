@@ -224,6 +224,29 @@ TABLES = [
         data       TEXT NOT NULL,
         PRIMARY KEY (user_id, day)
     )""",
+    # Fiches que l'utilisateur a vérifiées / corrigées à la main
+    """CREATE TABLE IF NOT EXISTS track_reviews (
+        user_id     TEXT NOT NULL,
+        track_id    TEXT NOT NULL,
+        reviewed_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, track_id)
+    )""",
+    # Playlists permanentes créées à partir d'une demande libre
+    """CREATE TABLE IF NOT EXISTS permanent_playlists (
+        id          TEXT PRIMARY KEY,
+        user_id     TEXT NOT NULL,
+        spotify_id  TEXT,
+        name        TEXT NOT NULL,
+        prompt      TEXT NOT NULL,
+        criteria    TEXT,
+        track_ids   TEXT,
+        excluded    TEXT,
+        auto_update INTEGER NOT NULL DEFAULT 1,
+        status      TEXT NOT NULL DEFAULT 'active',
+        summary     TEXT,
+        created_at  TEXT NOT NULL,
+        updated_at  TEXT NOT NULL
+    )""",
 ]
 
 INDEXES = [

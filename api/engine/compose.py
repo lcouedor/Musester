@@ -19,6 +19,7 @@ import random
 
 from engine.fit import (context_fit, vibe_score, universe_of, theme_coherence,
                         sound_vector, sound_similarity)
+from engine import rules as R
 from engine.vocab import (CONTEXTS, FAMILIES, FAMILY_WORD, UNIVERSE_WORD, VIBE_WORD,
                           CONTEXT_MERGE, family_similarity)
 
@@ -142,8 +143,13 @@ def merge_contexts(contexts) -> list:
 
 
 def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
-                today_used: dict = None, today_artists: dict = None, today_themes=None) -> list:
+                today_used: dict = None, today_artists: dict = None, today_themes=None,
+                banned: dict = None) -> list:
+    """banned : {contexte: {ids}} — morceaux retirés par la vérification des
+    règles (clé "*" = toutes les playlists)."""
     rng = random.Random(seed)
+    rules = intent.get("rules") or []
+    banned = banned or {}
     w = params["weights"]
     discovery = float(intent.get("discovery", 0.4))
     vibe = intent.get("vibe", "auto")
@@ -166,11 +172,21 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
         t["_vec"] = sound_vector(t["f"])
         pool.append(t)
 
+    # Familles « rares » de ta bibliothèque : leurs titres ne deviennent presque
+    # jamais le thème d'une playlist → candidats jokers
+    fam_n = {}
+    for t in pool:
+        if t.get("liked"):
+            fam_n[t["f"].get("family")] = fam_n.get(t["f"].get("family"), 0) + 1
+
     # Contextes les plus sélectifs d'abord : ils ont le moins d'alternatives
     fits = {}
     for ctx in contexts:
         fits[ctx] = {}
+        ban = banned.get(ctx, set()) | banned.get("*", set())
         for t in pool:
+            if t["id"] in ban or R.blocks(t, ctx, rules):
+                continue
             fit, _ = context_fit(t["f"], ctx, intent.get("energy_shift", 0))
             if fit >= params["fit_threshold"]:
                 fits[ctx][t["id"]] = fit
@@ -193,7 +209,7 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
     for ctx in order:
         plan = plans[ctx]
         res = _fill(ctx, plan, fits[ctx], tracks, intent, params, rng, discovery, vibe,
-                    day_used, day_artists)
+                    day_used, day_artists, fam_n)
         for tid in res["tracks"]:
             day_used[tid] = day_used.get(tid, 0) + 1
             for a in tracks[tid].get("artist_ids") or []:
@@ -208,8 +224,11 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
     return results
 
 
-def _ctx_utility(t, fit, w, vibe):
-    return t["_base"] + w["fit"] * fit + w["vibe"] * vibe_score(t["f"], vibe) + w["universe"] * t["_pref"]
+def _ctx_utility(t, fit, w, vibe, ctx=None, rules=None):
+    u = t["_base"] + w["fit"] * fit + w["vibe"] * vibe_score(t["f"], vibe) + w["universe"] * t["_pref"]
+    if rules:
+        u += R.bonus(t, ctx, rules)
+    return u
 
 
 def _choose_theme(ctx, ctx_fits, tracks, intent, params, rng, vibe, used_themes):
@@ -225,7 +244,7 @@ def _choose_theme(ctx, ctx_fits, tracks, intent, params, rng, vibe, used_themes)
     for tid, fit in ctx_fits.items():
         t = tracks[tid]
         c = t["_comp"]
-        u = max(0.0, _ctx_utility(t, fit, w, vibe)) + 0.9 * c["wave"] + 0.5 * c["affinity"] + 0.3 * c["priority"]
+        u = max(0.0, _ctx_utility(t, fit, w, vibe, ctx, intent.get("rules"))) + 0.9 * c["wave"] + 0.5 * c["affinity"] + 0.3 * c["priority"]
         items.append((t, u))
         if t["f"].get("family") and t["f"]["family"] != "other":
             fams.add(t["f"]["family"])
@@ -252,7 +271,7 @@ def _choose_theme(ctx, ctx_fits, tracks, intent, params, rng, vibe, used_themes)
             mass *= 1.5
         if uni in avoid_u or fam in (intent.get("avoid_families") or []):
             mass = 0
-        if fam in (intent.get("prefer_families") or []):
+        if fam in (intent.get("prefer_families") or []) or fam in R.preferred_families(ctx, intent.get("rules")):
             mass *= 1.5
         # Les indispensables compatibles avec ce contexte attirent le thème
         if any(theme_coherence(m["f"], fam) >= 0.5 for m in musts):
@@ -311,13 +330,18 @@ def _place_musts(catalog, pool, plans, fits, params):
     return report
 
 
-def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day_used, day_artists):
+def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day_used, day_artists,
+          fam_n=None):
     w = params["weights"]
+    rules = intent.get("rules") or []
     theme = plan["theme"]
     target_ms = max(params["min_minutes"], intent.get("durations", {}).get(ctx) or params["durations"].get(ctx, 60)) * 60000
     min_ms = params["min_minutes"] * 60000
     targets = category_targets(discovery, params["novelty_factor"].get(ctx, 0.8))
     art_cap = max(2, round(params["artist"]["per_hour"] * target_ms / 3600000))
+    rule_cap = R.artist_cap(ctx, rules)
+    if rule_cap:
+        art_cap = min(art_cap, rule_cap)
     familiarity = 1 - discovery
 
     # Plancher de cohérence strict ; assoupli seulement si le thème strict ne
@@ -333,7 +357,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         coh = cohs[tid]
         if coh < floor:
             continue
-        static = _ctx_utility(t, fit, w, vibe) + rng.gauss(0, w["noise"])
+        static = _ctx_utility(t, fit, w, vibe, ctx, rules) + rng.gauss(0, w["noise"])
         cands[tid] = (static, fit, coh)
 
     selected, explain = [], {}
@@ -341,7 +365,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     dur = 0
     centroid = None
 
-    def add(tid, util, reason=None):
+    def add(tid, util, reason=None, joker=False):
         nonlocal dur, centroid
         t = tracks[tid]
         selected.append(tid)
@@ -360,42 +384,56 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             "cat": t["_cat"], "fit": round(fit, 2), "coh": round(coh, 2),
             "util": round(util, 2), "prio": t["_prio"][0],
             "parts": {k: round(v, 2) for k, v in t["_comp"].items()},
-            "why": why(t, must=bool(reason)),
+            "why": why(t, must=reason == "incontournable", joker=joker),
             **({"reason": reason} if reason else {}),
+            **({"joker": True} if joker else {}),
         }
 
     for tid in plan["pre"]:
         if tid in cands or tid in ctx_fits:
             add(tid, cands.get(tid, (0,))[0], reason="incontournable")
 
-    while dur < target_ms:
-        best, best_u = None, -1e9
-        n = len(selected)
-        for tid, (static, fit, coh) in cands.items():
-            if tid in explain:
-                continue
-            t = tracks[tid]
-            arts = t.get("artist_ids") or []
-            a_n = max([art_n.get(a, 0) for a in arts] or [0])
-            if a_n >= art_cap:
-                continue
-            u = static
-            sim = sound_similarity(t["_vec"], centroid) if centroid else 0.7
-            u += w["coherence"] * (0.6 * coh + 0.4 * sim)
-            u -= params["artist"]["soft_penalty"] * a_n
-            u -= params["artist"]["day_penalty"] * max([day_artists.get(a, 0) for a in arts] or [0])
-            if tid in day_used:
-                u -= params["duplicate_penalty"] * (0.35 + 0.65 * (1 - familiarity))
-            wid = t.get("_wave_id")
-            if wid and wave_n.get(wid, 0) >= params["wave_soft_cap"]:
-                u -= 0.3 * (wave_n[wid] - params["wave_soft_cap"] + 1)
-            share = cat_n[t["_cat"]] / n if n else 0
-            u += w["quota"] * max(-0.5, min(0.5, targets[t["_cat"]] - share))
-            if u > best_u:
-                best, best_u = tid, u
-        if best is None:
-            break
-        add(best, best_u)
+    # Place réservée aux jokers (titres aimés hors des cases)
+    n_jokers = 0
+    if params.get("wildcards_per_hour", 0) > 0:
+        n_jokers = max(1, round(params["wildcards_per_hour"] * target_ms / 3600000))
+    reserve = n_jokers * 210000
+
+    def fill_until(limit):
+        while dur < limit:
+            best, best_u = None, -1e9
+            n = len(selected)
+            for tid, (static, fit, coh) in cands.items():
+                if tid in explain:
+                    continue
+                t = tracks[tid]
+                arts = t.get("artist_ids") or []
+                a_n = max([art_n.get(a, 0) for a in arts] or [0])
+                if a_n >= art_cap:
+                    continue
+                u = static
+                sim = sound_similarity(t["_vec"], centroid) if centroid else 0.7
+                u += w["coherence"] * (0.6 * coh + 0.4 * sim)
+                u -= params["artist"]["soft_penalty"] * a_n
+                u -= params["artist"]["day_penalty"] * max([day_artists.get(a, 0) for a in arts] or [0])
+                if tid in day_used:
+                    u -= params["duplicate_penalty"] * (0.35 + 0.65 * (1 - familiarity))
+                wid = t.get("_wave_id")
+                if wid and wave_n.get(wid, 0) >= params["wave_soft_cap"]:
+                    u -= 0.3 * (wave_n[wid] - params["wave_soft_cap"] + 1)
+                share = cat_n[t["_cat"]] / n if n else 0
+                u += w["quota"] * max(-0.5, min(0.5, targets[t["_cat"]] - share))
+                if u > best_u:
+                    best, best_u = tid, u
+            if best is None:
+                return
+            add(best, best_u)
+
+    fill_until(target_ms - reserve)
+    if n_jokers:
+        _jokers(n_jokers, ctx_fits, cands, tracks, explain, centroid, day_used, art_n, art_cap,
+                params, rng, fam_n or {}, add)
+    fill_until(target_ms)
 
     warnings = []
     if dur < min_ms:
@@ -409,6 +447,43 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             "duration_ms": dur, "warnings": warnings, "mix": mix, "targets":
             {k: round(v, 2) for k, v in targets.items()}, "theme_masses": plan["masses"],
             "pool_size": len(cands)}
+
+
+def _jokers(n, ctx_fits, cands, tracks, explain, centroid, day_used, art_n, art_cap, params, rng, fam_n, add):
+    """Titres que tu aimes mais qui sortent du thème (genre rare, inclassable,
+    underground…) : sans ça ils ne seraient jamais proposés. Conditions : ils
+    conviennent au CONTEXTE (le contexte prime toujours), leur son reste
+    proche de la playlist, et ils comptent pour toi (like + écoute, statut,
+    ou famille trop rare pour devenir un jour le thème d'une playlist)."""
+    picks = []
+    for tid, fit in ctx_fits.items():
+        if tid in cands or tid in explain or tid in day_used:
+            continue
+        t = tracks[tid]
+        if not t.get("liked"):
+            continue
+        a_n = max([art_n.get(a, 0) for a in t.get("artist_ids") or []] or [0])
+        if a_n >= art_cap:
+            continue
+        f = t["f"]
+        comp = t["_comp"]
+        # Seulement les vrais « hors cases » : genre absent/rare de ta
+        # bibliothèque, ou classement incertain. Un titre pop ne sert jamais
+        # de joker dans une playlist rock.
+        rare = (f.get("family") == "other" or fam_n.get(f.get("family"), 0) < 15
+                or f.get("_confidence", 0.6) < 0.5)
+        if not rare:
+            continue
+        personal = max(comp["priority"], comp["affinity"], comp["wave"])
+        sim = sound_similarity(t["_vec"], centroid) if centroid else 0.6
+        if sim < 0.6:
+            continue
+        score = (sim + 0.6 * personal + 0.3 * comp["freshness"]
+                 - 0.8 * comp["repetition"] + 0.5 * fit + rng.gauss(0, 0.25))
+        picks.append((score, tid))
+    picks.sort(reverse=True)
+    for score, tid in picks[:n]:
+        add(tid, score, joker=True)
 
 
 # ------------------------------------------------------------------ ordre
@@ -462,16 +537,18 @@ def _name_all(results, tracks, vibe):
 
 
 # ---------------------------------------------------- raisons « humaines »
-def why(t: dict, must: bool = False) -> list:
+def why(t: dict, must: bool = False, joker: bool = False) -> list:
     """Pourquoi ce morceau est là, en mots simples (jamais de chiffres)."""
     out = []
     status = (t.get("_prio") or ("normal",))[0]
     if must or status == "must":
-        out.append("⭐ Indispensable")
+        out.append("Indispensable")
     elif status == "favorite":
-        out.append("❤️ Tu adores")
+        out.append("Tu adores")
     elif status == "deepen":
-        out.append("🔍 À explorer")
+        out.append("À explorer")
+    if joker:
+        out.append("Hors des cases")
     cat = t.get("_cat")
     comp = t.get("_comp") or {}
     if cat == "wave":

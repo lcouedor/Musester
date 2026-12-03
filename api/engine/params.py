@@ -25,6 +25,10 @@ DEFAULTS = {
     "coherence_floor": 0.5,     # en dessous : morceau hors-thème, exclu
     "coherence_relaxed": 0.4,   # plancher si le thème strict ne remplit pas la durée minimale
     "min_minutes": 45,
+    # « Jokers » : titres que tu aimes mais qui ne rentrent dans aucune case
+    # (genre rare, inclassable). Glissés de temps en temps s'ils collent au
+    # contexte et au son de la playlist. Par heure de playlist ; 0 = jamais.
+    "wildcards_per_hour": 1,
     "max_playlists": 4,
     "durations": {               # minutes cibles par contexte (≥ min_minutes)
         "focus": 120, "drive": 70, "workout": 60, "chill": 75,

@@ -272,3 +272,62 @@ def test_reasons_are_words():
     for tid in r["tracks"]:
         why = r["explain"][tid]["why"]
         assert why and all(isinstance(w, str) and not any(ch.isdigit() for ch in w) for w in why)
+
+
+# ------------------------------------------------------------------ 5.2
+def test_rule_excludes_family_in_context():
+    cat = make_catalog(BASE)
+    rule = {"kind": "exclude", "contexts": ["drive"], "families": ["metal"], "artists": [], "moods": [],
+            "vocals": [], "languages": [], "energy_min": 0, "energy_max": 0, "max_per_artist": 0}
+    res = by_ctx(compose_day(cat, {"contexts": ["drive", "workout"], "discovery": 0.3, "rules": [rule]},
+                             merged(), seed=3))
+    assert all(cat["tracks"][t]["f"]["family"] != "metal" for t in res["drive"]["tracks"])
+
+
+def test_rule_artist_limit():
+    cat = make_catalog(BASE)
+    rule = {"kind": "limit", "contexts": [], "families": [], "artists": [], "moods": [], "vocals": [],
+            "languages": [], "energy_min": 0, "energy_max": 0, "max_per_artist": 1}
+    for r in compose_day(cat, {"contexts": ["drive"], "discovery": 0.3, "rules": [rule]}, merged(), seed=2):
+        arts = [cat["tracks"][t]["artist_ids"][0] for t in r["tracks"]]
+        assert len(arts) == len(set(arts))
+
+
+def test_banned_tracks_never_come_back():
+    cat = make_catalog(BASE)
+    first = compose_day(cat, {"contexts": ["drive"], "discovery": 0.3}, merged(), seed=5)[0]
+    ban = set(first["tracks"][:5])
+    again = compose_day(cat, {"contexts": ["drive"], "discovery": 0.3}, merged(), seed=5, banned={"drive": ban})[0]
+    assert not ban & set(again["tracks"])
+
+
+def test_uncategorized_liked_track_gets_a_chance():
+    """Un titre aimé d'un genre rare (inclassable) finit par sortir en joker,
+    sans jamais faire entrer de titres de genres courants hors thème."""
+    hits = 0
+    for seed in range(12):
+        cat = make_catalog(BASE, seed)
+        f = feat("rock")
+        f["family"] = "other"
+        cat["tracks"]["misa"] = {"id": "misa", "name": "Misa Misa", "artist_ids": ["corpse"],
+                                 "artist_names": ["CORPSE"], "album_id": "x", "duration_ms": 120000, "f": f,
+                                 "liked": True, "liked_days": 30, "plays_decay": 2, "top_track": 0}
+        for r in compose_day(cat, {"contexts": ["drive", "workout"], "discovery": 0.3}, merged(), seed=seed):
+            if "misa" in r["tracks"]:
+                hits += 1
+                assert r["explain"]["misa"].get("joker")
+                assert "Hors des cases" in r["explain"]["misa"]["why"]
+    assert hits >= 3
+
+
+def test_wildcards_can_be_disabled():
+    cat = make_catalog(BASE)
+    f = feat("rock")
+    f["family"] = "other"
+    cat["tracks"]["misa"] = {"id": "misa", "name": "Misa", "artist_ids": ["corpse"], "artist_names": ["CORPSE"],
+                             "album_id": "x", "duration_ms": 120000, "f": f, "liked": True, "liked_days": 30,
+                             "plays_decay": 2, "top_track": 0}
+    p = merged({"wildcards_per_hour": 0})
+    for seed in range(6):
+        for r in compose_day(cat, {"contexts": ["drive", "workout"], "discovery": 0.3}, p, seed=seed):
+            assert "misa" not in r["tracks"]

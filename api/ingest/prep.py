@@ -114,6 +114,14 @@ def run(job, user_id: str, force: bool = False) -> dict:
             out["discovery"] = f"error: {e}"
         out["analyse_discovery"] = enrich_and_classify(user_id, job)
 
+    try:
+        from daily import permanent
+        out["permanent_added"] = permanent.auto_update(user_id, job)
+    except Cancelled:
+        raise
+    except Exception as e:
+        logger.warning("permanent auto-update failed: %s", e)
+
     state_set(user_id, "last_prep", now_iso())
     out["llm_usage"] = dict(llm.usage)
     return out

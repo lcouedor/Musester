@@ -206,7 +206,4 @@ FAMILY_FR = {
     "celtic/folk": "Celtique / folk", "other": "Autre",
 }
 STATUS_ORDER = ["avoid", "normal", "deepen", "favorite", "must"]
-STATUS_FR = {
-    "avoid": "🚫 Pas pour moi", "normal": "Normal", "deepen": "🔍 À explorer",
-    "favorite": "❤️ J'adore", "must": "⭐ Indispensable",
-}
+STATUS_FR = dict(STATUSES)

@@ -5,6 +5,7 @@ l'autre pour profiter du cache de prompt (input mis en cache ~20x moins cher).
 """
 import json
 import logging
+import os
 import threading
 import time
 
@@ -28,6 +29,8 @@ def _get():
 
 def structured(model: str, system: str, user: str, schema: dict, name: str = "out",
                effort: str = "none", retries: int = 3) -> dict:
+    if os.getenv("MUSESTER_TESTING") and not os.getenv("MUSESTER_ALLOW_LLM"):
+        raise RuntimeError("LLM désactivé pendant les tests")
     last = None
     for attempt in range(retries):
         try:

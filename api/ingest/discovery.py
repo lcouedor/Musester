@@ -18,10 +18,12 @@ karaoké…).
 import logging
 import random
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import config
 from db import fetchall, executemany, execute
-from engine.vocab import FAMILIES, UNIVERSES
+from engine.vocab import FAMILIES, FAMILY_LIST, FAMILY_FR, CONTEXTS
 from ingest.library import store_tracks
 from services import deezer, llm
 from services.spotify import Spotify, SpotifyError
@@ -343,6 +345,77 @@ def _ai_similar(sp, sample, pool, known_names, cap) -> int:
     return n
 
 
+def dedupe(user_id: str) -> int:
+    """Retire du pool les découvertes qui sont une autre édition d'un titre
+    déjà liké (même artiste principal + même titre sans suffixe de version)."""
+    keys = set()
+    for r in fetchall("""SELECT t.name, t.artist_names FROM library l JOIN tracks t ON t.id = l.track_id
+                         WHERE l.user_id = ? AND l.removed_at IS NULL""", (user_id,)):
+        names = jloads(r["artist_names"], [])
+        if names:
+            keys.add((norm(names[0]), norm_title(r["name"])))
+    dup = []
+    for r in fetchall("""SELECT d.track_id, t.name, t.artist_names FROM discovery d JOIN tracks t ON t.id = d.track_id
+                         WHERE d.user_id = ? AND d.status IN ('active', 'resting')""", (user_id,)):
+        names = jloads(r["artist_names"], [])
+        if names and (norm(names[0]), norm_title(r["name"])) in keys:
+            dup.append(r["track_id"])
+    executemany("UPDATE discovery SET status = 'duplicate', status_at = ? WHERE user_id = ? AND track_id = ?",
+                [(now_iso(), user_id, t) for t in dup])
+    return len(dup)
+
+
+# ------------------------------------------------------- découverte ciblée
+_THEMED_SYSTEM = """You are a music discovery guide building ONE playlist. Suggest songs the listener very likely does NOT know, that fit BOTH the requested style and the listening situation, and that sound close to the artists they already love in that style. Prefer lesser-known artists and deep cuts over the most famous hits; never suggest an artist from the known list. Give exact official studio titles (no live, remix, cover). For each song give a 4-8 word French reason naming the loved artist it relates to, e.g. "Dans la lignée de Ghost"."""
+
+_THEMED_SCHEMA = {
+    "type": "object",
+    "properties": {"songs": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"artist": {"type": "string"}, "title": {"type": "string"}, "why": {"type": "string"}},
+        "required": ["artist", "title", "why"], "additionalProperties": False}}},
+    "required": ["songs"], "additionalProperties": False,
+}
+
+
+def themed(sp: Spotify, user_id: str, catalog: dict, family: str, ctx: str, n: int = 10,
+           extra: str = "") -> list:
+    """Découvertes à la demande pour UNE playlist (style + contexte du jour) :
+    le pool n'est plus une liste figée, il se complète là où il manque de quoi
+    découvrir. → ids ajoutés au pool (à classer ensuite)."""
+    pool = _Pool(user_id)
+    aff = catalog["artist_aff"]
+    loved = {}
+    for t in catalog["tracks"].values():
+        f = t.get("f") or {}
+        if t["liked"] and (f.get("family") == family or f.get("family2") == family):
+            for aid, name in zip(t["artist_ids"][:1], t["artist_names"][:1]):
+                loved[name] = max(loved.get(name, 0), aff.get(aid, 0) + 0.05)
+    seeds = sorted(loved, key=lambda k: -loved[k])[:12]
+    known = sorted({norm(name) for t in catalog["tracks"].values() if t["liked"] for name in t["artist_names"]})
+    user = (f"Style: {FAMILY_FR.get(family, family)} ({family})\n"
+            f"Situation: {CONTEXTS[ctx]['desc']}\n"
+            + (f"Extra wishes: {extra}\n" if extra else "")
+            + f"Loved artists in this style: {', '.join(seeds) or 'none yet'}\n"
+            f"Known artists (exclude): {', '.join(known[:300])}\n"
+            f"Suggest {n + 4} songs.")
+    out = llm.structured(config.MODEL_DISCOVERY, _THEMED_SYSTEM, user, _THEMED_SCHEMA, name="themed")
+    songs = [s for s in out.get("songs", []) if norm(s["artist"]) not in set(known)]
+
+    def check(s):
+        return s, verify_on_spotify(sp, s["artist"], s["title"])
+    with ThreadPoolExecutor(6) as ex:
+        found = list(ex.map(check, songs[: n + 4]))
+    added = []
+    for s, st in found:
+        if len(added) >= n:
+            break
+        if st and pool.add(st, "themed", s["why"][:80], family, 0.68):
+            added.append(st["id"])
+    pool.flush()
+    return added
+
+
 def _hygiene(user_id: str, catalog: dict):
     """- Découverte likée depuis → 'adopted' (signal d'appréciation explicite).
     - Proposée 3 fois sans jamais être écoutée → 'resting' (pas un rejet :
@@ -351,6 +424,7 @@ def _hygiene(user_id: str, catalog: dict):
     execute("""UPDATE discovery SET status = 'adopted', status_at = ? WHERE user_id = ? AND status != 'adopted'
                AND track_id IN (SELECT track_id FROM library WHERE user_id = ? AND removed_at IS NULL)""",
             (now, user_id, user_id))
+    dedupe(user_id)
     rows = fetchall("""SELECT p.track_id, COUNT(*) AS n FROM proposals p
                        JOIN discovery d ON d.user_id = p.user_id AND d.track_id = p.track_id AND d.status = 'active'
                        WHERE p.user_id = ? AND p.proposed_at > COALESCE(d.status_at, '')
