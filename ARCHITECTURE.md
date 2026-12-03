@@ -118,6 +118,12 @@ web/             front mobile-first, vanilla JS
 
 **Écoutes** : Recently Played ne remonte que les 50 dernières écoutes de 30 s ou plus. Une GitHub Action appelle `/api/cron/collect` toutes les heures, ce qui suffit puisque 50 titres représentent plus de 2 h d'écoute. « Écouté » veut dire « remonté par Spotify », jamais « apprécié ». Le seul signal d'appréciation explicite est le like d'une découverte, qui passe alors en statut « adopté ».
 
+**Base Neon** : le compute se met en veille et coupe les connexions inactives. Le pool (`db.py`) valide par `SELECT 1` toute connexion restée inactive plus de 20 s avant de la rendre et jette les connexions mortes. Il active aussi les keepalives TCP et retente une fois les **lectures** qui échouent sur une erreur de connexion (jamais les écritures). Conseillé : l'URL « pooled » de Neon (hôte en `-pooler`) dans `DATABASE_URL` sur Render.
+
+**Collecte protégée** : `/api/cron/collect` exige l'en-tête `X-Cron-Token`. Le jeton vient de `CRON_TOKEN` si cette variable est définie, sinon il est dérivé du secret Spotify (HMAC). Il est stocké dans le secret GitHub `CRON_TOKEN` utilisé par `collect.yml`.
+
+**Réactivité** : les réponses de l'API portent `Cache-Control: no-store`, pour que Safari ne resserve jamais une fiche périmée. La fiche d'un titre réutilise un catalogue en cache (10 min, invalidé après chaque préparation et génération) et relit en base ce que tu as pu corriger à la main sur ce titre. Le front applique les corrections tout de suite, puis les confirme auprès du serveur et les annule en cas d'échec. Les requêtes de plus de 1,5 s sont journalisées (`slow …`).
+
 ## 7. Incohérences relevées dans le brief, et ce que j'ai fait
 
 - Les §9/10/11 et §13/14/15 sont dupliqués. Traités comme une seule spécification.

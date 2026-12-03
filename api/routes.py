@@ -1,3 +1,4 @@
+import hmac
 import logging
 import secrets
 import threading
@@ -13,7 +14,7 @@ from daily.questions import build_questions
 from daily import rules as rules_mod, permanent
 from db import fetchall, fetchone, execute
 from engine.compose import explain_track, CATEGORY_FR
-from engine.data import load_catalog
+from engine.data import load_catalog, cached_catalog, refresh_track
 from engine.params import merged, DEFAULTS
 from engine.vocab import (CONTEXTS, VIBES, UNIVERSES, STATUSES, FAMILY_LIST, MOODS, TEMPOS,
                           VOCALS, TEXTURES, FAMILIES, FAMILY_FR, STATUS_ORDER, STATUS_FR, CONTEXT_MERGE)
@@ -283,7 +284,11 @@ def search(uid):
 @auth
 def track_detail(uid, tid):
     params = merged(settings_get(uid).get("engine"))
-    catalog = load_catalog(uid, params, with_meta=True)
+    catalog = cached_catalog(uid, params)
+    if tid not in catalog["tracks"] and fetchone(
+            "SELECT 1 AS x FROM library WHERE user_id = ? AND track_id = ? AND removed_at IS NULL", (uid, tid)):
+        catalog = load_catalog(uid, params, with_meta=True)  # like tout neuf : pas encore en cache
+    refresh_track(catalog, uid, tid, params)
     t = catalog["tracks"].get(tid)
     base = _track_meta([tid]).get(tid)
     if not base:
@@ -338,6 +343,33 @@ def track_feature(uid, tid):
                source = excluded.source, confidence = excluded.confidence, updated_at = excluded.updated_at""",
             (uid, tid, feature, jdumps(body.get("value")), source, p[source], now_iso()))
     _mark_reviewed(uid, tid)
+    return ok({"saved": True})
+
+
+@bp.route("/api/track/<tid>/contexts", methods=["PUT"])
+@auth
+def track_contexts(uid, tid):
+    """Plusieurs contextes d'un coup : {values: {contexte: 0..3 | null}}.
+    null = laisser l'IA décider (la correction est effacée)."""
+    values = (request.get_json(silent=True) or {}).get("values") or {}
+    if not isinstance(values, dict) or any(c not in CONTEXTS for c in values):
+        return err("Contexte inconnu")
+    conf = merged(settings_get(uid).get("engine"))["confidence"]["human"]
+    now = now_iso()
+    for c, v in values.items():
+        if v is None:
+            execute("DELETE FROM feature_overrides WHERE user_id = ? AND track_id = ? AND feature = ?",
+                    (uid, tid, "ctx:" + c))
+            continue
+        if not isinstance(v, int) or not 0 <= v <= 3:
+            return err("Niveau invalide (0 à 3)")
+        execute("""INSERT INTO feature_overrides (user_id, track_id, feature, value, source, confidence, updated_at)
+                   VALUES (?, ?, ?, ?, 'human', ?, ?)
+                   ON CONFLICT (user_id, track_id, feature) DO UPDATE SET value = excluded.value,
+                   source = excluded.source, confidence = excluded.confidence, updated_at = excluded.updated_at""",
+                (uid, tid, "ctx:" + c, jdumps(v), conf, now))
+    if any(v is not None for v in values.values()):
+        _mark_reviewed(uid, tid)
     return ok({"saved": True})
 
 
@@ -688,7 +720,11 @@ _last_collect = [0.0]
 @bp.route("/api/cron/collect", methods=["GET", "POST"])
 def cron_collect():
     """Collecte périodique des écoutes (Recently Played ne garde que 50
-    titres). Sans effet de bord risqué, limité à un passage / 10 min."""
+    titres). Sans effet de bord risqué, limité à un passage / 10 min.
+    Réservée à GitHub Actions : jeton secret dans l'en-tête X-Cron-Token."""
+    given = request.headers.get("X-Cron-Token", "")
+    if not config.CRON_TOKEN or not hmac.compare_digest(given, config.CRON_TOKEN):
+        return err("Forbidden", 403)
     if time.time() - _last_collect[0] < 600:
         return ok({"skipped": True})
     res = prep.collect_all()

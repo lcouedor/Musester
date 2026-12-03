@@ -242,6 +242,8 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
         "unplaced_musts": plans[0]["unplaced_musts"] if plans else [],
         "intent": intent, "free_summary": (answers.get("_free") or {}).get("summary"),
     }
+    from engine.data import invalidate
+    invalidate(user_id)
     status = "done" if not errors else ("partial" if results else "error")
     execute("UPDATE generations SET status = ?, summary = ?, updated_at = ? WHERE id = ?",
             (status, jdumps(summary), now_iso(), gen_id))

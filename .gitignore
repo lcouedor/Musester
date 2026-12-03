@@ -8,3 +8,4 @@ decisions.log
 .DS_Store
 .cache*
 .pytest_cache/
+*.zip

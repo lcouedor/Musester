@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'deep_cut', 'new_artist']
-const VERSION = '5.2.0'
+const VERSION = '5.2.1'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -75,7 +75,7 @@ const jsAttr = (s) => esc(JSON.stringify(String(s ?? '')))
 
 async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem(TOKEN_KEY) || ''}` }
-  const res = await fetch(API + path, { ...opts, headers, body: opts.body ? JSON.stringify(opts.body) : undefined })
+  const res = await fetch(API + path, { cache: 'no-store', ...opts, headers, body: opts.body ? JSON.stringify(opts.body) : undefined })
   let data = {}
   try { data = await res.json() } catch {}
   if (res.status === 401) { localStorage.removeItem(TOKEN_KEY); showLogin(); throw new Error('Session expirée') }
@@ -491,11 +491,23 @@ function historyLine(t) {
 const CTX_LEVEL = { ideal: 'idéal', ok: 'possible', no: '' }
 
 async function showTrack(id, keepScroll = false) {
-  const prevScroll = $('sheet').scrollTop
   if (!keepScroll) openSheet('<div class="row"><span class="spinner"></span>Chargement…</div>')
   try {
     const [t, v] = await Promise.all([api(`/api/track/${id}`), getVocab()])
+    // Fiche fermée ou autre titre ouvert entre-temps : on n'écrase rien
+    if (keepScroll && (S.track?.id !== id || $('sheet').classList.contains('hidden'))) return
     S.track = t
+    drawTrack(keepScroll)
+  } catch (e) { if (!keepScroll) openSheet(`<p class="err">${esc(e.message)}</p>`); else toast(e.message, true) }
+}
+
+// Relit la fiche sans spinner (après une modification déjà affichée)
+const quietTrack = (id) => showTrack(id, true)
+
+function drawTrack(keepScroll = true) {
+  const prevScroll = $('sheet').scrollTop
+  const t = S.track, v = S.vocab, id = t.id
+  {
     const f = t.features || {}
     const st = t.statuses || {}
     const origin = t.liked ? `${ic('heart')}<span>Dans tes likes depuis le ${dateFr(t.added_at)}</span>` : t.discovery ? `${ic('sparkle')}<span>Découverte${t.discovery.reason ? ' — ' + esc(t.discovery.reason) : ''}</span>` : `${ic('info')}<span>Hors de ta bibliothèque</span>`
@@ -553,7 +565,7 @@ async function showTrack(id, keepScroll = false) {
       <h3>Historique</h3>
       <p class="small muted">${historyLine(t)}</p>`)
     if (keepScroll) $('sheet').scrollTop = prevScroll
-  } catch (e) { openSheet(`<p class="err">${esc(e.message)}</p>`) }
+  }
 }
 
 function moodInfo(m) {
@@ -567,26 +579,42 @@ function toggleTrait(k) {
   if (el) el.classList.toggle('hidden')
 }
 
-async function toggleCtx(id, ctx, on) {
-  try { await api(`/api/track/${id}/feature`, { method: 'PUT', body: { feature: 'ctx:' + ctx, value: on ? 3 : 0 } }); showTrack(id, true) } catch (e) { toast(e.message, true) }
+// Corrections de la fiche : affichées tout de suite, enregistrées ensuite,
+// annulées si le serveur refuse.
+async function optimistic(apply, call, after) {
+  const snap = JSON.stringify(S.track)
+  apply(S.track)
+  drawTrack()
+  try { await call(); after && after() } catch (e) {
+    if (S.track && JSON.stringify(S.track) !== snap) { S.track = JSON.parse(snap); drawTrack() }
+    toast(e.message, true)
+  }
 }
-async function resetCtx(id, list) {
-  try { for (const c of list.split(',')) await api(`/api/track/${id}/feature`, { method: 'DELETE', body: { feature: 'ctx:' + c } }); showTrack(id, true) } catch (e) { toast(e.message, true) }
+const putCtx = (id, values) => api(`/api/track/${id}/contexts`, { method: 'PUT', body: { values } })
+
+function toggleCtx(id, ctx, on) {
+  optimistic(t => { const c = t.contexts.find(x => x.id === ctx); c.level = on ? 'ideal' : 'no'; c.human = true; t.reviewed = true },
+    () => putCtx(id, { [ctx]: on ? 3 : 0 }), () => markLibReviewed(id))
 }
-async function setFeature(id, feature, value) {
-  try { await api(`/api/track/${id}/feature`, { method: 'PUT', body: { feature, value } }); toast('Corrigé'); showTrack(id, true) } catch (e) { toast(e.message, true) }
+function resetCtx(id, list) {
+  const values = Object.fromEntries(list.split(',').map(c => [c, null]))
+  optimistic(t => t.contexts.forEach(c => { if (c.id in values) c.human = false }), () => putCtx(id, values), () => quietTrack(id))
 }
-async function resetFeature(id, feature) {
-  try { await api(`/api/track/${id}/feature`, { method: 'DELETE', body: { feature } }); showTrack(id, true) } catch (e) { toast(e.message, true) }
+function setFeature(id, feature, value) {
+  optimistic(t => { t.features[feature] = { ...(t.features[feature] || {}), value, source: 'human' }; t.reviewed = true },
+    () => api(`/api/track/${id}/feature`, { method: 'PUT', body: { feature, value } }), () => { markLibReviewed(id); quietTrack(id) })
 }
-async function setReviewed(id, on) {
-  try {
-    await api(`/api/track/${id}/review`, { method: on ? 'PUT' : 'DELETE' })
-    toast(on ? 'Fiche marquée comme vérifiée' : 'Marque retirée')
-    const it = S.lib.items.find(i => i.id === id)
-    if (it) { it.reviewed = on; if (S.screen === 'library') drawLibList() }
-    showTrack(id, true)
-  } catch (e) { toast(e.message, true) }
+function resetFeature(id, feature) {
+  optimistic(t => { const m = t.features[feature]; if (m) { m.value = m.ai_value; m.source = 'ai' } },
+    () => api(`/api/track/${id}/feature`, { method: 'DELETE', body: { feature } }), () => quietTrack(id))
+}
+function markLibReviewed(id, on = true) {
+  const it = S.lib.items.find(i => i.id === id)
+  if (it && it.reviewed !== on) { it.reviewed = on; if (S.screen === 'library') drawLibList() }
+}
+function setReviewed(id, on) {
+  optimistic(t => { t.reviewed = on }, () => api(`/api/track/${id}/review`, { method: on ? 'PUT' : 'DELETE' }),
+    () => { markLibReviewed(id, on); toast(on ? 'Fiche marquée comme vérifiée' : 'Marque retirée') })
 }
 
 const LEVEL_DESC = {
@@ -625,8 +653,13 @@ async function setStatus(scope, itemId, status, label) {
     S.statusOf[`${scope}:${itemId}`] = status
     const it = S.lib.items.find(i => i.id === itemId)
     if (it) it.status = status
-    if (back) showTrack(back); else closeSheet()
-    if (S.screen === 'library') renderLibBody()
+    if (back && S.track?.id === back) {
+      S.track.statuses = { ...(S.track.statuses || {}), [scope]: status }
+      if (scope === 'track') S.track.reviewed = true
+      drawTrack(false)
+      quietTrack(back)
+    } else if (back) showTrack(back); else closeSheet()
+    if (S.screen === 'library') drawLibList()
   }
   try {
     await api('/api/priority', { method: 'PUT', body: { scope, item_id: itemId, status, label } })
@@ -843,10 +876,12 @@ async function showPermanent(id) {
 }
 
 async function togglePermAuto(id, on) {
-  try { await api(`/api/permanent/${id}`, { method: 'PUT', body: { auto_update: on } }); showPermanent(id); if (S.screen === 'perm') loadPermanents() } catch (e) { toast(e.message, true) }
+  const b = document.querySelector('#sheet .switch')
+  if (b) { b.classList.toggle('on', on); b.setAttribute('aria-checked', on); b.setAttribute('onclick', `togglePermAuto('${id}',${!on})`) }
+  try { await api(`/api/permanent/${id}`, { method: 'PUT', body: { auto_update: on } }); if (S.screen === 'perm') loadPermanents() } catch (e) { toast(e.message, true); showPermanent(id) }
 }
 async function removePermTrack(pid, tid, btn) {
-  try { await api(`/api/permanent/${pid}/track/${tid}`, { method: 'DELETE' }); btn.closest('.track').remove(); toast('Retiré de la playlist') } catch (e) { toast(e.message, true) }
+  try { await api(`/api/permanent/${pid}/track/${tid}`, { method: 'DELETE' }); btn.closest('.track').remove(); toast('Retiré de la playlist'); if (S.screen === 'perm') loadPermanents() } catch (e) { toast(e.message, true) }
 }
 async function deletePermanent(id) {
   if (!confirm('Supprimer cette playlist permanente (aussi dans Spotify) ?')) return

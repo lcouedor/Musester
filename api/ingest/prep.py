@@ -123,6 +123,8 @@ def run(job, user_id: str, force: bool = False) -> dict:
         logger.warning("permanent auto-update failed: %s", e)
 
     state_set(user_id, "last_prep", now_iso())
+    from engine.data import invalidate
+    invalidate(user_id)
     out["llm_usage"] = dict(llm.usage)
     return out
 

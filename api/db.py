@@ -9,6 +9,7 @@ lexicographiquement), pas d'auto-incrément (ids générés côté Python).
 import os
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 
 DATABASE_URL = os.getenv("DATABASE_URL")
@@ -26,6 +27,12 @@ if DATABASE_URL:
     # getconn() lève une erreur si le pool est vide au lieu d'attendre :
     # le sémaphore fait patienter les threads en trop.
     _slots = threading.BoundedSemaphore(_MAXCONN)
+    # Neon met son compute en veille et coupe les connexions inactives, sans
+    # que `raw.closed` le sache : une connexion restée au repos plus de
+    # _IDLE_CHECK s est validée (SELECT 1) avant d'être rendue.
+    _IDLE_CHECK = 20
+    _last_used = {}
+    RETRYABLE = (psycopg2.OperationalError, psycopg2.InterfaceError)
 
     def _get_pool():
         global _pool
@@ -34,9 +41,33 @@ if DATABASE_URL:
                 _pool = psycopg2.pool.ThreadedConnectionPool(
                     1, _MAXCONN, DATABASE_URL,
                     cursor_factory=psycopg2.extras.RealDictCursor,
-                    keepalives=1, keepalives_idle=30,
+                    connect_timeout=10,
+                    keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3,
                 )
             return _pool
+
+    def _alive(raw) -> bool:
+        if raw.closed:
+            return False
+        if time.monotonic() - _last_used.get(id(raw), 0) < _IDLE_CHECK:
+            return True
+        try:
+            with raw.cursor() as c:
+                c.execute("SELECT 1")
+            raw.rollback()
+            return True
+        except Exception:
+            return False
+
+    def _checkout(pool):
+        """Connexion valide : jusqu'à 3 essais, les connexions mortes sont jetées."""
+        for _ in range(3):
+            raw = pool.getconn()
+            if _alive(raw):
+                return raw
+            _last_used.pop(id(raw), None)
+            pool.putconn(raw, close=True)
+        return pool.getconn()
 
     class _PgConn:
         def __init__(self, raw):
@@ -56,19 +87,16 @@ if DATABASE_URL:
         pool = _get_pool()
         _slots.acquire()
         try:
-            raw = pool.getconn()
+            raw = _checkout(pool)
         except Exception:
             _slots.release()
             raise
         bad = False
         try:
-            if raw.closed:
-                pool.putconn(raw, close=True)
-                raw = pool.getconn()
             conn = _PgConn(raw)
             yield conn
             raw.commit()
-        except psycopg2.OperationalError:
+        except RETRYABLE:
             bad = True
             try:
                 raw.rollback()
@@ -83,12 +111,17 @@ if DATABASE_URL:
             raise
         finally:
             try:
+                if bad:
+                    _last_used.pop(id(raw), None)
+                else:
+                    _last_used[id(raw)] = time.monotonic()
                 pool.putconn(raw, close=bad)
             finally:
                 _slots.release()
 
 else:
     PH = "?"
+    RETRYABLE = (sqlite3.OperationalError,)
     _sqlite_lock = threading.RLock()
 
     class _SqliteConn:
@@ -124,15 +157,28 @@ def q(sql: str) -> str:
     return sql.replace("?", PH) if PH != "?" else sql
 
 
+def _read(fn):
+    """Lecture : une seconde tentative si la connexion est tombée en route
+    (veille de Neon, coupure réseau). Jamais pour les écritures."""
+    try:
+        return fn()
+    except RETRYABLE:
+        return fn()
+
+
 def fetchall(sql: str, params=()) -> list[dict]:
-    with db_conn() as conn:
-        return [dict(r) for r in conn.execute(q(sql), params).fetchall()]
+    def go():
+        with db_conn() as conn:
+            return [dict(r) for r in conn.execute(q(sql), params).fetchall()]
+    return _read(go)
 
 
 def fetchone(sql: str, params=()):
-    with db_conn() as conn:
-        row = conn.execute(q(sql), params).fetchone()
-    return dict(row) if row else None
+    def go():
+        with db_conn() as conn:
+            row = conn.execute(q(sql), params).fetchone()
+        return dict(row) if row else None
+    return _read(go)
 
 
 def execute(sql: str, params=()):

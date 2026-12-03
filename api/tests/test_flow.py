@@ -180,3 +180,49 @@ def test_rules_disabled_are_ignored(env, monkeypatch):
     monkeypatch.setattr(gen.rules_mod, "verify", lambda *a: called.append(1) or [])
     gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["drive"], "discovery": "comfort"})
     assert not called
+
+
+@pytest.fixture()
+def client(env, monkeypatch):
+    import routes
+    monkeypatch.setattr(routes, "_user", lambda: "u1")
+    monkeypatch.setattr(routes, "get_valid_token", lambda uid: "tok")
+    from app import app
+    return app.test_client()
+
+
+def test_cron_collect_requires_token(client, monkeypatch):
+    import config
+    from ingest import prep
+    monkeypatch.setattr(config, "CRON_TOKEN", "s3cret")
+    monkeypatch.setattr(prep, "collect_all", lambda: {"ok": True})
+    assert client.post("/api/cron/collect").status_code == 403
+    assert client.post("/api/cron/collect", headers={"X-Cron-Token": "nope"}).status_code == 403
+    r = client.post("/api/cron/collect", headers={"X-Cron-Token": "s3cret"})
+    assert r.status_code == 200 and r.headers["Cache-Control"] == "no-store"
+
+
+def test_contexts_batch_and_track_sheet_fresh(client):
+    r = client.put("/api/track/score1/contexts", json={"values": {"workout": 3, "focus": 0}})
+    assert r.status_code == 200
+    t = client.get("/api/track/score1").get_json()["data"]
+    lv = {c["id"]: c for c in t["contexts"]}
+    assert lv["workout"]["human"] and lv["workout"]["level"] != "no"
+    assert lv["focus"]["level"] == "no" and t["reviewed"]
+    # Le cache du catalogue ne masque pas une correction faite ensuite
+    client.put("/api/track/score1/contexts", json={"values": {"workout": None, "focus": None}})
+    t = client.get("/api/track/score1").get_json()["data"]
+    lv = {c["id"]: c for c in t["contexts"]}
+    assert not lv["workout"]["human"] and lv["focus"]["level"] != "no"
+    assert client.put("/api/track/score1/contexts", json={"values": {"nope": 1}}).status_code == 400
+
+
+def test_read_retry_on_dropped_connection():
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise db.RETRYABLE[0]("server closed the connection unexpectedly")
+        return "ok"
+    assert db._read(flaky) == "ok" and len(calls) == 2

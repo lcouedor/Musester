@@ -1,8 +1,9 @@
 import logging
 import os
 import secrets
+import time
 
-from flask import Flask, jsonify, send_from_directory
+from flask import Flask, g, jsonify, request, send_from_directory
 from flask_cors import CORS
 
 import config
@@ -14,7 +15,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logging.getLogger("urllib3").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-VERSION = "5.2.0"
+VERSION = "5.2.1"
 FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "..", "web")
 
 
@@ -27,6 +28,22 @@ def create_app() -> Flask:
          methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
     app.register_blueprint(bp)
     init_schema()
+
+    @app.before_request
+    def _t0():
+        g.t0 = time.monotonic()
+
+    @app.after_request
+    def _no_cache(resp):
+        # Les réponses de l'API ne doivent jamais être servies depuis le cache
+        # du navigateur (Safari) : sinon un changement n'apparaît qu'après
+        # rechargement de la page.
+        if request.path.startswith("/api") or request.path.startswith("/auth"):
+            resp.headers["Cache-Control"] = "no-store"
+            dt = time.monotonic() - g.get("t0", time.monotonic())
+            if dt > 1.5:
+                logging.getLogger("app").info("slow %s %s: %.2fs", request.method, request.path, dt)
+        return resp
 
     @app.errorhandler(Exception)
     def on_error(e):

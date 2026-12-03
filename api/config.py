@@ -44,6 +44,15 @@ CLASSIFY_WORKERS   = 10
 CLASSIFIER_VERSION = 1
 
 
+# Route de collecte appelée par GitHub Actions : protégée par un jeton
+# envoyé dans l'en-tête X-Cron-Token. CRON_TOKEN s'il est défini, sinon
+# dérivé du secret Spotify (même valeur partout sans variable de plus).
+import hashlib as _h
+import hmac as _hm
+CRON_TOKEN = os.getenv("CRON_TOKEN") or (
+    _hm.new((SPOTIFY_SECRET or "").encode(), b"musester-cron", _h.sha256).hexdigest()[:40]
+    if SPOTIFY_SECRET else None)
+
 # Server
 PORT         = int(os.getenv("PORT", 5001))
 FRONTEND_URL = os.getenv("FRONTEND_URL", f"http://127.0.0.1:{PORT}").strip().rstrip("/")

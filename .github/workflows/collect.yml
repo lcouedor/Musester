@@ -13,9 +13,12 @@ jobs:
     timeout-minutes: 6
     steps:
       - name: Ping collect endpoint (le 1er appel peut réveiller le serveur)
+        env:
+          CRON_TOKEN: ${{ secrets.CRON_TOKEN }}
         run: |
           for i in 1 2 3; do
-            if curl -fsS -m 150 -X POST https://musester.onrender.com/api/cron/collect; then exit 0; fi
+            if curl -fsS -m 150 -o /dev/null -w "%{http_code}\n" -X POST -H "X-Cron-Token: $CRON_TOKEN" \
+                https://musester.onrender.com/api/cron/collect; then exit 0; fi
             sleep 20
           done
           exit 1

@@ -4,6 +4,8 @@ ici fusionnées en un dict par morceau ; la classification humaine prime sur
 l'IA, sans jamais l'écraser en base.
 """
 import math
+import threading
+import time
 from datetime import datetime, timezone
 
 from db import fetchall
@@ -169,6 +171,58 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
         "labels": labels, "waves": waves, "track_wave": track_wave,
         "wave_weight": {w["id"]: w["weight"] for w in waves}, "meta": metas,
     }
+
+
+# ------------------------------------------------------------------ cache
+# Recharger tout le catalogue coûte cher (toute la bibliothèque + écoutes) :
+# la fiche d'un titre réutilise une copie de moins de 10 min, et relit
+# directement en base ce qui peut changer à la main (classement, statuts,
+# fiche vérifiée). Invalidé après chaque préparation (nouveaux likes).
+_CACHE, _CACHE_LOCK, _CACHE_TTL = {}, threading.Lock(), 600
+
+
+def cached_catalog(user_id: str, params: dict) -> dict:
+    key = (user_id, repr(sorted(params.items())))
+    with _CACHE_LOCK:
+        hit = _CACHE.get(user_id)
+        if hit and hit[0] == key and time.monotonic() - hit[1] < _CACHE_TTL:
+            return hit[2]
+    cat = load_catalog(user_id, params, with_meta=True)
+    with _CACHE_LOCK:
+        _CACHE[user_id] = (key, time.monotonic(), cat)
+    return cat
+
+
+def invalidate(user_id: str):
+    with _CACHE_LOCK:
+        _CACHE.pop(user_id, None)
+
+
+def refresh_track(catalog: dict, user_id: str, tid: str, params: dict):
+    """Met à jour dans le catalogue (en cache) ce que tu as pu corriger à la
+    main sur ce titre : classement, statuts, fiche vérifiée."""
+    prios, labels = {}, {}
+    for r in fetchall("SELECT scope, item_id, status, label FROM priorities WHERE user_id = ?", (user_id,)):
+        if r["status"] != "normal":
+            prios[(r["scope"], r["item_id"])] = r["status"]
+            labels[(r["scope"], r["item_id"])] = r["label"] or r["item_id"]
+    catalog["priorities"], catalog["labels"] = prios, labels
+    t = catalog["tracks"].get(tid)
+    if not t:
+        return
+    row = fetchall("SELECT data FROM track_ai WHERE track_id = ?", (tid,))
+    ai = jloads(row[0]["data"]) if row else None
+    ov = {r["feature"]: {"value": jloads(r["value"]), "source": r["source"], "confidence": r["confidence"]}
+          for r in fetchall("SELECT feature, value, source, confidence FROM feature_overrides "
+                            "WHERE user_id = ? AND track_id = ?", (user_id, tid))}
+    reviewed = bool(fetchall("SELECT 1 AS x FROM track_reviews WHERE user_id = ? AND track_id = ?", (user_id, tid)))
+    if ai:
+        f, meta = resolve_features(ai, ov, params)
+        if reviewed:
+            f["_confidence"] = max(f["_confidence"], params["confidence"]["consolidated"])
+        t["f"] = f
+        catalog.setdefault("meta", {})[tid] = meta
+    t["reviewed"] = reviewed
 
 
 def _iso_days_ago(now, days):
