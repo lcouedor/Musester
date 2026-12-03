@@ -514,7 +514,7 @@ def test_radio_mix_mine_or_discoveries(env, monkeypatch):
     puis les titres trouvés exprès pour le titre de départ."""
     import json as _json
     from daily import radio
-    from ingest import discovery, prep
+    from ingest import discovery
     monkeypatch.setattr(radio, "get_valid_token", lambda uid: "tok")
     monkeypatch.setattr(radio, "missing_scopes", lambda uid: [])
     rock_ai = db.fetchone("SELECT data FROM track_ai WHERE track_id = 'rock0'")["data"]
@@ -537,8 +537,10 @@ def test_radio_mix_mine_or_discoveries(env, monkeypatch):
         def start(self):
             later.append(self.target)
     monkeypatch.setattr(radio.threading, "Thread", Later)
-    monkeypatch.setattr(discovery, "radio_discoveries", lambda sp, uid, cat, seed: ["fresh1"])
-    monkeypatch.setattr(prep, "enrich_and_classify", lambda uid, job=None: {})
+    anchors = []
+    monkeypatch.setattr(discovery, "neighbours", lambda sp, uid, anchor, avoid_ids=(), avoid_artists=(), n=8:
+                        anchors.append(anchor) or ([{"id": "fresh1", "artist": "f", "dz_artist": "9", "why": "x"}]
+                                                   if "fresh1" not in avoid_ids else []))
     from engine.data import invalidate
     FakePlayer.queue = []
     radio.start("u1", None, seed_track="rock1", sp=FakePlayer(), mix="mine")
@@ -547,12 +549,19 @@ def test_radio_mix_mine_or_discoveries(env, monkeypatch):
     FakePlayer.queue = []
     st = radio.start("u1", None, seed_track="rock1", sp=FakePlayer(), mix="discover")
     assert st["mix"] == "discover"
-    assert FakePlayer.queue and all(t.startswith("disc") for t in FakePlayer.queue)
+    # Découvertes : les voisins du titre de départ ouvrent la file, puis des inconnus
+    assert FakePlayer.queue[0] == "fresh1"
+    assert all(t.startswith(("disc", "fresh")) for t in FakePlayer.queue)
+    assert anchors[0]["artist"] == "rock artist 1"
+    # Le titre suivant est gardé : on repart de lui (de proche en proche)
+    s = radio._state("u1")
+    s["played"], s["current"], s["fresh"] = ["rock1"], "fresh1", []
+    radio._save("u1", s)
+    radio._maybe_fetch_fresh("u1", s, FakePlayer())
+    radio._save("u1", s)
     while later:
         later.pop(0)()
-    assert radio._state("u1")["fresh"] == ["fresh1"]
-    s = radio._state("u1")
-    assert radio._pick("u1", s, radio.cached_catalog("u1", radio.merged()), radio.merged(), 1) == ["fresh1"]
+    assert anchors[-1] == {"artist": "f", "dz_artist": "9"}
 
 
 def test_radio_skips_feed_fatigue(env):

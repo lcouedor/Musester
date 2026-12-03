@@ -490,47 +490,59 @@ def themed(sp: Spotify, user_id: str, catalog: dict, family: str, ctx: str, n: i
     return added
 
 
-_RADIO_SYSTEM = """You are a music discovery guide for a radio that starts from ONE seed song. Suggest songs the listener very likely does NOT know that SOUND like the seed: same sonic texture, energy, vocal style and production — not merely the same broad genre. Prefer lesser-known artists and deep cuts; never suggest the seed's artists or an artist from the known list. Give exact official studio titles (no live, remix, cover). For each song give a 4-8 word French reason relating it to the seed, e.g. "Même rage saturée que Kordhell"."""
-
-
-def radio_discoveries(sp: Spotify, user_id: str, catalog: dict, seed_id: str, n: int = 12) -> list:
-    """Découvertes pour la radio « à partir d'un titre » : des titres que tu ne
-    connais pas et qui SONNENT comme lui. → ids ajoutés au pool (vérifiés sur
-    Spotify, à classer ensuite)."""
-    t = catalog["tracks"].get(seed_id)
-    if not t:
+def neighbours(sp: Spotify, user_id: str, anchor: dict, avoid_ids=(), avoid_artists=(), n: int = 8) -> list:
+    """Radio « de proche en proche » : les voisins de l'artiste du dernier titre
+    gardé (radio d'artiste Deezer), sans passer par le pool de découvertes.
+    anchor = {"artist": nom, "artist_id": id Spotify ou None, "dz_artist": id Deezer ou None}.
+    Écarte tes likés, tout titre déjà écouté (même une fois) et les artistes
+    à éviter (titres passés). → [{"id", "artist", "dz_artist", "why"}]."""
+    from ingest.library import store_tracks
+    dz = anchor.get("dz_artist")
+    if not dz and anchor.get("artist_id"):
+        dz = _deezer_artist_id(anchor["artist_id"], anchor.get("artist") or "")
+    if not dz and anchor.get("artist"):
+        dz = next((str(a["id"]) for a in deezer.search_artist(anchor["artist"])
+                   if norm(a.get("name")) == norm(anchor["artist"])), None)
+    if not dz:
         return []
-    f = t.get("f") or {}
-    known = {norm(name) for x in catalog["tracks"].values() if x.get("liked") for name in x["artist_names"]}
-    known |= {norm(a) for a in t.get("artist_names") or []}
-    user = (f"Seed song: \"{t['name']}\" by {', '.join(t.get('artist_names') or [])}\n"
-            f"Style: {f.get('family')} / {f.get('subgenre')}; energy {f.get('energy')}/5; vocals {f.get('vocals')}; "
-            f"moods: {', '.join(f.get('moods') or [])}\n"
-            f"Known artists (exclude): {', '.join(sorted(known)[:300])}\n"
-            f"Suggest {n + 4} songs.")
-    out = llm.structured(config.MODEL_DISCOVERY, _RADIO_SYSTEM, user, _THEMED_SCHEMA, name="radio")
-    songs = [s for s in out.get("songs", []) if norm(s["artist"]) not in known]
+    avoid_a = {norm(a) for a in avoid_artists}
+    per_artist, cands = {}, []
+    for d in deezer.artist_radio(dz):
+        name = (d.get("artist") or {}).get("name") or ""
+        k = norm(name)
+        cap = 1 if k == norm(anchor.get("artist") or "") else 2
+        if not name or k in avoid_a or per_artist.get(k, 0) >= cap or _bad_version(d.get("title"), ""):
+            continue
+        per_artist[k] = per_artist.get(k, 0) + 1
+        cands.append(d)
+    # L'artiste de départ en dernier : pas deux fois le même artiste d'affilée
+    me = norm(anchor.get("artist") or "")
+    cands = sorted(cands, key=lambda d: norm((d.get("artist") or {}).get("name")) == me)[: n + 8]
 
-    def check(s):
-        return s, verify_on_spotify(sp, s["artist"], s["title"])
+    def check(d):
+        return d, verify_on_spotify(sp, d["artist"]["name"], d.get("title_short") or d["title"], d.get("isrc"))
     with ThreadPoolExecutor(6) as ex:
-        found = list(ex.map(check, songs[: n + 4]))
-    pool = _Pool(user_id)
-    # Déjà écouté (même une fois, même avant Musester) : pas une découverte
-    ids = [st["id"] for _, st in found if st]
-    played = set()
-    if ids:
-        ph = ",".join("?" * len(ids))
-        played = {r["track_id"] for r in fetchall(
-            f"SELECT DISTINCT track_id FROM plays WHERE user_id = ? AND track_id IN ({ph})", [user_id] + ids)}
-    added = []
-    for s, st in found:
-        if len(added) >= n:
+        found = [(d, st) for d, st in ex.map(check, cands) if st]
+    ids = [st["id"] for _, st in found]
+    if not ids:
+        return []
+    ph = ",".join("?" * len(ids))
+    seen = {r["track_id"] for r in fetchall(
+        f"SELECT DISTINCT track_id FROM plays WHERE user_id = ? AND track_id IN ({ph})", [user_id] + ids)}
+    seen |= {r["track_id"] for r in fetchall(
+        f"SELECT track_id FROM library WHERE user_id = ? AND track_id IN ({ph})", [user_id] + ids)}
+    lib_keys = _Pool(user_id).keys
+    out = []
+    for d, st in found:
+        a = (st.get("artists") or [{}])[0].get("name", "")
+        if st["id"] in seen or st["id"] in avoid_ids or (norm(a), norm_title(st.get("name"))) in lib_keys:
+            continue
+        out.append({"id": st["id"], "artist": d["artist"]["name"], "dz_artist": str(d["artist"]["id"]),
+                    "why": f"Proche de {anchor.get('artist') or 'ce titre'}", "_t": st})
+        if len(out) >= n:
             break
-        if st and st["id"] not in played and pool.add(st, "radio", s["why"][:80], seed_id, 0.7):
-            added.append(st["id"])
-    pool.flush()
-    return added
+    store_tracks([o.pop("_t") for o in out])  # pour afficher titre et pochette
+    return out
 
 
 def _hygiene(user_id: str, catalog: dict):

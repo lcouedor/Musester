@@ -19,6 +19,9 @@ est facultatif (« D'après le titre ») ; s'il est choisi, il écarte seulement
 ce qui y est exclu. L'ancrage sur le titre de départ s'allège à mesure que tu
 écoutes (la radio suit aussi ce que tu gardes) ; deux skips d'affilée
 l'éloignent de ce que tu as passé.
+Découvertes : pas de réserve, une promenade de proche en proche — les voisins
+(radio d'artiste Deezer) du dernier titre gardé, jamais écoutés, vérifiés sur
+Spotify ; un skip fait repartir du titre gardé précédent.
 Si tu lances autre chose sur Spotify, la radio se met en veille (elle
 n'ajoute rien à la file tant que ce n'est pas l'un de ses titres qui joue).
 
@@ -55,7 +58,7 @@ TURN_AFTER = 2          # skips d'affilée avant de changer de direction
 START_TRACKS = 3
 # Tes titres, un peu des deux, ou que des découvertes
 MIXES = {"mine": 0.05, "mix": 0.4, "discover": 0.9}
-FRESH_LOW, FRESH_MAX_FETCH = 3, 4
+FRESH_LOW, FRESH_MAX_FETCH = 3, 40
 _locks = {}
 _locks_guard = threading.Lock()
 
@@ -237,6 +240,9 @@ def _turn(uid, st, catalog, params) -> str:
     session, sinon un cran d'énergie. → description du virage."""
     if st.get("seed"):
         st["drift"] = st.get("drift", 0) + 1
+        # Les voisins prévus venaient de ce que tu viens de passer : on repart
+        # du dernier titre gardé
+        st["fresh"] = []
         return "je m'éloigne de ce que tu as passé"
     tracks = catalog["tracks"]
     ctx, cur = st["context"], st.get("theme") or "pop"
@@ -326,7 +332,7 @@ def start(uid: str, context: str, seed_track: str = None, sp=None, mix: str = "m
                 raise RadioError("Aucun titre ne convient à ce moment pour l'instant.")
             first, theme = plan["tracks"][:START_TRACKS], plan["theme"]
         st = {"on": True, "context": context, "theme": theme, "energy_shift": 0, "discovery": MIXES[mix],
-              "mix": mix, "fresh": [], "fresh_all": [], "fresh_fetches": 0,
+              "mix": mix, "fresh": [], "fresh_all": [], "fresh_meta": {}, "fresh_fetches": 0,
               "seed": seed["id"] if seed and seed.get("f") else None, "seed_label": seed["name"] if seed else None,
               "drift": 0,
               "started_at": now_iso(), "played": [], "ahead": [], "reserve": list(first[1:]), "current": first[0],
@@ -340,50 +346,15 @@ def start(uid: str, context: str, seed_track: str = None, sp=None, mix: str = "m
         except SpotifyError as e:
             raise RadioError(_friendly(e))
         _record(uid, st, first, day)
+        # Découvertes : les voisins du titre de départ tout de suite (Deezer,
+        # quelques secondes), pour que la file en commence déjà
+        if st.get("mix") == "discover":
+            _maybe_fetch_fresh(uid, st, sp, sync=True)
         # La file passe avant la suite de la playlist : 3 titres d'avance
         _queue(uid, st, sp, _pick(uid, st, catalog, params, LEAD_MAX), day)
         _maybe_fetch_fresh(uid, st, sp)
         _save(uid, st)
     return public(uid, st)
-
-
-def _maybe_fetch_fresh(uid, st, sp):
-    """Radio à partir d'un titre, avec découvertes : on demande en arrière-plan
-    des titres inconnus qui sonnent comme lui, puis on les fait classer. La
-    file n'attend pas : elle les prend dès qu'ils arrivent."""
-    busy = st.get("fresh_busy")
-    busy = busy and time.time() - (busy if isinstance(busy, (int, float)) else 0) < 180
-    if not st.get("seed") or st.get("mix", "mix") == "mine" or busy \
-            or len(st.get("fresh", [])) >= FRESH_LOW or st.get("fresh_fetches", 0) >= FRESH_MAX_FETCH:
-        return
-    st["fresh_busy"] = time.time()
-    st["fresh_fetches"] = st.get("fresh_fetches", 0) + 1
-    seed = st["seed"]
-
-    def run():
-        ids = []
-        try:
-            from ingest.discovery import radio_discoveries
-            params = merged(settings_get(uid).get("engine"))
-            ids = radio_discoveries(sp, uid, cached_catalog(uid, params), seed)
-        except Exception as e:
-            logger.warning("radio discoveries failed: %s", e)
-        with _lock(uid):
-            cur = _state(uid)
-            if cur.get("seed") == seed:
-                cur["fresh"] = cur.get("fresh", []) + [t for t in ids if t not in cur.get("fresh_all", [])]
-                cur["fresh_all"] = cur.get("fresh_all", []) + ids
-                cur["fresh_busy"] = False
-                _save(uid, cur)
-        if ids:
-            try:
-                from ingest.prep import enrich_and_classify
-                from engine.data import invalidate
-                enrich_and_classify(uid)
-                invalidate(uid)
-            except Exception as e:
-                logger.warning("radio classify failed: %s", e)
-    threading.Thread(target=run, daemon=True, name="radio-fresh").start()
 
 
 def stop(uid: str) -> dict:
@@ -410,6 +381,72 @@ def _queue(uid, st, sp, tids, day):
     if done:
         _record(uid, st, done, day)
         st["ahead"] = st.get("ahead", []) + done
+
+
+def _anchor(st, catalog) -> dict:
+    """D'où repartir : le dernier titre gardé (ni passé ni en attente), sinon
+    le titre de départ. C'est ce qui fait avancer la radio de proche en proche."""
+    tracks, meta = catalog["tracks"], st.get("fresh_meta", {})
+    kept = [t for t in st.get("played", []) + [st.get("current")] if t and t not in st.get("skipped", [])]
+    for tid in reversed(kept):
+        if tid in meta:
+            return {"artist": meta[tid]["artist"], "dz_artist": meta[tid].get("dz_artist")}
+        t = tracks.get(tid)
+        if t and t.get("artist_ids"):
+            return {"artist": (t.get("artist_names") or [""])[0], "artist_id": t["artist_ids"][0]}
+    t = tracks.get(st.get("seed")) or {}
+    return {"artist": (t.get("artist_names") or [""])[0], "artist_id": (t.get("artist_ids") or [None])[0]}
+
+
+def _fetch_fresh(uid, st, sp, catalog):
+    """Voisins du dernier titre gardé → st["fresh"] (file des découvertes)."""
+    from ingest.discovery import neighbours
+    tracks = catalog["tracks"]
+    avoid_artists = set()
+    for t in st.get("skipped", [])[-4:]:
+        if t in st.get("fresh_meta", {}):
+            avoid_artists.add(st["fresh_meta"][t]["artist"])
+        elif t in tracks:
+            avoid_artists |= set(tracks[t].get("artist_names") or [])
+    used = set(st.get("played", [])) | set(st.get("ahead", [])) | set(st.get("fresh_all", [])) | {st.get("current")}
+    got = neighbours(sp, uid, _anchor(st, catalog), avoid_ids=used, avoid_artists=avoid_artists)
+    st["fresh"] = st.get("fresh", []) + [g["id"] for g in got]
+    st["fresh_all"] = st.get("fresh_all", []) + [g["id"] for g in got]
+    st.setdefault("fresh_meta", {}).update({g["id"]: {"artist": g["artist"], "dz_artist": g["dz_artist"]} for g in got})
+    return got
+
+
+def _maybe_fetch_fresh(uid, st, sp, sync=False):
+    """Radio à partir d'un titre, avec découvertes : on va chercher les voisins
+    du dernier titre gardé (en arrière-plan, sauf au démarrage)."""
+    busy = st.get("fresh_busy")
+    busy = busy and time.time() - (busy if isinstance(busy, (int, float)) else 0) < 120
+    if not st.get("seed") or st.get("mix", "mix") == "mine" or busy \
+            or len(st.get("fresh", [])) >= FRESH_LOW or st.get("fresh_fetches", 0) >= FRESH_MAX_FETCH:
+        return
+    st["fresh_fetches"] = st.get("fresh_fetches", 0) + 1
+    params = merged(settings_get(uid).get("engine"))
+    if sync:
+        try:
+            _fetch_fresh(uid, st, sp, cached_catalog(uid, params))
+        except Exception as e:
+            logger.warning("radio neighbours failed: %s", e)
+        return
+    st["fresh_busy"] = time.time()
+    seed = st["seed"]
+
+    def run():
+        with _lock(uid):
+            cur = _state(uid)
+            if cur.get("seed") != seed or not cur.get("on"):
+                return
+            try:
+                _fetch_fresh(uid, cur, sp, cached_catalog(uid, params))
+            except Exception as e:
+                logger.warning("radio neighbours failed: %s", e)
+            cur["fresh_busy"] = False
+            _save(uid, cur)
+    threading.Thread(target=run, daemon=True, name="radio-fresh").start()
 
 
 # ---------------------------------------------------------------- tick

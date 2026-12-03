@@ -131,5 +131,11 @@ def artist_top(deezer_artist_id, limit: int = 10) -> list:
     return (data or {}).get("data") or []
 
 
+def artist_radio(deezer_artist_id, limit: int = 50) -> list:
+    """Radio d'artiste Deezer : ses titres et ceux de ses voisins proches."""
+    data = _get(f"/artist/{deezer_artist_id}/radio", limit=limit)
+    return (data or {}).get("data") or []
+
+
 def track(deezer_track_id):
     return _get(f"/track/{deezer_track_id}")
