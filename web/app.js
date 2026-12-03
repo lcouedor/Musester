@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.11.0'
+const VERSION = '5.11.1'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -584,7 +584,7 @@ function renderQuestion() {
   if (q.dimension === 'contexts') {
     hint = 'Jusqu\'à 4 moments, une playlist chacun. Prérempli d\'après tes habitudes.'
     body = `<div class="ctx-tiles">${q.options.map(o => `<button class="ctx-tile ${isOn(o.value) ? 'on' : ''}" style="${ctxVars(o.value)}" aria-pressed="${isOn(o.value)}" onclick="pick('contexts','${o.value}',true)">
-      <span class="sq"></span><span>${esc(o.label)}</span><span class="ck">${isOn(o.value) ? ic('check') : ''}</span></button>`).join('')}</div>`
+      <span class="sq">${isOn(o.value) ? ic('check') : ''}</span><span>${esc(o.label)}</span></button>`).join('')}</div>`
   } else if (q.dimension === 'avoid') {
     hint = 'Aucun = rien à éviter. Seulement pour aujourd\'hui.'
     body = `<div class="chips">${(S.questions.families || []).map(o => chip((cur || []).includes(o.value), `pick('avoid','${o.value}',true)`, o.label)).join('')}</div>`
@@ -600,7 +600,13 @@ function renderQuestion() {
     body = (S.answers.contexts || []).map(c => `<div class="qsub"><span class="mcover sw" style="${ctxVars(c)}"></span>${esc(CTX_FR[c] || c)}</div>
       <div class="chips">${q.options.map(o => chip((byc[c] || S.answers.discovery) === o.value, `pickDisc('${c}','${o.value}')`, o.label)).join('')}</div>`).join('')
   } else {
-    if (q.dimension === 'universes') hint = 'Aucun = laisse faire. Simple préférence : le moment passe avant.'
+    hint = {
+      universes: 'Aucun = laisse faire. Simple préférence : le moment passe avant.',
+      vibe: "L'humeur des morceaux : je favorise ceux qui y collent, dans chacune de tes playlists.",
+      energy: "Je décale l'énergie de toutes tes playlists d'un cran, vers le calme ou vers la pêche.",
+      time: 'La durée de tes playlists du jour.',
+      discovery: 'La part de titres que tu ne connais pas encore.',
+    }[q.dimension] || ''
     body = `<div class="chips">${q.options.map(o => chip(isOn(o.value), `pick('${q.dimension}','${o.value}',${q.multi})`, o.label)).join('')}</div>`
   }
   el.innerHTML = `<div class="qwrap">${top}<div class="${anim}"><h1>${esc(q.text)}</h1>${hint ? `<p class="hint">${hint}</p>` : '<div style="height:12px"></div>'}<div class="qbody">${body}</div></div>

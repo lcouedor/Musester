@@ -392,9 +392,17 @@ input[type=file] { font: var(--t-small); color: var(--text-2); }
 .qwrap h1 { font: 900 32px/1.05 var(--font); letter-spacing: -0.04em; margin: 34px 0 8px; }
 .qwrap .hint { color: var(--text-2); margin-bottom: 20px; }
 .qbody .chips { gap: 10px; }
-.qbody .chip { min-height: 46px; font-size: 15px; padding: 0 18px; }
+.qbody .chip { min-height: 46px; font-size: 15px; font-weight: 600; padding: 0 18px; }
+/* Sélection : blanc (règle DA), même graisse pour que la pastille ne change pas de taille */
+.qbody .chip.on { background: var(--text); color: var(--bg); font-weight: 600; }
 .qsub { color: var(--text-2); font: 700 13px var(--font); margin: 18px 0 8px; display: flex; align-items: center; gap: 8px; }
-.ctx-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.ctx-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.ctx-tile > span:nth-child(2) { min-width: 0; overflow-wrap: break-word; }
+.ctx-tiles .ctx-tile { gap: 10px; padding: 8px 10px 8px 8px; font-size: 14.5px; }
+.ctx-tiles .ctx-tile .sq { width: 32px; height: 32px; border-radius: 8px; }
+.ctx-tiles .ctx-tile .ck { width: 22px; height: 22px; }
+.ctx-tiles .ctx-tile .sq { display: grid; place-items: center; color: #0A0A0B; }
+.ctx-tiles .ctx-tile .sq .ic { width: 20px; height: 20px; stroke-width: 3; }
 .ctx-tile { display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 8px; min-height: 60px; border-radius: 16px; background: var(--surface); text-align: left; color: var(--text); font: 700 15px/1.2 var(--font); transition: transform var(--d-fast) var(--ease-out), box-shadow var(--d-base); }
 .ctx-tile:active { transform: scale(.97); }
 .ctx-tile .sq { width: 44px; height: 44px; border-radius: 10px; background: var(--c); flex: none; }

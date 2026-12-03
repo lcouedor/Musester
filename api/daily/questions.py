@@ -40,15 +40,15 @@ SPECIAL = {
 }
 ENERGY_SHIFT = {"low": -1, "normal": 0, "high": 1}
 TIME_FACTOR = {"short": 0.6, "medium": 1.0, "long": 1.5, "allday": 2.2}
-QUESTIONS_VERSION = 2
+QUESTIONS_VERSION = 3
 
 FALLBACK = {
     "contexts": ["Qu'est-ce qui t'attend aujourd'hui ?", "Au programme de la journée ?",
                  "Tu écouteras de la musique pendant… ?", "On prépare la bande-son de quoi ?"],
-    "vibe": ["Quelle humeur aujourd'hui ?", "Plutôt quel genre d'ambiance ?", "Tu te sens comment ?"],
+    "vibe": ["Quelle humeur pour ta musique ?", "Des morceaux plutôt joyeux, sombres… ?", "Quel ton pour tes morceaux ?"],
     "discovery": ["Découvertes ou valeurs sûres ?", "On sort des sentiers battus ?",
                   "Envie de nouveauté aujourd'hui ?"],
-    "universes": ["Des univers qui te tentent particulièrement ?", "Une couleur musicale pour la journée ?"],
+    "universes": ["Des styles de musique qui te tentent ?", "Un style de musique en particulier ?"],
     "energy": ["Ton énergie du jour ?", "Tu te sens d'attaque ?"],
     "time": ["Combien de temps de musique aujourd'hui ?", "Tu vas écouter longtemps ?"],
 }
@@ -109,7 +109,7 @@ _SCHEMA = {
     "required": ["greeting", "questions"], "additionalProperties": False,
 }
 
-_SYSTEM = """Tu écris le mini-questionnaire quotidien d'une app perso qui prépare des playlists Spotify. Ton : complice, léger, varié, jamais niais, tutoiement, français. Pour chaque dimension demandée : une question courte (max 60 caractères) formulée différemment des jours précédents, et pour CHAQUE valeur fournie un NOUVEAU libellé court et imagé (max 22 caractères, commence par un emoji) qui ne recopie pas le libellé par défaut mais garde le même sens sans ambiguïté — garde exactement les mêmes "value". Les libellés d'une même question doivent être clairement distincts les uns des autres : deux options ne doivent jamais pouvoir se confondre (ex. ne pas écrire « Sur la route » et « En chemin »). Tu peux t'inspirer du jour, de la saison et du moment de la journée. Une phrase d'accueil courte (max 70 caractères)."""
+_SYSTEM = """Tu écris le mini-questionnaire quotidien d'une app perso qui prépare des playlists Spotify. Ton : complice, léger, varié, jamais niais, tutoiement, français. Pour chaque dimension demandée : une question courte (max 60 caractères) formulée différemment des jours précédents, et pour CHAQUE valeur fournie un NOUVEAU libellé court et imagé (max 22 caractères, commence par un emoji) qui ne recopie pas le libellé par défaut mais garde le même sens sans ambiguïté — garde exactement les mêmes "value". Les libellés d'une même question doivent être clairement distincts les uns des autres : deux options ne doivent jamais pouvoir se confondre (ex. ne pas écrire « Sur la route » et « En chemin »). Clarté avant tout : la question doit dire littéralement ce qu'elle demande, compréhensible sans réfléchir — aucune métaphore ni image dans la question (jamais « couleur », « teinte », « saveur », « mix », « carte blanche »…). Le sens de chaque dimension : contexts = ce que tu vas faire en écoutant ; vibe = l'humeur des morceaux (doux, joyeux, intense, mélancolique, épique) ; energy = ton niveau d'énergie à toi ; time = combien de temps tu écouteras ; discovery = titres connus ou nouveaux ; universes = styles de musique préférés. Les libellés restent explicites (l'emoji en plus, pas à la place du sens). Tu peux t'inspirer du jour, de la saison et du moment de la journée. Une phrase d'accueil courte (max 70 caractères)."""
 
 
 def _season(d: date) -> str:
