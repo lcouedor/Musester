@@ -171,4 +171,5 @@ web/             front mobile-first, vanilla JS
 | Paramètres des vagues | trou 3 j, étendue max 21 j, demi-vie 45 j, plancher 12 % | Réglages → `waves` |
 | Rétention | 3 jours, 2 salves minimum | `engine/retention.py` |
 | Part de découverte | 0,1 / 0,4 / 0,65 / 0,9 selon la réponse, × facteur du contexte | Réglages → `novelty_factor` |
-| Pause des découvertes non écoutées | 3 propositions → 45 j | `ingest/discovery.py` |
+| Pause des découvertes non écoutées | 3 propositions **dépassées** sans écoute → 45 j | `ingest/discovery.py` |
+| Audio mesuré (Essentia) | évalué, pas branché : voir `tools/essentia/README.md` | workflow `essentia-eval` (manuel) |

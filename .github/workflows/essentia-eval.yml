@@ -1,0 +1,26 @@
+# Évaluation d'Essentia contre l'IA sur tes fiches vérifiées (lecture seule).
+# Lancement manuel uniquement (Actions → essentia-eval → Run workflow).
+# Nécessite le secret DATABASE_URL (URL Neon) dans les secrets du dépôt.
+name: essentia-eval
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Nombre maximum de fiches vérifiées à analyser"
+        default: "80"
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install essentia-tensorflow numpy psycopg2-binary
+      - run: sh tools/essentia/models.sh models
+      - run: python tools/essentia/compare_reviewed.py ${{ inputs.limit }}
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          ESSENTIA_MODELS: models
+      - uses: actions/upload-artifact@v4
+        with: { name: essentia-vs-ai, path: essentia_vs_ai.json }
