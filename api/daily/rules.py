@@ -10,6 +10,7 @@ import logging
 import uuid
 
 import config
+from engine import rules as R
 from engine.vocab import FAMILY_LIST, MOODS, VOCALS, CONTEXTS, BASE_CONTEXTS, FAMILY_FR
 from services import llm
 from util import settings_get, settings_set, now_iso
@@ -113,7 +114,12 @@ def verify(plans: list, rules: list, tracks: dict) -> list:
         return []
     lines = ["Rules:"] + [f"R{i}. {r['text']}" for i, r in enumerate(rules)]
     for pi, p in enumerate(plans):
-        lines.append(f"\nPlaylist P{pi} — situation: {CONTEXTS[p['context']]['desc']}")
+        if (p.get("seed") or {}).get("labels"):
+            lines.append(f"\nPlaylist P{pi} — built around the listener's own pick: "
+                         + ", ".join(p["seed"]["labels"])
+                         + " (rules that these picks contradict do NOT apply to this playlist)")
+        else:
+            lines.append(f"\nPlaylist P{pi} — situation: {CONTEXTS[p['context']]['desc']}")
         for ti, tid in enumerate(p["tracks"]):
             t = tracks[tid]
             f = t.get("f") or {}

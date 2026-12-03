@@ -58,6 +58,37 @@ def matches(t: dict, rule: dict) -> bool:
     return True
 
 
+# 5.17 : les règles pèsent, elles n'interdisent plus. Un titre contraire à
+# une règle est fortement freiné (il ne passe que faute de mieux), et une
+# règle ne s'applique pas à une playlist dont un titre de départ la contredit
+# (« jamais de rap sauf indication contraire » + Misa Misa coché = rap voulu).
+EXCLUDE_WEIGHT, ONLY_WEIGHT = 1.6, 1.0
+
+
+def penalty(t: dict, ctx: str, rules: list) -> float:
+    p = 0.0
+    for r in rules or []:
+        if not applies(r, ctx) or not has_criteria(r):
+            continue
+        if r.get("kind") == "exclude" and matches(t, r):
+            p += EXCLUDE_WEIGHT
+        elif r.get("kind") == "only" and not matches(t, r):
+            p += ONLY_WEIGHT
+    return p
+
+
+def waived_for(seed_tracks: list, rules: list) -> list:
+    """Règles qui restent actives pour une playlist partie de ces titres."""
+    out = []
+    for r in rules or []:
+        if has_criteria(r) and seed_tracks and (
+                (r.get("kind") == "exclude" and any(matches(t, r) for t in seed_tracks))
+                or (r.get("kind") == "only" and any(not matches(t, r) for t in seed_tracks))):
+            continue
+        out.append(r)
+    return out
+
+
 def blocks(t: dict, ctx: str, rules: list) -> bool:
     for r in rules or []:
         if not applies(r, ctx) or not has_criteria(r):

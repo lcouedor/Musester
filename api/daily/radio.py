@@ -214,8 +214,6 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
                 continue
             fit = 1.0
             if ctx:
-                if R.blocks(t, ctx, rules):
-                    continue
                 fit = context_fit(t["f"], ctx, st.get("energy_shift", 0))[0]
                 if fit <= 0:
                     continue  # exclu de ce moment
@@ -228,6 +226,7 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
             if want_new and s < NEW_FLOOR:
                 continue
             u = (3.0 * s + 0.8 * fam + 0.35 * t["_base"] + (0.3 * fit if ctx else 0)
+                 - (R.penalty(t, ctx, rules) if ctx else 0)
                  - (1.5 + drift) * max(0.0, rep - 0.75) + rng.gauss(0, 0.05))
             best.append((u, tid))
         if not best and mix == "mix" and want_new:

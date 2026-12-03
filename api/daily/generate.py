@@ -31,7 +31,7 @@ def sound_answers(answers: dict) -> list:
     return [s for s in (answers.get("sounds") or []) if isinstance(s, dict) and s.get("id")][:len(SOUND_CONTEXTS)]
 
 
-def build_intent(answers: dict, params: dict, catalog: dict = None) -> dict:
+def build_intent(answers: dict, params: dict, catalog: dict = None, rules: list = None) -> dict:
     sounds = sound_answers(answers)
     groups = []
     if sounds:
@@ -92,6 +92,14 @@ def build_intent(answers: dict, params: dict, catalog: dict = None) -> dict:
             for c in (intent["contexts"] if sounds else [d["context"]]):
                 intent["durations"][c] = max(params["min_minutes"], min(300, d["minutes"]))
     intent["contexts"] = merge_contexts(intent["contexts"])[: params["max_playlists"]]
+    # Plusieurs moments décrits (« focus la journée et sport le soir ») : un
+    # par playlist, celle qui lui va le mieux, ou une playlist de plus (5.17)
+    moments = [m for m in (adj.get("moments") or []) if m.get("context") in CONTEXTS]
+    if sounds and catalog and len(moments) >= 2:
+        from engine.compose import assign_moments
+        intent.pop("moment", None)
+        intent["energy_shift"] = ENERGY_SHIFT.get(answers.get("energy"), 0)
+        assign_moments(catalog, intent, moments, params, rules)
     return intent
 
 
@@ -177,7 +185,7 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
         raise ValueError("Bibliothèque pas encore analysée — lance la préparation d'abord")
     if sound_answers(answers):
         # Regroupement des titres choisis : il faut le catalogue (leurs sons)
-        intent = build_intent(answers, params, catalog)
+        intent = build_intent(answers, params, catalog, rules_mod.active(user_id))
         if sound_pick:
             sound_pick = next((c for c, sd in intent["seeds"].items() if seed_pick["id"] in sd["ids"]), sound_pick)
             if prev:
@@ -217,12 +225,10 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
     from daily.edit import skipped_today
     skip = skipped_today(user_id, day)
 
-    def compose(banned=None):
-        banned = {k: set(v) for k, v in (banned or {}).items()}
-        if skip:
-            banned["*"] = banned.get("*", set()) | skip
+    def compose(soft=None):
+        banned = {"*": set(skip)} if skip else {}
         return compose_day(catalog, run_intent, params, seed=seed, today_used=today_used,
-                           today_artists=today_artists, today_themes=today_themes, banned=banned)
+                           today_artists=today_artists, today_themes=today_themes, banned=banned, soft=soft)
     plans = compose()
     sp = Spotify(get_valid_token(user_id))
 
@@ -238,20 +244,37 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                 catalog = load_catalog(user_id, params)
                 plans = compose()
 
-    # Règles personnelles : vérification par l'IA, retrait + remplacement
+    # Règles personnelles : vérification par l'IA. Un titre contraire est
+    # freiné (remplacé s'il y a mieux), jamais un titre de départ, et une
+    # règle que ce titre contredit ne compte pas pour sa playlist (5.17)
     checks = {}
     if active_rules:
         job.update("Je vérifie tes règles…", force=True)
         viol = rules_mod.verify(plans, active_rules, catalog["tracks"])
+        by_ctx = {p["context"]: p for p in plans}
+        keep = []
+        for v in viol:
+            p = by_ctx.get(v["context"]) or {}
+            seeds = set((p.get("seed") or {}).get("ids") or []) if not (p.get("seed") or {}).get("auto") else set()
+            if v["track_id"] in seeds:
+                continue
+            if seeds:
+                still = {r["id"] for r in rules_mod.R.waived_for([catalog["tracks"][i] for i in seeds
+                                                                  if i in catalog["tracks"]], active_rules)}
+                if v["rule_id"] not in still:
+                    continue
+            keep.append(v)
+        viol = keep
         if viol:
-            banned = {}
+            soft = {}
             for v in viol:
-                banned.setdefault(v["context"], set()).add(v["track_id"])
-            plans = compose(banned)
+                soft.setdefault(v["context"], set()).add(v["track_id"])
+            plans = compose(soft)
         for p in plans:
+            now_in = set(p["tracks"])
             removed = [{"name": catalog["tracks"][v["track_id"]]["name"],
                         "artist": (catalog["tracks"][v["track_id"]]["artist_names"] or [""])[0], "why": v["why"]}
-                       for v in viol if v["context"] == p["context"]]
+                       for v in viol if v["context"] == p["context"] and v["track_id"] not in now_in]
             checks[p["context"]] = {"rules": len(active_rules), "removed": removed}
 
     # Ce qu'il faut pour recalculer un remplaçant plus tard (correction depuis la playlist)

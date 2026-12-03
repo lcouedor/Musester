@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.16.1'
+const VERSION = '5.17.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -802,7 +802,7 @@ async function renderTodayPlaylists() {
   box.innerHTML = pls.map((p, i) => {
     const nRem = (p.rules?.removed || []).length
     const lines = [
-      p.from ? `<div>${ic('wand')}<span>${/^sound/.test(p.context) ? 'Autour de ' + (p.from.labels || [p.from.label]).map(l => `« ${esc(l)} »`).join(' et ') : `À partir de « ${esc(p.from.label)} »`}</span></div>` : '',
+      p.from ? `<div>${ic('wand')}<span>${p.moment_label ? esc(p.moment_label) + ' · ' : ''}${/^sound/.test(p.context) ? (p.moment_label ? 'autour de ' : 'Autour de ') + (p.from.labels || [p.from.label]).map(l => `« ${esc(l)} »`).join(' et ') : `À partir de « ${esc(p.from.label)} »`}</span></div>` : '',
       p.rules?.rules ? `<div><span class="ok">${ic('shield')}</span><span>Règles respectées${nRem ? ` · ${nRem} titre${nRem > 1 ? 's' : ''} remplacé${nRem > 1 ? 's' : ''}` : ''}</span></div>` : '',
       (p.musts || []).length ? `<div><span class="star">${ic('starFill')}</span><span>${p.musts.map(m => esc(m.label)).join(', ')}</span></div>` : '',
       ...(p.warnings || []).map(w => `<div class="warn">${ic('warn')}<span>${esc(w)}</span></div>`),

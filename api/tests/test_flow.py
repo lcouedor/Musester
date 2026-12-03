@@ -701,3 +701,56 @@ def test_tracks_that_go_together_share_a_playlist(env):
     ex = jloads(db.fetchone("SELECT explain FROM managed_playlists WHERE spotify_id = ?",
                             (s["playlists"][0]["spotify_id"],))["explain"])
     assert ex["from"]["labels"] == ["rock3", "rock8"] and ex["moments"][0] == "drive"
+
+
+# ------------------------------------------------------------------ 5.17
+def test_rules_weigh_and_never_drop_the_starting_track(env, monkeypatch):
+    """« Jamais de film » + un titre de film choisi = indication contraire :
+    la playlist reste pleine et démarre par lui, même si l'IA le signale."""
+    gen = env
+    from daily import rules as rules_mod
+    rules_mod.save("u1", {"enabled": True, "items": [
+        {"id": "r1", "text": "Jamais de musique de film", "on": True, "kind": "exclude", "contexts": [],
+         "families": ["film score"], "artists": [], "moods": [], "vocals": [], "languages": [], "energy_min": 0,
+         "energy_max": 0, "max_per_artist": 0, "summary": "Pas de musique de film"}]})
+    monkeypatch.setattr(gen.rules_mod, "verify", lambda plans, rules, tracks: [
+        {"context": p["context"], "track_id": tid, "rule_id": "r1", "why": "film"}
+        for p in plans for tid in p["tracks"] if tid.startswith("score")])
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided",
+                {"sounds": [{"id": "score5", "label": "score5"}, {"id": "rock3", "label": "rock3"}],
+                 "discovery": "balanced"})
+    by = {p["context"]: FakeSpotify.playlists[p["spotify_id"]]["items"] for p in s["playlists"]}
+    assert by["sound1"][0] == "score5" and len(by["sound1"]) >= 15
+    assert sum(t.startswith("score") for t in by["sound1"]) >= 10  # la règle ne s'applique pas ici
+    assert not any(t.startswith("score") for t in by["sound2"])     # mais toujours ailleurs
+
+
+def test_minimum_fifteen_tracks(env):
+    from engine.compose import compose_day
+    from engine.data import load_catalog
+    from engine.params import merged
+    p = merged({"coherence_floor": 0.99, "coherence_relaxed": 0.99})
+    cat = load_catalog("u1", p)
+    res = compose_day(cat, {"contexts": ["sound1"], "discovery": 0.4, "vibe": "auto",
+                            "seeds": {"sound1": {"kind": "track", "id": "pop1", "label": "pop1"}}}, p, seed=1)
+    assert len(res[0]["tracks"]) >= 15
+
+
+def test_several_described_moments_make_several_playlists(env):
+    gen = env
+    from engine.data import load_catalog
+    from engine.params import merged
+    p = merged()
+    cat = load_catalog("u1", p)
+    free = {"add_contexts": [], "remove_contexts": [], "vocals": "any", "calm": False, "energy_shift": 0,
+            "durations": [], "summary": "focus puis sport",
+            "moments": [{"label": "Focus la journée", "context": "focus", "energy_shift": -1, "vocals": "instrumental",
+                         "calm": True, "minutes": 120},
+                        {"label": "Sport du soir", "context": "workout", "energy_shift": 1, "vocals": "any",
+                         "calm": False, "minutes": 45}]}
+    intent = gen.build_intent({"sounds": [{"id": "score5", "label": "score5"}], "_free": free}, p, cat)
+    assert intent["contexts"] == ["sound1", "sound2"]
+    assert intent["moments"]["sound1"]["label"] == "Focus la journée"   # le titre de film va au focus
+    assert intent["moments"]["sound2"]["label"] == "Sport du soir"
+    assert intent["seeds"]["sound2"]["id"].startswith("rock")            # nouvelle playlist, partie d'un titre qui bouge
+    assert intent["durations"]["sound2"] == 45

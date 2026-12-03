@@ -168,12 +168,13 @@ def merge_contexts(contexts) -> list:
 
 def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
                 today_used: dict = None, today_artists: dict = None, today_themes=None,
-                banned: dict = None) -> list:
+                banned: dict = None, soft: dict = None) -> list:
     """banned : {contexte: {ids}} — morceaux retirés par la vérification des
     règles (clé "*" = toutes les playlists)."""
     rng = random.Random(seed)
     rules = intent.get("rules") or []
     banned = banned or {}
+    soft = soft or {}
     w = params["weights"]
     discovery = float(intent.get("discovery", 0.4))
     vibe = intent.get("vibe", "auto")
@@ -214,7 +215,7 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
         sfit = group_fits(pool, sounds[ctx], ew, params.get("sound_neighbours", 120)) \
             if is_sound(ctx) else None
         for t in pool:
-            if t["id"] in ban or R.blocks(t, ctx, rules):
+            if t["id"] in ban:
                 continue
             if sfit is not None:
                 fit = sfit.get(t["id"], 0)
@@ -259,6 +260,9 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
             if ss["family"]:
                 plans[ctx]["theme"] = ss["family"]
             plans[ctx]["themes"] = ss["families"] or [plans[ctx]["theme"]]
+            # Seul un titre que TU as choisi suspend une règle qu'il contredit
+            if not ss.get("auto"):
+                plans[ctx]["rules"] = R.waived_for([tracks[i] for i in ss["tracks"] if i in tracks], rules)
             plans[ctx]["seed"] = ss
             used_themes.append(plans[ctx]["theme"])
             continue
@@ -282,6 +286,7 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
     results = []
     for ctx in order:
         plan = plans[ctx]
+        plan["soft"] = soft.get(ctx, set())
         res = _fill(ctx, plan, fits[ctx], tracks, intent, params, rng, disc_for(ctx), vibe,
                     day_used, day_artists, fam_n, explore_n)
         for tid in res["tracks"]:
@@ -289,6 +294,9 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
             for a in tracks[tid].get("artist_ids") or []:
                 day_artists[a] = day_artists.get(a, 0) + 1
         res["musts"] = must_report.get(ctx, [])
+        hint = ((intent.get("moments") or {}).get(ctx) or {}).get("context")
+        if hint:
+            res["moment_hint"] = hint
         results.append(res)
 
     disc_for(None)
@@ -358,7 +366,12 @@ def sound_seeds(catalog, intent, contexts) -> dict:
                 continue
             es = [tracks[i]["f"].get("energy") or 3 for i in m["tracks"]]
             f0 = {"energy": round(sum(es) / len(es))}
-            m["profile"] = sound_profile(f0, m["vec"], intent.get("energy_shift", 0), intent.get("moment"))
+            mom = (intent.get("moments") or {}).get(ctx)
+            if mom:  # moment propre à cette playlist (texte libre à plusieurs moments)
+                m["profile"] = sound_profile(f0, m["vec"], intent.get("energy_shift", 0) + mom.get("energy_shift", 0),
+                                             {k: mom.get(k) for k in ("vocals", "calm") if mom.get(k) not in (None, "any")})
+            else:
+                m["profile"] = sound_profile(f0, m["vec"], intent.get("energy_shift", 0), intent.get("moment"))
             if m["kind"] == "track":
                 m["label"] = short_title(tracks[m["id"]]["name"])
             members.append(m)
@@ -369,8 +382,71 @@ def sound_seeds(catalog, intent, contexts) -> dict:
         sd["tracks"] = [i for m in members for i in m["tracks"]]
         sd["labels"] = [m["label"] for m in members]
         sd["families"] = list(dict.fromkeys(m["family"] for m in members if m["family"]))
+        sd["auto"] = bool(s.get("auto"))
         out[ctx] = sd
     return out
+
+
+def assign_moments(catalog, intent, moments, params, rules=None):
+    """Moments décrits en texte libre → playlists. Chaque moment va à la
+    playlist dont les titres de départ lui conviennent le mieux ; un moment
+    qu'aucune ne couvre en crée une, partie d'un de tes titres qui lui va
+    (toujours un son, jamais une case). Modifie intent sur place."""
+    from engine.vocab import SOUND_CONTEXTS
+    tracks = catalog["tracks"]
+    seeds = intent.setdefault("seeds", {})
+    ctxs = list(intent["contexts"])
+
+    def gfit(c, m):
+        fs = [tracks[i]["f"] for i in seeds[c].get("ids") or [seeds[c]["id"]] if (tracks.get(i) or {}).get("f")]
+        return sum(context_fit(f, m["context"], m.get("energy_shift", 0))[0] for f in fs) / len(fs) if fs else 0.0
+
+    pairs = sorted(((gfit(c, m), c, i) for c in ctxs for i, m in enumerate(moments)), reverse=True)
+    by_ctx, done = {}, set()
+    for sc, c, i in pairs:
+        if sc >= 0.55 and c not in by_ctx and i not in done:
+            by_ctx[c] = moments[i]
+            done.add(i)
+    used = {i for sd in seeds.values() for i in (sd.get("ids") or [sd["id"]])}
+    room = min(params["max_playlists"], len(SOUND_CONTEXTS))
+    for i, m in enumerate(moments):
+        if i in done:
+            continue
+        tid = _seed_for_moment(catalog, m, used, [tracks[x]["f"].get("family") for x in used if x in tracks], rules)
+        if tid and len(ctxs) < room:
+            c = SOUND_CONTEXTS[len(ctxs)]
+            ctxs.append(c)
+            lbl = short_title(tracks[tid]["name"])
+            seeds[c] = {"kind": "track", "id": tid, "label": lbl, "ids": [tid], "labels": [lbl], "auto": True}
+            used.add(tid)
+        else:
+            free = [c for c in ctxs if c not in by_ctx] or ctxs
+            c = max(free, key=lambda c: gfit(c, m))
+        by_ctx[c] = m
+    intent["contexts"] = ctxs
+    intent["moments"] = {c: {k: m.get(k) for k in ("label", "context", "energy_shift", "vocals", "calm")}
+                         for c, m in by_ctx.items()}
+    for c, m in by_ctx.items():
+        if m.get("minutes"):
+            intent.setdefault("durations", {})[c] = max(params["min_minutes"], min(300, int(m["minutes"])))
+
+
+def _seed_for_moment(catalog, m, used, used_fams, rules=None):
+    """Un de tes titres (aimé, avec extrait analysé) qui va bien à ce moment,
+    et qui respecte tes règles (choisi par Musester, il ne les suspend pas)."""
+    best, best_s = None, 0.6
+    for t in catalog["tracks"].values():
+        f = t.get("f")
+        if not f or not t.get("liked") or t["id"] in used:
+            continue
+        fit = context_fit(f, m["context"], m.get("energy_shift", 0))[0]
+        if fit < 0.6 or R.penalty(t, m["context"], rules):
+            continue
+        s = (fit + (0.3 if t.get("emb") else 0) + 0.3 * min(1.0, t.get("plays_14d", 0) / 4) + 0.3 * min(1.0, t.get("plays_decay", 0) / 3)
+             - 0.4 * t.get("fatigue", 0) - (0.2 if f.get("family") in used_fams else 0))
+        if s > best_s:
+            best, best_s = t["id"], s
+    return best
 
 
 def group_fits(pool, sd, ew, keep=120) -> dict:
@@ -495,9 +571,11 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
     skip = set(current) | set(excluded)
     best = None
     ss = sound_seeds(catalog, intent, [ctx]).get(ctx) if is_sound(ctx) else None
+    if ss and not ss.get("auto"):
+        rules = R.waived_for([tracks[i] for i in ss["tracks"] if i in tracks], rules)
     sfit = group_fits(pool, ss, ew, params.get("sound_neighbours", 120)) if ss else None
     for t in pool:
-        if t["id"] in skip or R.blocks(t, ctx, rules):
+        if t["id"] in skip:
             continue
         if sfit is not None:
             fit = sfit.get(t["id"], 0)
@@ -535,7 +613,7 @@ def _ctx_utility(t, fit, w, vibe, ctx=None, rules=None):
     if ctx and t.get("_mpen"):
         u -= w.get("moment", 1.2) * t["_mpen"].get(ctx, 0)
     if rules:
-        u += R.bonus(t, ctx, rules)
+        u += R.bonus(t, ctx, rules) - R.penalty(t, ctx, rules)
     return u
 
 
@@ -652,7 +730,7 @@ def _exploring(t: dict) -> bool:
 def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day_used, day_artists,
           fam_n=None, explore_n=None):
     w = params["weights"]
-    rules = intent.get("rules") or []
+    rules = plan["rules"] if "rules" in plan else (intent.get("rules") or [])
     theme = plan["theme"]
     target_ms = max(params["min_minutes"], intent.get("durations", {}).get(ctx) or params["durations"].get(ctx, 60)) * 60000
     min_ms = params["min_minutes"] * 60000
@@ -682,7 +760,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         if coh >= floor:
             strict.add(tid)
         static = (_ctx_utility(t, fit, w, vibe, ctx, rules) + rng.gauss(0, w["noise"])
-                  - w.get("length", 0.5) * length_penalty(t, ctx, params))
+                  - w.get("length", 0.5) * length_penalty(t, ctx, params)
+                  - (R.EXCLUDE_WEIGHT if tid in plan.get("soft", ()) else 0))
         if sd:
             # Classés par ressemblance avec le titre (ou l'artiste) de départ
             static += w.get("seed", 1.4) * max(sound_sim(t["_vec"], m["vec"], ew) for m in sd.get("members") or [sd])
@@ -814,6 +893,20 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     n_strict = len(selected)
     if dur < target_ms or len(selected) < min_tracks:
         fill_until(target_ms, relaxed=True)
+    # Plancher absolu (5.17) : plus courte si peu de titres collent, mais
+    # jamais une playlist de 2 titres. On élargit alors à tout ce qui convient
+    # au moment, même hors du style, en prenant les plus proches du son.
+    floor_n = params.get("min_tracks_floor", 15)
+    if len(selected) < floor_n:
+        for tid, fit in ctx_fits.items():
+            if tid not in cands:
+                t = tracks[tid]
+                cands[tid] = (_ctx_utility(t, fit, w, vibe, ctx, rules) - 0.5, fit, cohs.get(tid, 0))
+        while len(selected) < floor_n:
+            n0 = len(selected)
+            fill_until(dur + 1, relaxed=True)
+            if len(selected) == n0:
+                break
 
     # Diagnostic : d'où vient un éventuel manque
     diag = {"fit_ok": len(ctx_fits), "coherent": len(strict), "relaxed_pool": len(cands) - len(strict),
@@ -823,7 +916,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     warnings = []
     if dur < min_ms or len(selected) < min_tracks * 0.66:
         warnings.append(f"Seulement {len(selected)} titres ({round(dur / 60000)} min) : {diag['fit_ok']} titres "
-                        f"conviennent à ce moment, dont {diag['coherent']} dans le style de la playlist "
+                        f"{'ressemblent à ton titre de départ' if is_sound(ctx) else 'conviennent à ce moment'}, "
+                        f"dont {diag['coherent']} dans le style de la playlist "
                         f"— plus courte plutôt que forcée.")
     ordered = _order(ctx, selected, tracks, rng, ew, first=sd["id"] if sd and sd["kind"] == "track" else None)
     mix = {c: 0 for c in CATEGORIES}
@@ -834,7 +928,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             "duration_ms": dur, "warnings": warnings, "diag": diag, "mix": mix, "targets":
             {k: round(v, 2) for k, v in targets.items()}, "theme_masses": plan["masses"],
             "pool_size": len(cands),
-            **({"seed": {**{k: sd[k] for k in ("kind", "id", "label")},
+            **({"seed": {**{k: sd[k] for k in ("kind", "id", "label")}, **({"auto": True} if sd.get("auto") else {}),
                          **({"labels": sd["labels"], "ids": [m["id"] for m in sd["members"]]} if sd.get("members") else {})}}
                if sd else {})}
 
@@ -1081,7 +1175,8 @@ def _name_all(results, tracks, vibe):
     for r in results:
         if is_sound(r["context"]) and r.get("seed"):
             # Nom = ce que la playlist contient + quand l'écouter (deviné)
-            r["moments"] = guess_moments(r["tracks"], tracks)
+            r["moments"] = [r["moment_hint"]] if r.get("moment_hint") in MOMENT_PHRASE \
+                else guess_moments(r["tracks"], tracks)
             q = _qualifier(r, tracks, "auto")
             name = f"{q[:1].upper()}{q[1:]} {MOMENT_PHRASE[r['moments'][0]]}"
             if name in seen:
