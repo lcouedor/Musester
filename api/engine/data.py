@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from db import fetchall
 from engine.waves import detect
+from engine import signals as SIG
 from util import jloads, days_since, parse_iso, norm, norm_title
 
 TERM_W = {"short_term": 1.0, "medium_term": 0.6, "long_term": 0.3}
@@ -90,8 +91,17 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
                 liked_keys.add((norm(names[0]), norm_title(r["name"])))
 
     hl = params["plays_half_life_days"]
-    plays = fetchall("SELECT track_id, played_at FROM plays WHERE user_id = ? AND played_at >= ?",
-                     (user_id, _iso_days_ago(now, HEARD_DAYS)))
+    plays = fetchall("""SELECT track_id, played_at, context_uri, reason_end, ms_played, source FROM plays
+                        WHERE user_id = ? AND played_at >= ?""", (user_id, _iso_days_ago(now, HEARD_DAYS)))
+    # Skips déduits, boucles, lectures depuis une playlist Musester
+    durs = {r["id"]: r["duration_ms"] for r in fetchall(
+        """SELECT id, duration_ms FROM tracks WHERE id IN (SELECT DISTINCT track_id FROM plays
+           WHERE user_id = ? AND played_at >= ?)""", (user_id, _iso_days_ago(now, HEARD_DAYS)))}
+    slots = {r["spotify_id"]: jloads(r["track_ids"], []) for r in fetchall(
+        "SELECT spotify_id, track_ids FROM managed_playlists WHERE user_id = ?", (user_id,))}
+    sig = SIG.analyze(plays, durs, slots) if plays else {}
+    now_ts = now.timestamp()
+    play_ages = {}
     p_decay, p_last, p_36, p_n, p_14 = {}, {}, set(), {}, {}
     for p in plays:
         tid = p["track_id"]
@@ -99,6 +109,7 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
         p_decay[tid] = p_decay.get(tid, 0) + 0.5 ** (d / hl)
         p_last[tid] = min(p_last.get(tid, 1e9), d)
         p_n[tid] = p_n.get(tid, 0) + 1
+        play_ages.setdefault(tid, []).append(d)
         if d <= 14:
             p_14[tid] = p_14.get(tid, 0) + 1
         if d <= 1.5:
@@ -165,6 +176,17 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
             "plays_n": p_n.get(tid, 0), "plays_14d": p_14.get(tid, 0), "top_short": top_short.get(tid, 0),
             "heard": not liked and p_n.get(tid, 0) >= HEARD_MIN_PLAYS,
         }
+        # Fatigue (demi-vie courte, écoutes + skips) / tolérance propre au titre
+        sg = sig.get(tid) or {}
+        ages = play_ages.get(tid, [])
+        skip_ages = [(now_ts - x) / 86400 for x in sg.get("skips", [])]
+        st = _status(prios, tid, r["album_id"], aids)
+        tol = {"must": 9, "favorite": 7}.get(st, 5) * (1 if liked else 0.7)
+        fat = SIG.fatigue(ages, skip_ages, sg.get("loops", 0), tol)
+        mom = SIG.momentum(ages)
+        t.update({"fatigue": fat["penalty"], "momentum": round(mom, 2), "loops": sg.get("loops", 0),
+                  "musester_plays": sg.get("musester", 0), "skips_21d": sum(1 for a in skip_ages if a <= 21),
+                  "phase": SIG.phase(ages, t["liked_days"], fat, mom) if liked or t["heard"] else None})
         if not liked and tid in disc and not t["heard"]:
             d = disc[tid]
             t["disc"] = {"source": d["source"], "reason": d["reason"], "seed": d["seed"],
@@ -237,6 +259,12 @@ def refresh_track(catalog: dict, user_id: str, tid: str, params: dict):
         t["f"] = f
         catalog.setdefault("meta", {})[tid] = meta
     t["reviewed"] = reviewed
+
+
+def _status(prios, tid, album_id, aids):
+    """Statut le plus précis (titre > album > artiste principal), pour la tolérance."""
+    return (prios.get(("track", tid)) or prios.get(("album", album_id))
+            or (prios.get(("artist", aids[0])) if aids else None) or "normal")
 
 
 def _iso_days_ago(now, days):

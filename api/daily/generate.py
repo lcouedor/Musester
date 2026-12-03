@@ -228,9 +228,10 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                          "rules": checks.get(ctx), "intent": run_intent_public, "seed": seed}),
                  sync, now_iso(), 1 if same else 0, sid))
         execute("DELETE FROM proposals WHERE user_id = ? AND playlist_id = ? AND day = ?", (user_id, sid, day))
-        executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category)
-                       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",
-                    [(user_id, sid, tid, day, now_iso(), plan["explain"][tid]["cat"]) for tid in plan["tracks"]])
+        executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category, position)
+                       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",
+                    [(user_id, sid, tid, day, now_iso(), plan["explain"][tid]["cat"], i)
+                     for i, tid in enumerate(plan["tracks"])])
         results.append({"context": ctx, "name": name, "spotify_id": sid, "tracks": len(plan["tracks"]),
                         "minutes": round(plan["duration_ms"] / 60000), "warnings": plan["warnings"],
                         "mix": plan["mix"], "theme": plan["theme"], "created": created})

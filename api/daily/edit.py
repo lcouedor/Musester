@@ -112,9 +112,9 @@ def remove_from_playlist(user_id: str, sid: str, tid: str, mode: str, sp=None) -
     execute("DELETE FROM proposals WHERE user_id = ? AND playlist_id = ? AND track_id = ? AND day = ?",
             (user_id, sid, tid, day))
     if new_id:
-        executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category)
-                       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",
-                    [(user_id, sid, new_id, day, now_iso(), new_ex["cat"])])
+        executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category, position)
+                       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",
+                    [(user_id, sid, new_id, day, now_iso(), new_ex["cat"], new_ids.index(new_id))])
     return {"replacement": new_id, "explain": new_ex, "position": ids.index(tid)}
 
 

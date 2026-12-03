@@ -100,6 +100,19 @@ web/             front mobile-first, vanilla JS
 
 **Extension d'une correction** : après une correction sur une fiche (genre, caractéristique, contexte), l'app propose de l'appliquer aux autres titres likés de l'album ou de l'artiste, avec une liste à cocher. Ces corrections restent humaines et ne sont jamais écrasées par l'IA.
 
+**Signaux d'écoute (5.5, `engine/signals.py`, pur)** :
+- **Skips déduits**, jamais destructeurs : ils n'alimentent que la fatigue.
+  - A. Un écart entre deux écoutes nettement plus court que la durée du titre signale une écoute partielle. La dernière écoute avant une longue pause est neutre.
+  - B. Dans une playlist Musester écoutée dans l'ordre, un titre absent entre deux titres remontés (saut de 4 au plus) a été passé.
+  - C. Dans l'historique importé, `reason_end = fwdbtn` est un vrai skip, alors que `endplay` ou `logout` signalent un arrêt de l'écoute.
+  - Spotify ne documente pas si `played_at` marque le début ou la fin d'une écoute. La convention est déduite des données : l'écart entre deux écoutes colle-t-il à la durée du titre précédent ou du suivant ?
+- **Fatigue** : exposition courte (demi-vie 10 j, écoutes + skips) divisée par la tolérance du titre (5, J'adore 7, Indispensable 9, × 0,7 si non liké). La pénalité est logistique (`1 / (1 + e^(−6(f−1)))`, nulle sous f = 0,5) et retirée du score (`weights.fatigue`). Elle redescend seule quand on arrête d'écouter : c'est la rotation automatique.
+- **Momentum** : écoutes des 14 derniers jours comparées aux 14 précédents (bonus si elles montent).
+- **Phase** par titre : découverte → en boucle → plateau → saturé → en sommeil → retour en grâce (bonus `weights.revival`, raison affichée « Retour en grâce »).
+- **Écoute en boucle** (même titre deux fois de suite) : fort bonus d'affinité, et elle compte moitié moins dans la fatigue.
+- **`context_uri`** : une écoute depuis une playlist Musester est un signal positif fiable. Elle renforce l'affinité, et la qualité d'une découverte. L'Historique affiche, pour chaque playlist, jusqu'à quel titre elle a été écoutée.
+- **Découvertes en pause** : une découverte n'est comptée « ignorée » que si l'écoute de la playlist a dépassé sa position (colonne `proposals.position`). Un titre jamais atteint est neutre.
+
 ## 5. Emplacements Spotify (« slots »)
 
 - Propriété établie **uniquement** par la table `managed_playlists`. Le nom Spotify n'est jamais une preuve.
@@ -132,7 +145,7 @@ web/             front mobile-first, vanilla JS
 
 **IA** : gpt-4.1-mini est déprécié (arrêt le 14/01/2027). Les modèles retenus sont `gpt-6.1-terra` et `gpt-6-luna`, via la Responses API en sortie JSON stricte. Modèles surchargeables par variables d'environnement (`MODEL_CLASSIFY`, `MODEL_LIGHT`, `MODEL_DISCOVERY`).
 
-**Écoutes** : Recently Played ne remonte que les 50 dernières écoutes de 30 s ou plus. Une GitHub Action appelle `/api/cron/collect` toutes les heures, ce qui suffit puisque 50 titres représentent plus de 2 h d'écoute. « Écouté » veut dire « remonté par Spotify », jamais « apprécié ». Le seul signal d'appréciation explicite est le like d'une découverte, qui passe alors en statut « adopté ».
+**Écoutes** : Recently Played ne remonte que les 50 dernières écoutes de 30 s ou plus. Une GitHub Action appelle `/api/cron/collect` toutes les heures, ce qui suffit puisque 50 titres représentent plus de 2 h d'écoute. « Écouté » veut dire « remonté par Spotify ». Les signaux d'appréciation sont le like (une découverte likée passe en statut « adopté »), l'écoute en boucle et l'écoute depuis une playlist Musester. Les skips sont déduits (voir § 4).
 
 **Base Neon** : le compute se met en veille et coupe les connexions inactives. Le pool (`db.py`) valide par `SELECT 1` toute connexion restée inactive plus de 20 s avant de la rendre et jette les connexions mortes. Il active aussi les keepalives TCP et retente une fois les **lectures** qui échouent sur une erreur de connexion (jamais les écritures). Conseillé : l'URL « pooled » de Neon (hôte en `-pooler`) dans `DATABASE_URL` sur Render.
 

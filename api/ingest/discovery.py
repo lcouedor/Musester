@@ -436,12 +436,33 @@ def _hygiene(user_id: str, catalog: dict):
                AND track_id IN (SELECT track_id FROM library WHERE user_id = ? AND removed_at IS NULL)""",
             (now, user_id, user_id))
     dedupe(user_id)
-    rows = fetchall("""SELECT p.track_id, COUNT(*) AS n FROM proposals p
-                       JOIN discovery d ON d.user_id = p.user_id AND d.track_id = p.track_id AND d.status = 'active'
-                       WHERE p.user_id = ? AND p.proposed_at > COALESCE(d.status_at, '')
-                             AND NOT EXISTS (SELECT 1 FROM plays x WHERE x.user_id = p.user_id
-                             AND x.track_id = p.track_id AND x.played_at >= p.proposed_at)
-                       GROUP BY p.track_id""", (user_id,))
+    # Une proposition ne compte comme « ignorée » que si l'écoute de la
+    # playlist est allée AU-DELÀ de sa position : un titre jamais atteint
+    # (playlist pas finie, ou pas lancée) est neutre.
+    from engine.signals import playlist_reach
+    props = fetchall("""SELECT p.playlist_id, p.day, p.track_id, p.position, p.proposed_at, d.status_at
+                        FROM proposals p JOIN discovery d ON d.user_id = p.user_id AND d.track_id = p.track_id
+                        WHERE p.user_id = ? AND d.status = 'active'""", (user_id,))
+    if props:
+        pids = sorted({p["playlist_id"] for p in props})
+        ph = ",".join("?" * len(pids))
+        plays = fetchall(f"""SELECT track_id, played_at, context_uri FROM plays WHERE user_id = ?
+                             AND context_uri IN ({ph})""", (user_id, *[f"spotify:playlist:{x}" for x in pids]))
+        heard_any = {r["track_id"] for r in fetchall(
+            "SELECT DISTINCT track_id FROM plays WHERE user_id = ?", (user_id,))}
+        all_props = fetchall("""SELECT playlist_id, day, track_id, position, proposed_at FROM proposals
+                                WHERE user_id = ? AND playlist_id IN (""" + ph + ")", (user_id, *pids))
+        reach = playlist_reach(all_props, plays)
+        ignored = {}
+        for p in props:
+            if p["proposed_at"] <= (p["status_at"] or "") or p["track_id"] in heard_any:
+                continue
+            r = reach.get((p["playlist_id"], p["day"]))
+            if r and p["position"] is not None and r["reached"] > p["position"]:
+                ignored[p["track_id"]] = ignored.get(p["track_id"], 0) + 1
+        rows = [{"track_id": t, "n": n} for t, n in ignored.items()]
+    else:
+        rows = []
     resting = [r["track_id"] for r in rows if r["n"] >= 3]
     executemany("UPDATE discovery SET status = 'resting', status_at = ? WHERE user_id = ? AND track_id = ?",
                 [(now, user_id, t) for t in resting])

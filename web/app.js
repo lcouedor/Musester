@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.4.0'
+const VERSION = '5.5.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -56,7 +56,7 @@ const ic = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill=
 const REASON_ICON = {
   'Indispensable': 'star', 'Tu adores': 'heart', 'À explorer': 'compass', 'Hors des cases': 'shuffle',
   'Liké récemment': 'heart', 'Pas écouté depuis longtemps': 'clock', 'Un artiste que tu connais': 'user',
-  'Nouvel artiste': 'sparkle', 'Déjà écouté, pas liké': 'headphones', 'Dans tes titres du moment': 'flame', "Tu l'écoutes souvent": 'headphones', 'Dans tes likes': 'heart',
+  'Nouvel artiste': 'sparkle', 'Déjà écouté, pas liké': 'headphones', 'Retour en grâce': 'refresh', 'Dans tes titres du moment': 'flame', "Tu l'écoutes souvent": 'headphones', 'Dans tes likes': 'heart',
 }
 const reasonChip = (w) => { w = String(w).replace(/^[^\p{L}\p{N}]+/u, ''); return `<span class="reason">${ic(REASON_ICON[w] || 'sparkle')}${esc(w)}</span>` }
 const statusPill = (st) => st && st !== 'normal' ? `<span class="status-pill ${st}">${ic(STATUS_ICON[st])}${STATUS_WORD[st]}</span>` : ''
@@ -521,7 +521,14 @@ function historyLine(t) {
   } else parts.push('Aucune écoute récente remontée par Spotify.')
   const p = t.proposals.length
   parts.push(p ? `Proposé ${p === 1 ? 'une fois' : p + ' fois'} par Musester, la dernière dans « ${esc((t.proposals[0].name || '').split(' — ')[0] || t.proposals[0].day)} ».` : 'Jamais encore proposé par Musester.')
-  return parts.join(' ')
+  const L = t.listening || {}
+  const extra = []
+  if (L.phase) extra.push(`En ce moment : <b>${esc(L.phase)}</b>.`)
+  if (L.loops) extra.push(`Écouté ${L.loops} fois d'affilée.`)
+  if (L.musester) extra.push(`${L.musester} écoute${L.musester > 1 ? 's' : ''} depuis une playlist Musester.`)
+  if (L.skips_21d) extra.push(`Passé ${L.skips_21d} fois ces 3 dernières semaines.`)
+  if (L.tired) extra.push('Je le mets un peu de côté pour ne pas te lasser : il reviendra tout seul.')
+  return parts.concat(extra).join(' ')
 }
 
 const CTX_LEVEL = { ideal: 'idéal', ok: 'possible', no: '' }
@@ -992,7 +999,8 @@ async function renderHistory() {
       <div class="card" style="padding:4px 14px">${g.summary.playlists.map(p => `<div class="track" ${day === todayStr ? `onclick="window.open('https://open.spotify.com/playlist/${p.spotify_id}','_blank')"` : ''}>
         <div class="cover">${ic('list')}</div>
         <div class="grow"><div class="tt">${esc(p.name.split(' — ')[0])}</div>
-        <div class="ta">${p.minutes} min · ${p.tracks} titres${g.mode === 'auto' ? ' · mode confiance' : ''}</div></div>
+        <div class="ta">${p.minutes} min · ${p.tracks} titres${g.mode === 'auto' ? ' · mode confiance' : ''}</div>
+        ${p.listen ? `<div class="ta">${ic('headphones')} ${p.listen.reached > 0 ? `écoutée jusqu'au titre ${p.listen.reached} · ${p.listen.heard} titre${p.listen.heard > 1 ? 's' : ''} entendu${p.listen.heard > 1 ? 's' : ''}` : 'pas lancée depuis Musester'}</div>` : ''}</div>
         ${day === todayStr ? `<span class="chev">${ic('play')}</span>` : ''}</div>`).join('')}</div>`).join('') || `<div class="empty">${ic('calendar', 'big')}Rien encore.</div>`}`
 }
 

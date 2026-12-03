@@ -443,3 +443,86 @@ def test_moment_label_uses_short_term_only():
     assert "Dans tes titres du moment" not in why(t)
     t["plays_14d"] = 4
     assert "Dans tes titres du moment" in why(t)
+
+
+# ------------------------------------------------------------ 5.5 : signaux
+def _plays(seq, start=1_764_000_000):
+    """seq : [(track_id, secondes depuis le début)] → écoutes (played_at = fin)."""
+    from datetime import datetime, timezone
+    return [{"track_id": t, "played_at": datetime.fromtimestamp(start + s, timezone.utc).isoformat()} for t, s in seq]
+
+
+def test_partial_listen_detected_from_gaps():
+    from engine.signals import analyze
+    durs = {"a": 200000, "b": 200000, "c": 200000, "d": 200000}
+    # played_at = fin d'écoute : b n'a duré que 40 s ; d suit une longue pause (neutre)
+    plays = _plays([("a", 0), ("b", 40), ("c", 240), ("d", 240 + 3 * 3600)])
+    sig = analyze(plays, durs)
+    assert len(sig["b"]["skips"]) == 1
+    assert not sig.get("d", {}).get("skips") and not sig.get("c", {}).get("skips")
+
+
+def test_skips_from_musester_order_and_loops():
+    from engine.signals import analyze
+    durs = {t: 180000 for t in "abcdefg"}
+    order = list("abcdefg")
+    uri = "spotify:playlist:S1"
+    plays = [dict(p, context_uri=uri) for p in _plays([("a", 0), ("b", 180), ("e", 360), ("e", 540)])]
+    sig = analyze(plays, durs, {"S1": order})
+    assert sig["c"]["skips"] and sig["d"]["skips"]  # entre b et e : passés
+    assert sig["e"]["loops"] == 1 and sig["a"]["musester"] == 1
+
+
+def test_imported_reason_end_distinguishes_skip_from_stop():
+    from engine.signals import analyze
+    durs = {"a": 200000, "b": 200000}
+    plays = _plays([("a", 0), ("b", 100)])
+    plays[0].update(reason_end="fwdbtn", ms_played=20000, source="export")
+    plays[1].update(reason_end="endplay", ms_played=30000, source="export")
+    sig = analyze(plays, durs)
+    assert len(sig["a"]["skips"]) == 1 and not sig.get("b", {}).get("skips")
+
+
+def test_fatigue_threshold_and_recovery():
+    from engine.signals import fatigue
+    calm = fatigue([1, 6, 12], [], 0, tolerance=5)
+    tired = fatigue([d / 2 for d in range(30)], [1] * 20, 0, tolerance=5)
+    assert calm["penalty"] == 0 and tired["penalty"] > 0.9
+    rested = fatigue([d / 2 + 60 for d in range(30)], [61] * 20, 0, tolerance=5)
+    assert rested["penalty"] < 0.1  # on arrête d'écouter → la fatigue redescend seule
+    fav = fatigue([d for d in range(8)], [], 0, tolerance=9)
+    norm = fatigue([d for d in range(8)], [], 0, tolerance=5)
+    assert fav["penalty"] < norm["penalty"]  # tolérance plus haute pour un indispensable
+
+
+def test_lifecycle_phases():
+    from engine.signals import phase, fatigue, momentum
+    def ph(ages, liked=200):
+        f = fatigue(ages, [], 0, 5)
+        return phase(ages, liked, f, momentum(ages))
+    assert ph([1, 2, 3, 4, 5, 6]) in ("loop", "saturation")
+    assert ph([120, 130, 140, 150]) == "dormant"
+    assert ph([2, 140, 150, 160]) == "revival"
+    assert ph([3], liked=5) == "discovery"
+
+
+def test_saturated_track_is_set_aside():
+    cat = make_catalog(BASE)
+    ids = [t for t in cat["tracks"] if t.startswith("score_l")]
+    for t in ids[:10]:
+        cat["tracks"][t].update(fatigue=1.0, plays_decay=6)  # écouté jusqu'à saturation
+    picked = 0
+    for seed in range(4):
+        r = by_ctx(compose_day(cat, {"contexts": ["focus"], "discovery": 0.2}, merged(), seed=seed))["focus"]
+        picked += sum(1 for t in r["tracks"] if t in ids[:10])
+    assert picked <= 4
+
+
+def test_playlist_reach_counts_only_reached_positions():
+    from engine.signals import playlist_reach
+    props = [{"playlist_id": "S", "day": "2026-12-01", "track_id": f"t{i}", "position": i,
+              "proposed_at": "2026-12-01T07:00:00Z"} for i in range(10)]
+    plays = [{"track_id": t, "played_at": f"2026-12-01T{8 + i:02d}:00:00Z", "context_uri": "spotify:playlist:S"}
+             for i, t in enumerate(["t0", "t1", "t3"])]
+    r = playlist_reach(props, plays)[("S", "2026-12-01")]
+    assert r["reached"] == 3 and r["heard"] == {"t0", "t1", "t3"}

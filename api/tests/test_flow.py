@@ -279,3 +279,33 @@ def test_propagate_correction_to_album(client):
     assert r.get_json()["data"]["applied"] == 5  # rock1 n'est pas du même album : ignoré
     n = db.fetchone("SELECT COUNT(*) AS n FROM feature_overrides WHERE feature = 'ctx:workout'")["n"]
     assert n == 5
+
+
+def test_discovery_rests_only_when_listening_went_past_it(env):
+    from ingest import discovery
+    for x in ("x59", "x58"):
+        db.execute("INSERT INTO discovery (user_id, track_id, source, status, added_at) VALUES ('u1', ?, 'x', 'active', '2026-11-01T00:00:00Z')", (x,))
+    for k, day in enumerate(("2026-11-20", "2026-11-21", "2026-11-22")):
+        at = f"{day}T07:00:00Z"
+        rows = [("u1", "S1", f"rock{i}", day, at, "familiar", i) for i in range(10)]
+        rows += [("u1", "S1", "x59", day, at, "new_artist", 3), ("u1", "S1", "x58", day, at, "new_artist", 9)]
+        db.executemany("INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category, position) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+        # Écoute jusqu'au titre en position 6 : x59 (3) a été dépassé, x58 (9) jamais atteint
+        db.executemany("INSERT INTO plays (user_id, played_at, track_id, context_uri) VALUES (?, ?, ?, ?)",
+                       [("u1", f"{day}T08:0{i}:00Z", f"rock{i}", "spotify:playlist:S1") for i in (0, 1, 6)])
+    discovery._hygiene("u1", None)
+    st = {r["track_id"]: r["status"] for r in db.fetchall("SELECT track_id, status FROM discovery")}
+    assert st["x59"] == "resting" and st["x58"] == "active"
+
+
+def test_history_reports_how_far_playlists_were_heard(client, env):
+    gen = env
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["focus"], "discovery": "comfort"})
+    sid = s["playlists"][0]["spotify_id"]
+    items = FakeSpotify.playlists[sid]["items"]
+    db.executemany("INSERT INTO plays (user_id, played_at, track_id, context_uri) VALUES (?, ?, ?, ?)",
+                   [("u1", f"2099-01-01T08:0{i}:00Z", items[i], f"spotify:playlist:{sid}") for i in (0, 1, 4)])
+    h = client.get("/api/history").get_json()["data"]
+    pl = h["generations"][0]["summary"]["playlists"][0]
+    assert pl["listen"] == {"heard": 3, "reached": 5}

@@ -265,6 +265,19 @@ def history(uid):
                             AND x.track_id = p.track_id AND x.played_at >= p.proposed_at) THEN 1 ELSE 0 END) AS heard
                         FROM proposals p WHERE p.user_id = ?""", (uid,))
     adopted = fetchone("SELECT COUNT(*) AS n FROM discovery WHERE user_id = ? AND status = 'adopted'", (uid,))
+    # Qualité de chaque playlist : écoutée depuis Musester, jusqu'où
+    from engine.signals import playlist_reach
+    props = fetchall("""SELECT playlist_id, day, track_id, position, proposed_at FROM proposals
+                        WHERE user_id = ? AND day >= ?""", (uid, rows[-1]["day"] if rows else "9999"))
+    plays = fetchall("""SELECT track_id, played_at, context_uri FROM plays WHERE user_id = ?
+                        AND context_uri LIKE ? AND played_at >= ?""",
+                     (uid, "spotify:playlist:%", rows[-1]["day"] if rows else "9999"))
+    reach = playlist_reach(props, plays)
+    for r in rows:
+        for p in (r["summary"] or {}).get("playlists", []):
+            rc = reach.get((p.get("spotify_id"), r["day"]))
+            if rc:
+                p["listen"] = {"heard": len(rc["heard"]), "reached": rc["reached"] + 1}
     return ok({"generations": rows, "proposals": stats, "adopted": adopted["n"]})
 
 
@@ -337,6 +350,10 @@ def track_detail(uid, tid):
                             "human": ("ctx:" + c) in (out["features"] or {})}
                            for c, r in ex["contexts"].items() if c not in CONTEXT_MERGE]
         out["reviewed"] = bool(t.get("reviewed"))
+        from engine.signals import PHASE_FR
+        out["listening"] = {"phase": PHASE_FR.get(t.get("phase") or "", ""), "loops": t.get("loops", 0),
+                            "musester": t.get("musester_plays", 0), "skips_21d": t.get("skips_21d", 0),
+                            "tired": (t.get("fatigue") or 0) >= 0.5}
         out["family_label"] = FAMILY_FR.get((t.get("f") or {}).get("family"), "")
         pr = catalog["priorities"]
         out["statuses"] = {"track": pr.get(("track", tid), "normal"),

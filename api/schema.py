@@ -259,6 +259,16 @@ INDEXES = [
 # Colonnes ajoutées après coup à des tables qui existent déjà en prod.
 COLUMNS = [
     ("tokens", "scope", "TEXT"),
+    # Écoutes détaillées (historique étendu importé ; l'API ne les donne pas)
+    ("plays", "ms_played", "INTEGER"),
+    ("plays", "skipped", "INTEGER"),
+    ("plays", "reason_start", "TEXT"),
+    ("plays", "reason_end", "TEXT"),
+    ("plays", "shuffle", "INTEGER"),
+    ("plays", "platform", "TEXT"),
+    ("plays", "source", "TEXT"),          # 'api' (défaut) ou 'export'
+    # Position du titre dans la playlist proposée (pour savoir s'il a été atteint)
+    ("proposals", "position", "INTEGER"),
 ]
 
 

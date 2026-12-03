@@ -22,6 +22,9 @@ DEFAULTS = {
         "subgenre":   0.35,  # même sous-genre que le reste de la playlist
         "language":   0.25,  # même langue chantée que la majorité de la playlist
         "length":     0.5,   # interludes très courts / morceaux très longs
+        "fatigue":    1.6,   # lassitude (écoutes + skips récents / tolérance du titre)
+        "momentum":   0.3,   # écouté de plus en plus ces 14 derniers jours
+        "revival":    0.3,   # revient en grâce après une longue absence
     },
     # part de la similarité sonore (vs famille) dans la cohérence de remplissage
     "sound_weight": 0.55,

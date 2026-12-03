@@ -108,11 +108,18 @@ def base_components(t: dict, catalog: dict, params: dict, discovery: float) -> d
     rep = min(2.0, t.get("proposals_decay", 0))
     recent = 1.0 if t.get("played_36h") else 0.0
     dq = (t.get("disc") or {}).get("quality", 0)
+    # Écoute en boucle et lectures depuis une playlist Musester : signaux
+    # positifs forts (aucun like nécessaire)
+    aff = min(1.0, aff + 0.15 * min(1.0, t.get("loops", 0) / 3) + 0.1 * min(1.0, t.get("musester_plays", 0) / 3))
+    if t.get("disc") and t.get("musester_plays"):
+        dq = min(1.0, dq + 0.25)
     if t.get("heard"):
         # Écouté souvent sans like : familier, mais pas un coup de cœur
         aff = max(aff, 0.35 * min(1.0, t.get("plays_n", 0) / 10))
     return {"affinity": aff, "wave": wave, "priority": prio, "freshness": fresh,
-            "repetition": rep, "recent_play": recent, "discovery_quality": dq}
+            "repetition": rep, "recent_play": recent, "discovery_quality": dq,
+            "fatigue": t.get("fatigue", 0.0), "momentum": max(0.0, t.get("momentum", 0.0)),
+            "revival": 1.0 if t.get("phase") == "revival" else 0.0}
 
 
 def base_score(c: dict, params: dict, discovery: float) -> float:
@@ -124,7 +131,12 @@ def base_score(c: dict, params: dict, discovery: float) -> float:
             + w["freshness"] * c["freshness"] * (0.5 + discovery)
             - w["repetition"] * c["repetition"] * (0.6 + 0.8 * discovery)
             - w["recent_play"] * c["recent_play"]
-            + w["discovery_quality"] * c["discovery_quality"])
+            + w["discovery_quality"] * c["discovery_quality"]
+            # Lassitude : rien sous le seuil, frein net au-delà ; redescend
+            # toute seule quand on arrête d'écouter le titre (rotation)
+            - w.get("fatigue", 1.6) * c.get("fatigue", 0)
+            + w.get("momentum", 0.3) * c.get("momentum", 0)
+            + w.get("revival", 0.3) * c.get("revival", 0))
 
 
 def preference_score(t: dict, intent: dict) -> float:
@@ -324,7 +336,7 @@ def _choose_theme(ctx, ctx_fits, tracks, intent, params, rng, vibe, used_themes)
     prefer_u = intent.get("universes") or []
     avoid_u = intent.get("avoid_universes") or []
     masses = {}
-    for fam in fams:
+    for fam in sorted(fams):  # ordre stable : même graine = même thème
         scored = []
         avail = 0
         for t, u in items:
@@ -734,7 +746,9 @@ def why(t: dict, must: bool = False, joker: bool = False) -> list:
         out.append("Déjà écouté, pas liké")
     # « Du moment » = top des 4 dernières semaines ou écouté ces 14 derniers
     # jours, pas le top de toujours
-    if t.get("top_short", 0) >= 0.4 or t.get("plays_14d", 0) >= 3:
+    if t.get("phase") == "revival":
+        out.append("Retour en grâce")
+    elif t.get("top_short", 0) >= 0.4 or t.get("plays_14d", 0) >= 3:
         out.append("Dans tes titres du moment")
     elif comp.get("affinity", 0) >= 0.45:
         out.append("Tu l'écoutes souvent")
