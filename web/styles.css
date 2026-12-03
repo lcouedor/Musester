@@ -691,3 +691,4 @@ details.card summary .n { margin-left: auto; color: var(--text-2); font: 500 13p
 #sheet.dragging { transition: none; }
 #sheet.snap { transition: transform 220ms var(--ease-out); }
 .btn.pv.wait { opacity: .4; }
+.chip.filter.off { opacity: .45; } .chip.filter.off.on { opacity: 1; }

@@ -13,6 +13,12 @@ Fonctionnement (piloté par l'app ouverte, qui appelle `tick` toutes les
 - 2 skips d'affilée → changement de direction : un genre voisin, ou un cran
   d'énergie en plus ou en moins ;
 - la file est complétée dès qu'il reste moins de 2 titres d'avance.
+À partir d'un titre : la radio suit le SON du titre (empreinte audio
+Essentia + caractéristiques + genre voisin), pas une catégorie. Le moment
+est facultatif (« D'après le titre ») ; s'il est choisi, il écarte seulement
+ce qui y est exclu. L'ancrage sur le titre de départ s'allège à mesure que tu
+écoutes (la radio suit aussi ce que tu gardes) ; deux skips d'affilée
+l'éloignent de ce que tu as passé.
 Si tu lances autre chose sur Spotify, la radio se met en veille (elle
 n'ajoute rien à la file tant que ce n'est pas l'un de ses titres qui joue).
 
@@ -29,9 +35,10 @@ import config
 from daily import rules as rules_mod
 from daily.edit import skipped_today
 from db import fetchone, fetchall, execute, executemany
-from engine.compose import compose_day, pick_replacement
+from engine import rules as R
+from engine.compose import compose_day, pick_replacement, _prepare_pool
 from engine.data import cached_catalog
-from engine.fit import context_fit
+from engine.fit import context_fit, sound_vec, sound_mean, sound_sim
 from engine.params import merged
 from engine.vocab import CONTEXTS, FAMILY_FR, family_similarity
 from services.auth import get_valid_token, get_scopes
@@ -89,7 +96,7 @@ def public(uid, st=None) -> dict:
     out = {"on": bool(st.get("on")), "missing_scopes": missing_scopes(uid)}
     if not st:
         return out
-    ids = [x for x in [st.get("current")] + st.get("ahead", []) if x]
+    ids = [x for x in [st.get("current"), st.get("seed")] + st.get("ahead", []) if x]
     meta = {}
     if ids:
         ph = ",".join("?" * len(ids))
@@ -97,7 +104,10 @@ def public(uid, st=None) -> dict:
             meta[r["id"]] = {"id": r["id"], "name": r["name"], "artists": jloads(r["artist_names"], []),
                              "cover": r["cover_url"]}
     out.update({
-        "context": st.get("context"), "context_label": CONTEXTS.get(st.get("context"), {}).get("label", ""),
+        "context": st.get("context"),
+        "context_label": CONTEXTS.get(st.get("context"), {}).get("label", "") if st.get("context")
+        else f"D'après « {st.get('seed_label') or 'ton titre'} »",
+        "seed": st.get("seed"), "seed_label": st.get("seed_label"), "seed_track": meta.get(st.get("seed")),
         "theme": st.get("theme"), "theme_label": FAMILY_FR.get(st.get("theme"), st.get("theme") or ""),
         "energy_shift": st.get("energy_shift", 0), "streak": st.get("streak", 0),
         "current": meta.get(st.get("current")), "ahead": [meta[x] for x in st.get("ahead", []) if x in meta],
@@ -116,9 +126,13 @@ def _intent(uid, st) -> dict:
 def _pick(uid, st, catalog, params, n) -> list:
     """n titres de plus, dans la continuité des derniers titres écoutés (hors
     skips) et du thème du moment."""
+    if st.get("seed"):
+        return _pick_similar(uid, st, catalog, params, n)
     tracks = catalog["tracks"]
     intent = _intent(uid, st)
-    recent = [t for t in (st.get("played", []) + st.get("ahead", []))[-8:] if t not in st.get("skipped", [])]
+    # Continuité : ce qui a été écouté, ce qui joue et ce qui est déjà prévu
+    seq = st.get("played", []) + [st.get("current")] + st.get("reserve", []) + st.get("ahead", [])
+    recent = [t for t in seq if t and t not in st.get("skipped", [])][-8:]
     excluded = set(st.get("played", [])) | set(st.get("ahead", [])) | set(st.get("skipped", [])) \
         | set(st.get("reserve", [])) | {st.get("current")} \
         | skipped_today(uid, local_today(params.get("tz") or "Europe/Paris"))
@@ -132,9 +146,68 @@ def _pick(uid, st, catalog, params, n) -> list:
     return [t for t in out if t in tracks]
 
 
+def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
+    """Radio à partir d'un titre : les titres qui SONNENT comme lui (et comme
+    ce que tu as gardé depuis), dans un genre voisin, pas deux fois le même
+    artiste de suite, loin de ce que tu viens de passer."""
+    tracks = catalog["tracks"]
+    seed = tracks.get(st["seed"])
+    if not seed or not seed.get("f"):
+        return []
+    ctx = st.get("context")
+    intent = _intent(uid, st)
+    rules = intent.get("rules") or []
+    pool = _prepare_pool(catalog, intent, params, st.get("discovery", 0.4))
+    ew = (params.get("audio") or {}).get("emb_weight", 0.5)
+    sv, sfam = sound_vec(seed), seed["f"].get("family")
+    skipped = st.get("skipped", [])
+    seq = [t for t in st.get("played", []) + [st.get("current")] + st.get("reserve", []) + st.get("ahead", []) if t]
+    kept = [t for t in seq if t not in skipped and t in tracks and tracks[t].get("f")][-5:]
+    rec = sound_mean([sound_vec(tracks[t]) for t in kept]) if kept else None
+    sk_vecs = [sound_vec(tracks[t]) for t in skipped[-4:] if t in tracks and tracks[t].get("f")]
+    # Le titre de départ pèse de moins en moins : la radio suit ce que tu gardes
+    w_seed = max(0.35, 0.8 - 0.05 * len(st.get("played", [])))
+    drift = st.get("drift", 0)
+    excluded = set(seq) | set(skipped) | {seed["id"]} | skipped_today(uid, local_today(params.get("tz") or "Europe/Paris"))
+    rng = random.Random(rng_seed if rng_seed is not None else int(time.time()) + len(seq))
+    out = []
+    for _ in range(n):
+        last_arts = {a for t in (seq + out)[-3:] if t in tracks for a in (tracks[t].get("artist_ids") or [])}
+        best = []
+        for t in pool:
+            tid = t["id"]
+            if tid in excluded or tid in out or any(a in last_arts for a in (t.get("artist_ids") or [])):
+                continue
+            fit = 1.0
+            if ctx:
+                if R.blocks(t, ctx, rules):
+                    continue
+                fit = context_fit(t["f"], ctx, st.get("energy_shift", 0))[0]
+                if fit <= 0:
+                    continue  # exclu de ce moment
+            s_seed = sound_sim(t["_vec"], sv, ew)
+            s = w_seed * s_seed + (1 - w_seed) * (sound_sim(t["_vec"], rec, ew) if rec else s_seed)
+            fam = family_similarity(sfam, t["f"].get("family"))
+            rep = max([sound_sim(t["_vec"], v, ew) for v in sk_vecs] or [0])
+            u = (3.0 * s + 0.8 * fam + 0.35 * t["_base"] + (0.3 * fit if ctx else 0)
+                 - (1.5 + drift) * max(0.0, rep - 0.75) + rng.gauss(0, 0.05))
+            best.append((u, tid))
+        if not best:
+            break
+        best.sort(reverse=True)
+        # Un peu de variété : tirage parmi les 4 meilleurs, pondéré
+        top = best[:4]
+        tid = rng.choices([t for _, t in top], weights=[4, 3, 2, 1][:len(top)])[0]
+        out.append(tid)
+    return out
+
+
 def _turn(uid, st, catalog, params) -> str:
     """Changer de direction : un genre voisin encore jamais essayé dans cette
     session, sinon un cran d'énergie. → description du virage."""
+    if st.get("seed"):
+        st["drift"] = st.get("drift", 0) + 1
+        return "je m'éloigne de ce que tu as passé"
     tracks = catalog["tracks"]
     ctx, cur = st["context"], st.get("theme") or "pop"
     tried = set(st.get("tried", [])) | {cur}
@@ -169,7 +242,7 @@ def _record(uid, st, tids, day):
     pos0 = len(st.get("played", [])) + len(st.get("ahead", []))
     executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category, position, context)
                    VALUES (?, ?, ?, ?, ?, 'radio', ?, ?) ON CONFLICT DO NOTHING""",
-                [(uid, st.get("playlist") or "radio", t, day, now_iso(), pos0 + i, st["context"])
+                [(uid, st.get("playlist") or "radio", t, day, now_iso(), pos0 + i, st.get("context") or "radio")
                  for i, t in enumerate(tids)])
 
 
@@ -193,8 +266,11 @@ def _slot(uid, sp) -> str:
 
 
 def start(uid: str, context: str, seed_track: str = None, sp=None) -> dict:
-    if context not in CONTEXTS:
+    context = context or None
+    if context and context not in CONTEXTS:
         raise RadioError("Contexte inconnu")
+    if not context and not seed_track:
+        raise RadioError("Choisis un moment")
     if missing_scopes(uid):
         raise RadioError("Reconnecte Spotify pour autoriser le mode radio (lecture et file d'attente).")
     params = merged(settings_get(uid).get("engine"))
@@ -202,17 +278,27 @@ def start(uid: str, context: str, seed_track: str = None, sp=None) -> dict:
     sp = sp or Spotify(get_valid_token(uid))
     catalog = cached_catalog(uid, params)
     with _lock(uid):
-        intent = {"contexts": [context], "discovery": 0.4, "vibe": "auto", "rules": rules_mod.active(uid)}
-        if seed_track and seed_track in catalog["tracks"] and catalog["tracks"][seed_track].get("f"):
-            intent["seed"] = {"kind": "track", "id": seed_track}
-        plan = compose_day(catalog, intent, params, seed=int(time.time()),
-                           banned={"*": skipped_today(uid, day)})[0]
-        if not plan["tracks"]:
-            raise RadioError("Aucun titre ne convient à ce moment pour l'instant.")
-        first = plan["tracks"][:START_TRACKS]
-        st = {"on": True, "context": context, "theme": plan["theme"], "energy_shift": 0, "discovery": 0.4,
+        seed = catalog["tracks"].get(seed_track) if seed_track else None
+        if seed and seed.get("f"):
+            # À partir d'un titre : lui d'abord, puis ceux qui sonnent comme lui
+            st0 = {"seed": seed["id"], "context": context, "current": seed["id"], "played": [], "ahead": [],
+                   "reserve": [], "skipped": []}
+            first = [seed["id"]] + _pick_similar(uid, st0, catalog, params, START_TRACKS - 1)
+            theme = seed["f"].get("family") or "pop"
+        else:
+            if seed_track:
+                raise RadioError("Ce titre n'est pas encore classé : choisis un moment.")
+            intent = {"contexts": [context], "discovery": 0.4, "vibe": "auto", "rules": rules_mod.active(uid)}
+            plan = compose_day(catalog, intent, params, seed=int(time.time()),
+                               banned={"*": skipped_today(uid, day)})[0]
+            if not plan["tracks"]:
+                raise RadioError("Aucun titre ne convient à ce moment pour l'instant.")
+            first, theme = plan["tracks"][:START_TRACKS], plan["theme"]
+        st = {"on": True, "context": context, "theme": theme, "energy_shift": 0, "discovery": 0.4,
+              "seed": seed["id"] if seed and seed.get("f") else None, "seed_label": seed["name"] if seed else None,
+              "drift": 0,
               "started_at": now_iso(), "played": [], "ahead": [], "reserve": list(first[1:]), "current": first[0],
-              "skipped": [], "streak": 0, "turns": [], "tried": [plan["theme"]], "day": day,
+              "skipped": [], "streak": 0, "turns": [], "tried": [theme], "day": day,
               "last": {"id": first[0], "progress": 0, "ts": time.time(), "duration": _dur(catalog, first[0])}}
         try:
             sid = _slot(uid, sp)

@@ -477,6 +477,38 @@ def test_radio_keeps_a_small_lead_detects_skips_and_turns(env, monkeypatch):
     assert not radio.stop("u1")["on"]
 
 
+def test_radio_from_a_track_follows_its_sound(env, monkeypatch):
+    """À partir d'un titre, sans moment : lui d'abord, puis des titres qui
+    sonnent comme lui (même genre ici), jamais le même artiste deux fois de
+    suite ; deux skips → la radio s'éloigne de ce qui a été passé."""
+    from daily import radio
+    from engine.data import load_catalog
+    from engine.params import merged
+    monkeypatch.setattr(radio, "get_valid_token", lambda uid: "tok")
+    monkeypatch.setattr(radio, "missing_scopes", lambda uid: [])
+    FakePlayer.queue = []
+    sp = FakePlayer()
+    st = radio.start("u1", None, seed_track="rock1", sp=sp)
+    assert st["on"] and st["current"]["id"] == "rock1" and st["context"] is None
+    assert "rock1" in st["context_label"] or "D'après" in st["context_label"]
+    T = load_catalog("u1", merged())["tracks"]
+    order = ["rock1"] + FakePlayer.queue
+    fams = [T[t]["f"]["family"] for t in FakePlayer.queue]
+    assert fams.count(T["rock1"]["f"]["family"]) >= 2
+    arts = [tuple(T[t]["artist_ids"]) for t in order]
+    assert all(a != b for a, b in zip(arts, arts[1:]))
+    t0 = 2_000_000.0
+    radio.tick("u1", sp=sp, now=t0)
+    for k in range(2):
+        base = t0 + 100 * (k + 1)
+        FakePlayer.progress = 15000
+        radio.tick("u1", sp=sp, now=base)
+        FakePlayer.next_track(progress=2000)
+        s = radio.tick("u1", sp=sp, now=base + 5)
+    assert s["turns"] and radio._state("u1")["drift"] == 1
+    assert len(FakePlayer.queue) >= radio.LEAD_MIN
+
+
 def test_radio_skips_feed_fatigue(env):
     from engine.data import load_catalog
     from engine.params import merged

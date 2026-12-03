@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.10.1'
+const VERSION = '5.11.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -463,7 +463,10 @@ function radioCard() {
 
 async function openRadio(seed = null) {
   if (!S.radio) { try { S.radio = await api('/api/radio') } catch (e) { toast(e.message, true); return } }
+  if (seed && typeof seed.ex === 'string') seed.ex = JSON.parse(seed.ex || '[]')
   S.radioSeed = seed
+  // À partir d'un titre : par défaut, la radio suit le titre, pas un moment
+  if (seed) S.radioCtx = ''
   S.radioOpen = true
   drawRadio()
 }
@@ -478,12 +481,15 @@ function drawRadio() {
       <button class="btn primary block" style="margin-top:16px" onclick="login()">Reconnecter Spotify</button>`
   } else if (!r.on) {
     const g = S.status?.generation?.summary?.intent?.contexts?.[0]
-    S.radioCtx = S.radioCtx || (RADIO_CTX.includes(g) ? g : 'chill')
+    const sd = S.radioSeed
+    if (!sd && !S.radioCtx) S.radioCtx = RADIO_CTX.includes(g) ? g : 'chill'
     ctx = S.radioCtx
-    body = `<p class="small muted">Lance la lecture, je choisis la suite au fil de l'eau : si tu passes deux titres d'affilée, je change de direction (genre voisin ou autre énergie). Les titres passés comptent comme des skips.</p>
-      ${S.radioSeed ? `<div class="info">${ic('wand')}<span>À partir de « ${esc(S.radioSeed.label)} »</span></div>` : ''}
-      <div class="label" style="margin:18px 0 8px">Pour quel moment ?</div>
-      <div class="filters">${RADIO_CTX.map(c => `<button class="chip filter ${S.radioCtx === c ? 'on' : ''}" onclick="S.radioCtx='${c}';drawRadio()"><span class="dot" style="background:var(--ctx-${CTX_KEY[c]})"></span>${esc(CTX_FR[c] || c)}</button>`).join('')}</div>
+    const ex = sd?.ex || []
+    const chips = (sd ? [['', "D'après le titre"]] : []).concat(RADIO_CTX.map(c => [c, CTX_FR[c] || c]))
+    body = `<p class="small muted">${sd ? `Je pars de « ${esc(sd.label)} » et je choisis des titres qui <b>sonnent</b> comme lui (écoute audio, genre voisin), puis comme ceux que tu gardes. Deux titres passés d'affilée et je m'en éloigne.` : "Lance la lecture, je choisis la suite au fil de l'eau : si tu passes deux titres d'affilée, je change de direction (genre voisin ou autre énergie). Les titres passés comptent comme des skips."}</p>
+      <div class="label" style="margin:18px 0 8px">${sd ? 'Limiter à un moment ? (facultatif)' : 'Pour quel moment ?'}</div>
+      <div class="filters">${chips.map(([c, l]) => `<button class="chip filter ${S.radioCtx === c ? 'on' : ''} ${ex.includes(c) ? 'off' : ''}" onclick="S.radioCtx='${c}';drawRadio()">${c ? `<span class="dot" style="background:var(--ctx-${CTX_KEY[c]})"></span>` : ic('radio')}${esc(l)}</button>`).join('')}</div>
+      ${sd && ctx && ex.includes(ctx) ? `<div class="warn">« ${esc(sd.label)} » est exclu de « ${esc(CTX_FR[ctx])} » : la radio ne pourra pas rester dans son style. Choisis plutôt « D'après le titre ».</div>` : ''}
       <p class="small muted" style="margin-top:14px">Spotify doit être ouvert sur un de tes appareils (Premium).</p>
       <button class="btn primary block" style="margin-top:12px" id="radio-go" onclick="radioStart()">${ic('play')}Démarrer la radio</button>`
   } else {
@@ -496,15 +502,19 @@ function drawRadio() {
       <div class="row" style="margin-top:16px;gap:10px"><a class="btn grow primary" href="https://open.spotify.com/playlist/${r.playlist}" target="_blank" rel="noopener">${ic('play')}Spotify</a><button class="btn grow outline" onclick="radioStop()">Arrêter</button></div>
       <p class="small muted" style="margin-top:12px">Garde l'app ouverte (même en arrière-plan quelques minutes) : c'est elle qui me réveille pour choisir la suite. Arrêter la radio ne coupe pas la musique.</p>`
   }
-  openSheet(`<div class="th">${mcover(ctx, '', 'style="width:72px;height:72px"').replace('style="', 'style="width:72px;height:72px;')}
-      <div class="grow"><div class="label">${r.on ? 'Radio allumée' : 'Mode radio'}</div><h3 style="margin:4px 0 0">${esc(r.on ? (r.context_label || CTX_FR[ctx] || 'Radio') : 'Je choisis la suite')}</h3></div></div>${body}`, ctxTint(ctx))
+  const sc = r.on ? r.seed_track : S.radioSeed
+  const art = !ctx && sc?.cover ? `<img src="${esc(sc.cover)}" alt="" style="width:72px;height:72px;border-radius:var(--r-cover);object-fit:cover;flex:none">`
+    : mcover(ctx || 'social', '', '').replace('style="', 'style="width:72px;height:72px;')
+  const title = r.on ? (r.context_label || CTX_FR[ctx] || 'Radio') : (S.radioSeed ? `D'après « ${S.radioSeed.label} »` : 'Je choisis la suite')
+  openSheet(`<div class="th">${art}
+      <div class="grow"><div class="label">${r.on ? 'Radio allumée' : 'Mode radio'}</div><h3 style="margin:4px 0 0">${esc(title)}</h3></div></div>${body}`, ctx ? ctxTint(ctx) : null)
   $('sheet').dataset.radio = '1'
 }
 
 async function radioStart() {
   const go = $('radio-go'); if (go) { go.disabled = true; go.innerHTML = '<span class="spinner"></span>Je lance…' }
   try {
-    S.radio = await api('/api/radio/start', { method: 'POST', body: { context: S.radioCtx, seed: S.radioSeed?.id } })
+    S.radio = await api('/api/radio/start', { method: 'POST', body: { context: S.radioCtx || null, seed: S.radioSeed?.id } })
     S.radioSeed = null
     radioLoop(); updateRadioPill(); drawRadio()
     if (S.screen === 'today' && !S.inQuestions && !S.genJob) renderToday()
@@ -950,7 +960,7 @@ function drawTrack(keepScroll = true) {
   const tab = S.trackTab || 'ctx'
   if (t.audio) loadPreviews([id])
   const more = S.moreOpen ? `<div class="t-more">
-      ${t.features ? `<button class="btn block" onclick="openRadio({id:'${id}',label:${jsAttr(t.name)}})">${ic('radio')}Radio à partir de ce titre</button>` : ''}
+      ${t.features ? `<button class="btn block" onclick="openRadio({id:'${id}',label:${jsAttr(t.name)},cover:${jsAttr(t.cover || '')},ex:${jsAttr(JSON.stringify((t.contexts || []).filter(c => c.level === 'no').map(c => c.id)))}})">${ic('radio')}Radio à partir de ce titre</button>` : ''}
       ${t.features ? `<button class="btn block" onclick="seedPlaylist('${id}',${jsAttr(t.name + ' — ' + (t.artists[0] || ''))})">${ic('wand')}Une playlist du jour à partir de ce titre</button>` : ''}
       ${t.audio ? pvButton(id, 'btn block pv', "Écouter l'extrait (30 s)") : ''}
     </div>` : ''
