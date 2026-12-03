@@ -216,7 +216,7 @@ TABLES = [
         day         TEXT NOT NULL,
         proposed_at TEXT NOT NULL,
         category    TEXT,
-        PRIMARY KEY (user_id, playlist_id, track_id)
+        PRIMARY KEY (user_id, playlist_id, track_id, day)
     )""",
     """CREATE TABLE IF NOT EXISTS daily_questions (
         user_id    TEXT NOT NULL,
@@ -277,4 +277,32 @@ def init_schema():
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
         except Exception:
             pass  # colonne déjà présente (SQLite)
+    _migrate_proposals_pk()
     logger.info("Schéma prêt")
+
+
+def _migrate_proposals_pk():
+    """5.4 : les playlists sont des emplacements réutilisés chaque jour → la
+    clé des propositions inclut le jour (sinon un titre reproposé dans le
+    même emplacement effacerait l'historique de la première fois)."""
+    try:
+        with db_conn() as conn:
+            if DATABASE_URL:
+                cols = [r["attname"] for r in conn.execute("""
+                    SELECT a.attname FROM pg_index i
+                    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+                    WHERE i.indrelid = 'proposals'::regclass AND i.indisprimary""").fetchall()]
+                if "day" not in cols:
+                    conn.execute("ALTER TABLE proposals DROP CONSTRAINT proposals_pkey")
+                    conn.execute("ALTER TABLE proposals ADD PRIMARY KEY (user_id, playlist_id, track_id, day)")
+                    logger.info("proposals: clé primaire migrée (avec le jour)")
+            else:
+                info = conn.execute("PRAGMA table_info(proposals)").fetchall()
+                if not any(r["name"] == "day" and r["pk"] for r in info):
+                    conn.execute("ALTER TABLE proposals RENAME TO proposals_old")
+                    conn.execute(next(t for t in TABLES if "TABLE IF NOT EXISTS proposals" in t))
+                    conn.execute("INSERT INTO proposals SELECT * FROM proposals_old")
+                    conn.execute("DROP TABLE proposals_old")
+                    conn.execute(INDEXES[1])
+    except Exception:
+        logger.exception("migration proposals ignorée")

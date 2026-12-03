@@ -100,12 +100,16 @@ web/             front mobile-first, vanilla JS
 
 **Extension d'une correction** : après une correction sur une fiche (genre, caractéristique, contexte), l'app propose de l'appliquer aux autres titres likés de l'album ou de l'artiste, avec une liste à cocher. Ces corrections restent humaines et ne sont jamais écrasées par l'IA.
 
-## 5. Rétention et playlists gérées
+## 5. Emplacements Spotify (« slots »)
 
 - Propriété établie **uniquement** par la table `managed_playlists`. Le nom Spotify n'est jamais une preuve.
-- Nettoyage **uniquement** au moment d'une génération. On conserve les salves de J, J-1 et J-2, et **dans tous les cas les deux dernières salves précédentes**. Après 4 jours sans générer, rien n'est supprimé d'un coup.
-- Une playlist du jour qui n'est plus justifiée par de nouvelles réponses est supprimée (elle t'appartient et date du jour). Une playlist supprimée à la main dans Spotify est recréée à la régénération suivante.
-- Ces règles sont testées dans `tests/test_engine.py` et `tests/test_flow.py`.
+- L'app possède un nombre fixe de playlists Spotify (`slots`, 5 par défaut, au moins `max_playlists`). Chaque jour, celles dont on a besoin sont **renommées et remplies** (« Travail calme — 03/12/2026 »). Un contexte retrouve l'emplacement qu'il occupait la dernière fois : la playlist reste au même endroit, et le téléchargement hors ligne est conservé. Les emplacements inutiles sont **vidés et renommés** « Musester · libre », jamais supprimés.
+- Logique pure dans `engine/slots.py` (`assign_slots`), testée dans `tests/test_engine.py` et `tests/test_flow.py`.
+- Transition : les anciennes playlists quotidiennes servent d'emplacements. Celles au-delà de la capacité sont supprimées **une seule fois**, à la première génération.
+- Une playlist supprimée à la main dans Spotify est recréée à la génération suivante.
+- L'historique par jour vient des générations (`generations.summary`). La clé des propositions inclut le jour (migration automatique), pour que la réutilisation d'un emplacement n'efface pas l'historique de répétition.
+
+**Longueur** : au moins `min_tracks` (30) titres, dans la limite de 1,6 × la durée visée. Remplissage en deux passes : d'abord le thème strict (titres likés et découvertes cohérentes), ensuite seulement un plancher de cohérence assoupli pour compléter. Chaque playlist garde un diagnostic (`diag` dans `explain` : titres compatibles avec le contexte, cohérents avec le thème, likés ou découvertes, plafonnés par artiste, complétés en souplesse). Une playlist trop courte l'explique avec ces chiffres.
 
 ## 6. Capacités réelles des API (vérifiées le 02/12/2026)
 

@@ -35,6 +35,8 @@ DEFAULTS = {
     "coherence_floor": 0.5,     # en dessous : morceau hors-thème, exclu
     "coherence_relaxed": 0.4,   # plancher si le thème strict ne remplit pas la durée minimale
     "min_minutes": 45,
+    "min_tracks": 30,           # au moins ~30 titres (dans la limite de 1,6 × la durée visée)
+    "slots": 5,                 # emplacements Spotify fixes (≥ max_playlists)
     # « Jokers » : titres que tu aimes mais qui ne rentrent dans aucune case
     # (genre rare, inclassable). Glissés de temps en temps s'ils collent au
     # contexte et au son de la playlist. Par heure de playlist ; 0 = jamais.

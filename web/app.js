@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.3.0'
+const VERSION = '5.4.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -285,7 +285,6 @@ async function loadHome(generated) {
   parts.push(shelf('Tes playlists permanentes', 'bookmark',
     [...h.permanents.map(p => `<button class="tile" onclick="go('perm');setTimeout(()=>showPermanent('${p.id}'),50)">${mosaic(p.covers, 'tile-m')}<span class="t">${esc(p.name)}</span><span class="s">${p.count} titres</span></button>`),
       `<button class="tile new" onclick="go('perm')"><div class="ph">${ic('plus')}</div><span class="t">Nouvelle</span><span class="s">à partir d'une envie</span></button>`]))
-  parts.push(shelf('Les jours précédents', 'calendar', h.earlier.map(p => `<a class="tile" href="https://open.spotify.com/playlist/${p.spotify_id}" target="_blank" rel="noopener">${mosaic(p.covers, 'tile-m')}<span class="t">${esc(p.name)}</span><span class="s">${dateFr(p.day, { weekday: 'long' })} · ${p.minutes} min</span></a>`)))
   parts.push(shelf('Tu écoutes en ce moment', 'headphones', h.recent_plays.map(t => trackTile(t))))
   parts.push(shelf('Tes derniers likes', 'heart', h.recent_likes.map(t => trackTile(t, ago(t.at)))))
   box.innerHTML = parts.join('')
@@ -972,28 +971,29 @@ async function deletePermanent(id) {
 }
 
 // ── historique ───────────────────────────────────────────────────────────
-const STATUS_PL = { active: '', expired: 'supprimée', replaced: 'remplacée', gone: 'supprimée dans Spotify' }
-
 async function renderHistory() {
   const el = $('screen-history')
   el.innerHTML = '<h2>Historique</h2><div class="row"><span class="spinner"></span></div>'
-  let h, pls
-  try { [h, pls] = await Promise.all([api('/api/history'), api('/api/playlists')]) } catch (e) { el.innerHTML = `<h2>Historique</h2><p class="err">${esc(e.message)}</p>`; return }
+  let h
+  try { h = await api('/api/history') } catch (e) { el.innerHTML = `<h2>Historique</h2><p class="err">${esc(e.message)}</p>`; return }
   const heard = h.proposals?.proposed ? Math.round(100 * (h.proposals.heard || 0) / h.proposals.proposed) : 0
+  // Une entrée par jour : la dernière génération du jour (les régénérations la remplacent)
   const byDay = {}
-  pls.forEach(p => { (byDay[p.day] = byDay[p.day] || []).push(p) })
+  h.generations.forEach(g => { if (!byDay[g.day] && g.summary?.playlists?.length) byDay[g.day] = g })
+  const todayStr = today()
   el.innerHTML = `<h2>Historique</h2>
     <div class="stats">
       <div class="stat">${ic('list')}<b>${h.proposals?.proposed || 0}</b><span>titres proposés</span></div>
       <div class="stat">${ic('headphones')}<b>${heard} %</b><span>écoutés ensuite</span></div>
       <div class="stat">${ic('heart')}<b>${h.adopted}</b><span>découvertes likées</span></div>
     </div>
-    ${Object.entries(byDay).map(([day, ps]) => `<h3 style="text-transform:capitalize">${dateFr(day, { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
-      <div class="card" style="padding:4px 14px">${ps.map(p => `<div class="track" ${p.status === 'active' ? `onclick="window.open('https://open.spotify.com/playlist/${p.spotify_id}','_blank')"` : ''}>
-        ${mosaic(p.covers)}
+    <p class="small muted">Musester réutilise toujours les mêmes playlists dans Spotify : celles d'un jour passé ont depuis été remplies à nouveau.</p>
+    ${Object.entries(byDay).sort((x, y) => y[0].localeCompare(x[0])).map(([day, g]) => `<h3 style="text-transform:capitalize">${dateFr(day, { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
+      <div class="card" style="padding:4px 14px">${g.summary.playlists.map(p => `<div class="track" ${day === todayStr ? `onclick="window.open('https://open.spotify.com/playlist/${p.spotify_id}','_blank')"` : ''}>
+        <div class="cover">${ic('list')}</div>
         <div class="grow"><div class="tt">${esc(p.name.split(' — ')[0])}</div>
-        <div class="ta">${mins(p.duration_ms)} min · ${p.count} titres${STATUS_PL[p.status] ? ' · ' + STATUS_PL[p.status] : ''}</div></div>
-        ${p.status === 'active' ? `<span class="chev">${ic('play')}</span>` : ''}</div>`).join('')}</div>`).join('') || `<div class="empty">${ic('calendar', 'big')}Rien encore.</div>`}`
+        <div class="ta">${p.minutes} min · ${p.tracks} titres${g.mode === 'auto' ? ' · mode confiance' : ''}</div></div>
+        ${day === todayStr ? `<span class="chev">${ic('play')}</span>` : ''}</div>`).join('')}</div>`).join('') || `<div class="empty">${ic('calendar', 'big')}Rien encore.</div>`}`
 }
 
 // ── réglages ─────────────────────────────────────────────────────────────

@@ -255,7 +255,7 @@ def _track_meta(ids: list) -> dict:
 @auth
 def history(uid):
     rows = fetchall("""SELECT id, day, mode, status, attempt, created_at, summary, answers FROM generations
-                       WHERE user_id = ? ORDER BY created_at DESC LIMIT 40""", (uid,))
+                       WHERE user_id = ? ORDER BY created_at DESC LIMIT 120""", (uid,))
     for r in rows:
         r["summary"] = jloads(r["summary"])
         r["answers"] = jloads(r["answers"])
@@ -556,9 +556,6 @@ def home(uid):
                         ORDER BY at DESC LIMIT 12""", (uid,))
     likes = fetchall("""SELECT track_id, added_at FROM library WHERE user_id = ? AND removed_at IS NULL
                         ORDER BY added_at DESC LIMIT 12""", (uid,))
-    earlier = fetchall("""SELECT spotify_id, day, name, duration_ms, track_ids FROM managed_playlists
-                          WHERE user_id = ? AND status = 'active' AND day < ? ORDER BY day DESC, created_at LIMIT 8""",
-                       (uid, day))
     perms = fetchall("""SELECT id, spotify_id, name, track_ids FROM permanent_playlists WHERE user_id = ?
                         AND status = 'active' ORDER BY updated_at DESC LIMIT 10""", (uid,))
     todays = fetchall("""SELECT track_ids, name FROM managed_playlists WHERE user_id = ? AND day = ? AND status = 'active'""",
@@ -570,16 +567,13 @@ def home(uid):
             if t not in liked and t not in [d[0] for d in disc_today]:
                 disc_today.append((t, p["name"].split(" — ")[0]))
     ids = [r["track_id"] for r in plays] + [r["track_id"] for r in likes] + [d[0] for d in disc_today[:12]]
-    cover_ids = [t for p in earlier + perms for t in jloads(p["track_ids"], [])[:8]]
+    cover_ids = [t for p in perms for t in jloads(p["track_ids"], [])[:8]]
     meta = _track_meta(list(set(ids + cover_ids)))
     reviewed = fetchone("SELECT COUNT(*) AS n FROM track_reviews WHERE user_id = ?", (uid,))
     return ok({
         "recent_plays": [meta[r["track_id"]] | {"at": r["at"]} for r in plays if r["track_id"] in meta],
         "recent_likes": [meta[r["track_id"]] | {"at": r["added_at"]} for r in likes if r["track_id"] in meta],
         "discoveries": [meta[t] | {"playlist": n} for t, n in disc_today[:12] if t in meta],
-        "earlier": [{"spotify_id": p["spotify_id"], "day": p["day"], "name": p["name"].split(" — ")[0],
-                     "minutes": round((p["duration_ms"] or 0) / 60000),
-                     "covers": _covers(jloads(p["track_ids"], []), meta)} for p in earlier],
         "permanents": [{"id": p["id"], "spotify_id": p["spotify_id"], "name": p["name"],
                         "count": len(jloads(p["track_ids"], [])), "covers": _covers(jloads(p["track_ids"], []), meta)}
                        for p in perms],

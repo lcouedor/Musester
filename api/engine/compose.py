@@ -421,19 +421,21 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         art_cap = min(art_cap, rule_cap)
     familiarity = 1 - discovery
 
-    # Plancher de cohérence strict ; assoupli seulement si le thème strict ne
-    # suffit pas à atteindre la durée minimale.
+    # Cohérence d'abord : on remplit avec le thème strict (titres likés ET
+    # découvertes cohérentes), et on n'assouplit le plancher qu'ensuite, pour
+    # compléter si la playlist reste trop courte.
     cohs = {tid: theme_coherence(tracks[tid]["f"], theme) for tid in ctx_fits}
     floor = params["coherence_floor"]
-    strict_ms = sum(tracks[tid]["duration_ms"] or 200000 for tid, c in cohs.items() if c >= floor)
-    if strict_ms < min_ms * 1.3:
-        floor = params.get("coherence_relaxed", floor)
-    cands = {}
+    relaxed_floor = min(floor, params.get("coherence_relaxed", floor))
+    min_tracks = params.get("min_tracks", 30)
+    cands, strict = {}, set()
     for tid, fit in ctx_fits.items():
         t = tracks[tid]
         coh = cohs[tid]
-        if coh < floor:
+        if coh < relaxed_floor:
             continue
+        if coh >= floor:
+            strict.add(tid)
         static = (_ctx_utility(t, fit, w, vibe, ctx, rules) + rng.gauss(0, w["noise"])
                   - w.get("length", 0.5) * length_penalty(t, ctx, params))
         cands[tid] = (static, fit, coh)
@@ -485,8 +487,11 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         n_jokers = max(1, round(params["wildcards_per_hour"] * target_ms / 3600000))
     reserve = n_jokers * 210000
 
-    def fill_until(limit):
-        while dur < limit:
+    capped = set()
+
+    def fill_until(limit, relaxed=False):
+        # Durée visée ET nombre minimal de titres (sans dépasser 1,6 × la durée)
+        while dur < limit or (len(selected) < min_tracks and dur < limit * 1.6):
             best, best_u = None, -1e9
             n = len(selected)
             n_lang = sum(lang_n.values())
@@ -494,12 +499,13 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             if not dom_lang or n_lang < 4 or lang_n[dom_lang] / n_lang < 0.6:
                 dom_lang = None
             for tid, (static, fit, coh) in cands.items():
-                if tid in explain:
+                if tid in explain or (not relaxed and tid not in strict):
                     continue
                 t = tracks[tid]
                 arts = t.get("artist_ids") or []
                 a_n = max([art_n.get(a, 0) for a in arts] or [0])
                 if a_n >= art_cap:
+                    capped.add(tid)
                     continue
                 u = static
                 sim = sound_similarity(t["_vec"], centroid) if centroid else 0.7
@@ -530,18 +536,27 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         _jokers(n_jokers, ctx_fits, cands, tracks, explain, centroid, day_used, art_n, art_cap,
                 params, rng, fam_n or {}, add, theme, ctx)
     fill_until(target_ms)
+    n_strict = len(selected)
+    if dur < target_ms or len(selected) < min_tracks:
+        fill_until(target_ms, relaxed=True)
 
+    # Diagnostic : d'où vient un éventuel manque
+    diag = {"fit_ok": len(ctx_fits), "coherent": len(strict), "relaxed_pool": len(cands) - len(strict),
+            "relaxed_used": len(selected) - n_strict, "artist_capped": len(capped - set(selected)),
+            "liked_ok": sum(1 for t in strict if tracks[t].get("liked")),
+            "disc_ok": sum(1 for t in strict if not tracks[t].get("liked"))}
     warnings = []
-    if dur < min_ms:
-        warnings.append(f"Seulement {round(dur / 60000)} min de morceaux compatibles et cohérents "
-                        f"— playlist plus courte plutôt que forcée.")
+    if dur < min_ms or len(selected) < min_tracks * 0.66:
+        warnings.append(f"Seulement {len(selected)} titres ({round(dur / 60000)} min) : {diag['fit_ok']} titres "
+                        f"conviennent à ce moment, dont {diag['coherent']} dans le style de la playlist "
+                        f"— plus courte plutôt que forcée.")
     ordered = _order(ctx, selected, tracks, rng)
     mix = {c: 0 for c in CATEGORIES}
     for tid in ordered:
         mix[tracks[tid]["_cat"]] += 1
     return {"context": ctx, "theme": theme, "tracks": ordered, "explain": explain,
             "families": family_mix(ordered, tracks),
-            "duration_ms": dur, "warnings": warnings, "mix": mix, "targets":
+            "duration_ms": dur, "warnings": warnings, "diag": diag, "mix": mix, "targets":
             {k: round(v, 2) for k, v in targets.items()}, "theme_masses": plan["masses"],
             "pool_size": len(cands)}
 

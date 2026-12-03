@@ -108,27 +108,42 @@ def test_generate_regenerate_and_retention(env):
     row = db.fetchone("SELECT regen_count FROM managed_playlists WHERE spotify_id = ?", (focus_id,))
     assert row["regen_count"] == 1
 
-    # Régénération complète avec d'autres réponses : focus réutilisée, drive supprimée, workout créée
+    # Régénération complète avec d'autres réponses : focus garde sa place,
+    # workout reprend l'emplacement de drive (rien de créé ni supprimé)
     s3 = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["focus", "workout"], "discovery": "explore"})
-    assert FakeSpotify.created == 3
+    assert FakeSpotify.created == 2 and not FakeSpotify.deleted
     assert any(p["spotify_id"] == focus_id for p in s3["playlists"])
-    assert len(s3["removed"]) == 1 and len(FakeSpotify.deleted) == 1
 
-    # Jours suivants : rétention 3 jours
-    for day in ("2026-12-02", "2026-12-03"):
-        gen.run(FakeJob(), "u1", day, "guided", {"contexts": ["focus"], "discovery": "balanced"})
-    assert len(FakeSpotify.deleted) == 1  # 01/12 toujours conservé le 03/12
-    s5 = gen.run(FakeJob(), "u1", "2026-12-04", "guided", {"contexts": ["focus"], "discovery": "balanced"})
-    assert len(s5["expired"]) == 2  # la salve du 01/12 (2 playlists) part le 04/12
-
-    # Interruption : rien jusqu'au 10/12 → les deux dernières salves (03 et 04) restent
-    s6 = gen.run(FakeJob(), "u1", "2026-12-10", "guided", {"contexts": ["focus"], "discovery": "balanced"})
-    expired_days = {n.split("— ")[1] for n in s6["expired"]}
-    assert expired_days == {"02/12/2026"}
+    # Jours suivants : mêmes emplacements, jamais de suppression
+    for day in ("2026-12-02", "2026-12-03", "2026-12-04"):
+        s4 = gen.run(FakeJob(), "u1", day, "guided", {"contexts": ["focus"], "discovery": "balanced"})
+        assert s4["playlists"][0]["spotify_id"] == focus_id  # toujours au même endroit
+    assert FakeSpotify.created == 2 and not FakeSpotify.deleted
+    free = [p for p in FakeSpotify.playlists.values() if p["name"] == "Musester · libre"]
+    assert len(free) == 1 and free[0]["items"] == []  # l'emplacement inutile est vidé, pas supprimé
+    # Un nouveau contexte reprend l'emplacement libre
+    s5 = gen.run(FakeJob(), "u1", "2026-12-05", "guided", {"contexts": ["focus", "chill"], "discovery": "balanced"})
+    assert FakeSpotify.created == 2 and len(s5["playlists"]) == 2
 
     # Propositions enregistrées
-    n = db.fetchone("SELECT COUNT(*) AS n FROM proposals WHERE user_id = 'u1'")["n"]
-    assert n > 0
+    days = db.fetchone("SELECT COUNT(DISTINCT day) AS n FROM proposals WHERE user_id = 'u1' AND playlist_id = ?",
+                       (focus_id,))["n"]
+    assert days == 5  # l'historique de chaque jour est conservé malgré la réutilisation
+
+
+def test_old_daily_playlists_beyond_slots_are_cleaned_once(env):
+    gen = env
+    for i in range(8):  # héritage d'avant les emplacements : une playlist par jour
+        db.execute("""INSERT INTO managed_playlists (spotify_id, user_id, day, context, name, status, regen_count,
+                      created_at, updated_at) VALUES (?, 'u1', ?, 'focus', ?, 'active', 0, ?, ?)""",
+                   (f"old{i}", f"2026-11-{10 + i:02d}", f"Travail — {i}", f"2026-11-{10 + i:02d}T08:00:00Z",
+                    f"2026-11-{10 + i:02d}T08:00:00Z"))
+        FakeSpotify.playlists[f"old{i}"] = {"name": f"Travail — {i}", "items": ["x"]}
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["focus", "drive"], "discovery": "balanced"})
+    assert FakeSpotify.created == 0  # les anciennes playlists servent d'emplacements
+    assert len(s["expired"]) == 3 and len(FakeSpotify.deleted) == 3
+    live = db.fetchall("SELECT status FROM managed_playlists WHERE status IN ('active', 'free')")
+    assert len(live) == 5
 
 
 def test_playlist_deleted_by_user_is_recreated(env):

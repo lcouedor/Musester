@@ -7,7 +7,7 @@ os.environ.setdefault("MUSESTER_TESTING", "1")
 
 from engine.compose import compose_day, resolve_priority
 from engine.params import merged
-from engine.retention import playlists_to_delete
+from engine.slots import assign_slots
 from engine.waves import detect
 from engine.vocab import family_similarity
 
@@ -196,35 +196,40 @@ def test_waves_do_not_merge_forever():
     assert len(waves) >= 3
 
 
-def _pl(day, n=3):
-    return [{"spotify_id": f"{day}-{i}", "day": day} for i in range(n)]
+def _slot(sid, day, ctx, status="active", at=None):
+    return {"spotify_id": sid, "day": day, "context": ctx, "status": status, "updated_at": at or day + "T08:00:00Z"}
 
 
-def test_retention_daily_use():
-    active = _pl("2026-11-28") + _pl("2026-11-29") + _pl("2026-11-30") + _pl("2026-12-01")
-    dele = playlists_to_delete(active, "2026-12-02")
-    # On garde J-1 et J-2 (3 jours avec aujourd'hui) ; J-3 et J-4 partent
-    assert set(dele) == {p["spotify_id"] for p in _pl("2026-11-28") + _pl("2026-11-29")}
+def test_slots_reuse_same_place_for_same_context():
+    slots = [_slot("A", "2026-12-01", "focus"), _slot("B", "2026-12-01", "drive"), _slot("C", "2026-11-30", "chill")]
+    r = assign_slots(slots, ["drive", "focus"], "2026-12-02", 5)
+    assert r["assign"] == {"drive": "B", "focus": "A"}
+    assert r["free"] == ["C"] and r["extra"] == []
 
 
-def test_retention_after_interruption_keeps_two_salvos():
-    active = _pl("2026-11-20") + _pl("2026-11-25") + _pl("2026-11-26") + _pl("2026-11-27")
-    dele = playlists_to_delete(active, "2026-12-02")
-    assert set(dele) == {p["spotify_id"] for p in _pl("2026-11-20") + _pl("2026-11-25")}
-    # Les deux salves les plus récentes survivent
-    assert not set(dele) & {p["spotify_id"] for p in _pl("2026-11-26") + _pl("2026-11-27")}
+def test_slots_new_contexts_take_free_slots_then_create():
+    slots = [_slot("A", "2026-12-01", "focus"), _slot("F", "2026-11-28", "", "free")]
+    r = assign_slots(slots, ["workout", "party", "focus"], "2026-12-02", 5)
+    assert r["assign"]["focus"] == "A" and r["assign"]["workout"] == "F" and r["assign"]["party"] is None
 
 
-def test_retention_never_touches_today_or_future():
-    active = _pl("2026-12-02") + _pl("2026-12-03") + _pl("2026-10-01")
-    assert playlists_to_delete(active, "2026-12-02") == []  # 10-01 est l'une des 2 dernières salves précédentes
-    active += _pl("2026-09-01") + _pl("2026-08-01")
-    assert set(playlists_to_delete(active, "2026-12-02")) == {p["spotify_id"] for p in _pl("2026-08-01")}
+def test_slots_regenerate_one_keeps_others():
+    slots = [_slot("A", "2026-12-02", "focus"), _slot("B", "2026-12-02", "drive")]
+    r = assign_slots(slots, ["drive"], "2026-12-02", 5, full=False)
+    assert r == {"assign": {"drive": "B"}, "free": [], "extra": []}
+    # Génération complète le même jour avec d'autres réponses : l'emplacement
+    # de focus, plus utile, est repris par workout (rien à créer)
+    r = assign_slots(slots, ["drive", "workout"], "2026-12-02", 5)
+    assert r["assign"] == {"drive": "B", "workout": "A"} and r["free"] == []
+    r = assign_slots(slots, ["drive"], "2026-12-02", 5)
+    assert r["free"] == ["A"]
 
 
-def test_retention_idempotent_when_regenerating_same_day():
-    active = _pl("2026-12-01") + _pl("2026-12-02")
-    assert playlists_to_delete(active, "2026-12-02") == []
+def test_slots_old_daily_playlists_beyond_capacity_are_removed_once():
+    slots = [_slot(f"d{i}", f"2026-11-{10 + i:02d}", "focus") for i in range(8)]
+    r = assign_slots(slots, ["focus"], "2026-12-02", 5)
+    assert len(r["extra"]) == 3 and set(r["extra"]) == {"d0", "d1", "d2"}
+    assert r["assign"]["focus"] == "d7"  # la plus récente « focus »
 
 
 def test_similar_contexts_merged():
@@ -388,11 +393,21 @@ def test_interludes_rarely_picked_for_drive():
     for t in list(cat["tracks"].values()):
         if t["id"].startswith("rock_l") and int(t["id"][6:]) < 10:
             t["duration_ms"] = 55000  # interlude
-    n = 0
-    for seed in range(5):
-        r = by_ctx(compose_day(cat, {"contexts": ["drive"], "discovery": 0.2}, merged(), seed=seed))["drive"]
-        n += sum(1 for t in r["tracks"] if cat["tracks"][t]["duration_ms"] < 60000)
-    assert n <= 3
+
+    def count(p):
+        n = 0
+        for seed in range(5):
+            r = by_ctx(compose_day(cat, {"contexts": ["drive"], "discovery": 0.2}, p, seed=seed))["drive"]
+            n += sum(1 for t in r["tracks"] if cat["tracks"][t]["duration_ms"] < 60000)
+        return n
+    assert count(merged()) * 2 <= count(merged({"weights": {"length": 0}}))
+
+
+def test_at_least_thirty_tracks_when_stock_allows():
+    cat = make_catalog(BASE)
+    r = by_ctx(compose_day(cat, {"contexts": ["commute"], "discovery": 0.4}, merged(), seed=2))["drive"]
+    assert len(r["tracks"]) >= 30 and not r["warnings"]
+    assert r["diag"]["coherent"] >= 30
 
 
 def test_language_majority_bonus():

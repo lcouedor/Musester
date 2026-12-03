@@ -109,7 +109,8 @@ def remove_from_playlist(user_id: str, sid: str, tid: str, mode: str, sp=None) -
                "removed": sorted(removed_ever | {tid})})
     execute("UPDATE managed_playlists SET track_ids = ?, explain = ?, duration_ms = ?, updated_at = ? "
             "WHERE spotify_id = ?", (jdumps(new_ids), jdumps(ex), dur, now_iso(), sid))
-    execute("DELETE FROM proposals WHERE user_id = ? AND playlist_id = ? AND track_id = ?", (user_id, sid, tid))
+    execute("DELETE FROM proposals WHERE user_id = ? AND playlist_id = ? AND track_id = ? AND day = ?",
+            (user_id, sid, tid, day))
     if new_id:
         executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category)
                        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",

@@ -16,7 +16,7 @@ from engine.data import load_catalog
 from engine.fit import context_fit, theme_coherence
 from ingest import classify, discovery
 from engine.params import merged
-from engine.retention import playlists_to_delete
+from engine.slots import assign_slots, FREE_NAME, FREE_DESC
 from engine.vocab import DISCOVERY_LEVELS, CONTEXTS, VIBES
 from services.auth import get_valid_token
 from services.spotify import Spotify, SpotifyError
@@ -168,7 +168,13 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)""",
             (gen_id, user_id, day, mode, jdumps(answers), jdumps(intent), attempt, now, now))
 
-    by_ctx = {p["context"]: p for p in active_today}
+    # Emplacements Spotify fixes : on renomme et remplit, on ne supprime plus
+    slot_rows = fetchall("""SELECT spotify_id, day, context, name, status, updated_at FROM managed_playlists
+                            WHERE user_id = ? AND status IN ('active', 'free')""", (user_id,))
+    by_sid = {r["spotify_id"]: r for r in slot_rows}
+    n_slots = max(params.get("slots", 5), params["max_playlists"])
+    sa = assign_slots(slot_rows, [p["context"] for p in plans if p["tracks"]], day, n_slots,
+                      full=not only_context)
     results, errors = [], []
 
     for plan in plans:
@@ -179,26 +185,25 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
             continue
         name = f"{plan['label']} — {_fmt_day(day)}"
         desc = _description(plan)
-        existing = by_ctx.get(ctx)
-        sid, created = None, False
+        sid, created = sa["assign"].get(ctx), False
+        prev_row = by_sid.get(sid) if sid else None
         try:
-            if existing:
+            if sid:
                 try:
-                    sp.update_details(existing["spotify_id"], name=name, description=desc)
-                    sp.replace_items(existing["spotify_id"], plan["tracks"])
-                    sid = existing["spotify_id"]
+                    sp.update_details(sid, name=name, description=desc)
+                    sp.replace_items(sid, plan["tracks"])
                 except SpotifyError as e:
                     if e.status != 404:
                         raise
                     # Supprimée à la main dans Spotify : on en recrée une
                     execute("UPDATE managed_playlists SET status = 'gone', deleted_at = ? WHERE spotify_id = ?",
-                            (now_iso(), existing["spotify_id"]))
-                    existing = None
+                            (now_iso(), sid))
+                    sid, prev_row = None, None
             if not sid:
                 pl = sp.create_playlist(user_id, name, desc)
                 sid, created = pl["id"], True
                 # Enregistré AVANT d'ajouter les morceaux : si la suite échoue,
-                # la playlist reste identifiée comme nôtre (nettoyable)
+                # la playlist reste identifiée comme nôtre
                 execute("""INSERT INTO managed_playlists (spotify_id, user_id, day, context, name, status, generation_id,
                            regen_count, created_at, updated_at, sync_status)
                            VALUES (?, ?, ?, ?, ?, 'active', ?, 0, ?, ?, 'pending')""",
@@ -211,15 +216,18 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
             errors.append(f"{plan['label']} : échec de synchronisation ({e.status})")
             if not sid:
                 continue
-        execute("""UPDATE managed_playlists SET name = ?, generation_id = ?, duration_ms = ?, track_ids = ?,
-                   explain = ?, sync_status = ?, updated_at = ?, regen_count = regen_count + ?
+        same = prev_row is not None and prev_row["day"] == day and prev_row["context"] == ctx \
+            and prev_row["status"] == "active"
+        execute("""UPDATE managed_playlists SET name = ?, day = ?, context = ?, status = 'active', generation_id = ?,
+                   duration_ms = ?, track_ids = ?, explain = ?, sync_status = ?, updated_at = ?,
+                   regen_count = CASE WHEN ? = 1 THEN regen_count + 1 ELSE 0 END
                    WHERE spotify_id = ?""",
-                (name, gen_id, plan["duration_ms"], jdumps(plan["tracks"]),
+                (name, day, ctx, gen_id, plan["duration_ms"], jdumps(plan["tracks"]),
                  jdumps({**{k: plan.get(k) for k in ("explain", "mix", "targets", "theme", "theme_masses", "warnings",
-                                                     "musts", "pool_size", "families")},
+                                                     "musts", "pool_size", "families", "diag")},
                          "rules": checks.get(ctx), "intent": run_intent_public, "seed": seed}),
-                 sync, now_iso(), 0 if created else 1, sid))
-        execute("DELETE FROM proposals WHERE user_id = ? AND playlist_id = ?", (user_id, sid))
+                 sync, now_iso(), 1 if same else 0, sid))
+        execute("DELETE FROM proposals WHERE user_id = ? AND playlist_id = ? AND day = ?", (user_id, sid, day))
         executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category)
                        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",
                     [(user_id, sid, tid, day, now_iso(), plan["explain"][tid]["cat"]) for tid in plan["tracks"]])
@@ -227,25 +235,33 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                         "minutes": round(plan["duration_ms"] / 60000), "warnings": plan["warnings"],
                         "mix": plan["mix"], "theme": plan["theme"], "created": created})
 
-    # Régénération complète : les playlists du jour qui ne sont plus justifiées
-    # par les réponses sont supprimées (elles nous appartiennent, datées d'aujourd'hui).
+    # Emplacements dont on n'a plus besoin : vidés et renommés, pas supprimés
     removed = []
-    if not only_context:
-        kept = {r["context"] for r in results}
-        for p in active_today:
-            if p["context"] not in kept:
-                _delete(sp, p, "replaced")
-                removed.append(p["name"])
+    for sid in sa["free"]:
+        row = by_sid[sid]
+        try:
+            sp.replace_items(sid, [])
+            sp.update_details(sid, name=FREE_NAME, description=FREE_DESC)
+            execute("""UPDATE managed_playlists SET status = 'free', context = '', name = ?, track_ids = '[]',
+                       duration_ms = 0, updated_at = ? WHERE spotify_id = ?""", (FREE_NAME, now_iso(), sid))
+            if row["day"] == day:
+                removed.append(row["name"])
+        except SpotifyError as e:
+            if e.status == 404:
+                execute("UPDATE managed_playlists SET status = 'gone', deleted_at = ? WHERE spotify_id = ?",
+                        (now_iso(), sid))
+            else:
+                logger.warning("Could not free slot %s: %s", sid, e)
 
-    # Rétention (déclenchée uniquement ici, au moment d'une génération)
-    job.update("Nettoyage des anciennes playlists…", force=True)
-    active = fetchall("SELECT spotify_id, day, name FROM managed_playlists WHERE user_id = ? AND status = 'active'",
-                      (user_id,))
+    # Anciennes playlists quotidiennes au-delà du nombre d'emplacements
+    # (héritage d'avant les slots) : supprimées une fois pour toutes
     expired = []
-    for sid in playlists_to_delete(active, day):
-        p = next(x for x in active if x["spotify_id"] == sid)
-        if _delete(sp, p, "expired"):
-            expired.append(p["name"])
+    if sa["extra"]:
+        job.update("Rangement des anciennes playlists…", force=True)
+    for sid in sa["extra"]:
+        row = by_sid[sid]
+        if _delete(sp, row, "expired"):
+            expired.append(row["name"])
 
     summary = {
         "playlists": results, "errors": errors, "removed": removed, "expired": expired,
