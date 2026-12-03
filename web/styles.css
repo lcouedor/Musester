@@ -5,7 +5,7 @@
   --border: #262d27; --text: #eef4ef; --muted: #7f8c83; --muted2: #5c665f;
   --accent: #34d874; --accent-soft: #0d1f14; --accent-dim: #1a3a25;
   --danger: #e2685f; --warn: #e0a055;
-  --c-familiar: #34d874; --c-wave: #5fb8ff; --c-rediscovery: #c58cff; --c-deep_cut: #f2c14e; --c-new_artist: #ff7a59;
+  --c-familiar: #34d874; --c-wave: #5fb8ff; --c-rediscovery: #c58cff; --c-heard: #7fd6c8; --c-deep_cut: #f2c14e; --c-new_artist: #ff7a59;
   --display: 'Bricolage Grotesque', sans-serif; --body: 'Manrope', sans-serif; --mono: 'JetBrains Mono', monospace;
   --nav-h: 62px; --safe-b: env(safe-area-inset-bottom, 0px);
 }
@@ -302,3 +302,16 @@ h3 .ic { width: 18px; height: 18px; margin-right: 7px; color: var(--accent); ver
 .lead.row { align-items: flex-start; }
 .lead .ic { color: var(--accent); margin-top: 1px; }
 details > summary .ic { margin-right: 6px; }
+
+/* 5.3 — corrections depuis la playlist, contextes gradués, extension */
+.fam-line { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.fam-line .ic { width: 14px; height: 14px; }
+.chip.open { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ctx-choose { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; margin-top: 8px; display: grid; gap: 8px; }
+.prop-bar { display: flex; gap: 10px; align-items: flex-start; background: var(--accent-soft); border: 1px solid var(--accent-dim); border-radius: 12px; padding: 10px 12px; margin-top: 10px; }
+.prop-list { max-height: 220px; overflow-y: auto; margin-top: 8px; display: grid; gap: 6px; }
+.prop-list input { width: 18px; height: 18px; accent-color: var(--accent); }
+.track-wrap.busy .track { opacity: .45; }
+.pl-actions { display: grid; gap: 6px; padding: 4px 0 10px 56px; }
+.pl-act { text-align: left; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; color: var(--text); display: grid; gap: 2px; font: inherit; }
+.pl-act span { font-size: 12px; color: var(--muted); }

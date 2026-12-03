@@ -226,3 +226,41 @@ def test_read_retry_on_dropped_connection():
             raise db.RETRYABLE[0]("server closed the connection unexpectedly")
         return "ok"
     assert db._read(flaky) == "ok" and len(calls) == 2
+
+
+def test_remove_from_playlist_replaces_and_learns(env, monkeypatch):
+    gen = env
+    from daily import edit
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["focus", "drive"], "discovery": "comfort"})
+    sid = next(p["spotify_id"] for p in s["playlists"] if p["context"] == "drive")
+    items = list(FakeSpotify.playlists[sid]["items"])
+    n = len(items)
+    fs = FakeSpotify()
+    # Pas ici (exclu) : correction durable + remplacement à la même place
+    r = edit.remove_from_playlist("u1", sid, items[0], "here_excluded", sp=fs)
+    new = FakeSpotify.playlists[sid]["items"]
+    assert r["replacement"] and new[0] == r["replacement"] and items[0] not in new and len(new) == n
+    ov = db.fetchone("SELECT value FROM feature_overrides WHERE track_id = ? AND feature = 'ctx:drive'", (items[0],))
+    assert jloads(ov["value"]) == 0
+    # Plus jamais : statut « Pas pour moi »
+    edit.remove_from_playlist("u1", sid, items[1], "never", sp=fs)
+    assert db.fetchone("SELECT status FROM priorities WHERE item_id = ?", (items[1],))["status"] == "avoid"
+    # Pas aujourd'hui : rien d'appris, mais pas de retour le même jour, même en régénérant
+    edit.remove_from_playlist("u1", sid, items[2], "today", sp=fs)
+    assert not db.fetchone("SELECT 1 AS x FROM feature_overrides WHERE track_id = ?", (items[2],))
+    gen.run(FakeJob(), "u1", "2026-12-01", "again")
+    for p in FakeSpotify.playlists.values():
+        assert not {items[0], items[1], items[2]} & set(p["items"]) or p is None
+    ex = jloads(db.fetchone("SELECT explain FROM managed_playlists WHERE spotify_id = ?", (sid,))["explain"])
+    assert ex["families"] and ex["families"][0][1] > 0
+
+
+def test_propagate_correction_to_album(client):
+    sib = client.get("/api/track/score1/siblings?scope=album").get_json()["data"]
+    ids = [x["id"] for x in sib[:5]]
+    assert ids and "score1" not in ids
+    r = client.post("/api/track/score1/propagate", json={"feature": "ctx:workout", "value": 2,
+                                                         "track_ids": ids + ["rock1"]})
+    assert r.get_json()["data"]["applied"] == 5  # rock1 n'est pas du même album : ignoré
+    n = db.fetchone("SELECT COUNT(*) AS n FROM feature_overrides WHERE feature = 'ctx:workout'")["n"]
+    assert n == 5

@@ -6,6 +6,28 @@ tout morceau sous le seuil, quel que soit son statut.
 """
 from engine.vocab import FAMILIES, universe_affinity, family_similarity
 
+# Ambiances mal venues dans un contexte : pénalité retirée du fit (somme
+# plafonnée à 0,5 ; moitié moins pour un instrumental, où l'ambiance pèse
+# moins que la voix). Ex. un titre épique et triomphant n'aide pas à bosser.
+MOOD_PENALTY = {
+    "focus":   {"aggressive": .4, "epic": .3, "triumphant": .3, "tense": .25, "euphoric": .25, "festive": .2},
+    "chill":   {"aggressive": .4, "tense": .25, "festive": .15, "epic": .15},
+    "morning": {"dark": .3, "aggressive": .3, "tense": .15, "melancholic": .1},
+    "social":  {"dark": .2, "tense": .15},
+    "party":   {"melancholic": .25, "dark": .2, "introspective": .2, "peaceful": .2},
+    "workout": {"peaceful": .25, "melancholic": .2, "dreamy": .15},
+    "drive":   {"peaceful": .1},
+    "commute": {},
+}
+# Correction humaine graduée (« Convient pour ») → fit
+FORCED_FIT = {3: 0.9, 2: 0.7, 1: 0.55}
+
+
+def mood_penalty(f: dict, ctx: str) -> float:
+    table = MOOD_PENALTY.get(ctx) or {}
+    pen = min(0.5, sum(table.get(m, 0) for m in f.get("moods") or []))
+    return pen * (0.5 if f.get("vocals") == "instrumental" else 1.0)
+
 # Profils : plages idéales (ordinales) + préférences catégorielles + vetos.
 # Plage [lo, hi] : 1.0 dedans, -0.45 par unité hors plage.
 PROFILES = {
@@ -70,8 +92,10 @@ def context_fit(f: dict, ctx: str, energy_shift: float = 0.0) -> tuple:
     prof = PROFILES[ctx]
     forced = (f.get("_ctx_forced") or {}).get(ctx)
     if forced is not None:
-        # Correction humaine : elle prime sur l'IA et sur le profil calculé
-        return (0.9, None) if forced else (0.0, "exclu par toi")
+        # Correction humaine : elle prime sur l'IA et sur le profil calculé.
+        # 3 = idéal, 2 = possible, 1 = à la rigueur, 0 = exclu.
+        lvl = 3 if forced is True else int(forced or 0)
+        return (FORCED_FIT[min(3, lvl)], None) if lvl > 0 else (0.0, "exclu par toi")
     if prof["veto"](f):
         return 0.0, "incompatible (veto du profil)"
     parts = []
@@ -92,6 +116,7 @@ def context_fit(f: dict, ctx: str, energy_shift: float = 0.0) -> tuple:
     # Faible connaissance du morceau → légère prudence
     conf = f.get("_confidence", 0.6)
     fit -= 0.08 * max(0.0, 0.6 - conf)
+    fit -= mood_penalty(f, ctx)
     return max(0.0, min(1.0, fit)), None
 
 

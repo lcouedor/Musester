@@ -1,9 +1,9 @@
 // Musester 5 — front mobile-first, vanilla JS.
 const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https://musester.onrender.com'
 const TOKEN_KEY = 'musester_token'
-const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
-const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'deep_cut', 'new_artist']
-const VERSION = '5.2.1'
+const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
+const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
+const VERSION = '5.3.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -48,6 +48,7 @@ const P = {
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5"/><circle cx="12" cy="8" r=".6" fill="currentColor"/>',
   list: '<path d="M8.5 7h11M8.5 12h11M8.5 17h11"/><circle cx="4.7" cy="7" r=".9" fill="currentColor"/><circle cx="4.7" cy="12" r=".9" fill="currentColor"/><circle cx="4.7" cy="17" r=".9" fill="currentColor"/>',
   disc: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.4"/>',
+  more: '<circle cx="5.5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="18.5" cy="12" r="1.3" fill="currentColor"/>',
 }
 const ic = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] || ''}</svg>`
 
@@ -55,7 +56,7 @@ const ic = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill=
 const REASON_ICON = {
   'Indispensable': 'star', 'Tu adores': 'heart', 'À explorer': 'compass', 'Hors des cases': 'shuffle',
   'Liké récemment': 'heart', 'Pas écouté depuis longtemps': 'clock', 'Un artiste que tu connais': 'user',
-  'Nouvel artiste': 'sparkle', 'Dans tes titres du moment': 'flame', "Tu l'écoutes souvent": 'headphones', 'Dans tes likes': 'heart',
+  'Nouvel artiste': 'sparkle', 'Déjà écouté, pas liké': 'headphones', 'Dans tes titres du moment': 'flame', "Tu l'écoutes souvent": 'headphones', 'Dans tes likes': 'heart',
 }
 const reasonChip = (w) => { w = String(w).replace(/^[^\p{L}\p{N}]+/u, ''); return `<span class="reason">${ic(REASON_ICON[w] || 'sparkle')}${esc(w)}</span>` }
 const statusPill = (st) => st && st !== 'normal' ? `<span class="status-pill ${st}">${ic(STATUS_ICON[st])}${STATUS_WORD[st]}</span>` : ''
@@ -367,6 +368,12 @@ function mixBar(mix) {
     <div class="legend">${CAT_ORDER.filter(c => mix?.[c]).map(c => `<span><i style="background:var(--c-${c})"></i>${CAT_FR[c]} ${mix[c]}</span>`).join('')}</div>`
 }
 
+// Genres réellement présents (part de la durée)
+function famLine(fams) {
+  if (!fams?.length) return ''
+  return `<div class="small muted fam-line">${ic('note')}${fams.map(f => `${esc(f.label)} ${Math.round(100 * f.share)} %`).join(' · ')}</div>`
+}
+
 function rulesLine(r) {
   if (!r || !r.rules) return ''
   const n = (r.removed || []).length
@@ -392,6 +399,7 @@ async function renderTodayPlaylists() {
           <div class="meta">${mins(p.duration_ms)} min · ${p.count} titres${p.theme_label ? ' · ' + esc(p.theme_label) : ''}</div></div>
       </div>
       ${mixBar(p.mix)}
+      ${famLine(p.families)}
       ${rulesLine(p.rules)}
       ${(p.warnings || []).map(w => `<div class="warn">${esc(w)}</div>`).join('')}
       ${(p.musts || []).length ? `<div class="small muted row" style="margin-top:6px">${ic('star')}<span>${p.musts.map(m => esc(m.label)).join(', ')}</span></div>` : ''}
@@ -421,21 +429,50 @@ async function showPlaylist(id) {
         <div class="grow"><h3>${esc(p.name.split(' — ')[0])}</h3>
         <div class="small muted">${mins(p.duration_ms)} min · ${p.count} titres${p.theme_label ? ' · ' + esc(p.theme_label) : ''}</div></div></div>
       ${mixBar(p.mix)}
+      ${famLine(p.families)}
       ${rulesLine(p.rules)}
       ${removed.length ? `<div class="info">Retirés car contraires à tes règles : ${removed.map(r => `<b>${esc(r.name)}</b> (${esc(r.artist)}) — ${esc(r.why)}`).join(' · ')}</div>` : ''}
       <a class="btn block spotify" style="margin:12px 0 6px" href="https://open.spotify.com/playlist/${p.spotify_id}" target="_blank" rel="noopener">${ic('play')}Écouter sur Spotify</a>
-      <div>${p.tracks.map(trackRow).join('')}</div>`)
+      <p class="small muted" style="margin:10px 0 0">${ic('more')} sur un titre : le retirer d'ici, pour aujourd'hui ou pour de bon — il est remplacé aussitôt.</p>
+      <div id="pl-tracks">${p.tracks.map(t => trackRow(t, true)).join('')}</div>`)
+    S.pl = { id, context: p.context }
   } catch (e) { openSheet(`<p class="err">${esc(e.message)}</p>`) }
 }
 
-function trackRow(t) {
+function trackRow(t, editable = false) {
   const why = t.why || []
-  return `<div class="track" onclick="showTrack('${t.id}')">
+  return `<div class="track-wrap" data-id="${t.id}"><div class="track" onclick="showTrack('${t.id}')">
     ${cover(t.cover)}
     <div class="grow"><div class="tt">${esc(t.name)}</div><div class="ta">${esc((t.artists || []).join(', '))}</div>
     ${why.length ? `<div class="reasons">${why.map(reasonChip).join('')}</div>` : ''}</div>
-    <span class="chev">${ic('chev')}</span>
-  </div>`
+    ${editable ? `<button class="btn small ghost" onclick="event.stopPropagation();plActions('${t.id}')" aria-label="Retirer ce titre">${ic('more')}</button>` : `<span class="chev">${ic('chev')}</span>`}
+  </div><div class="pl-actions hidden"></div></div>`
+}
+
+// Retirer un titre depuis la playlist (remplacé aussitôt par le suivant)
+const PL_ACTIONS = [
+  ['here_possible', 'Pas idéal ici', 'Il pourra revenir dans ce type de playlist, mais rarement.'],
+  ['here_excluded', 'Jamais dans ce type de playlist', 'Il reste proposé ailleurs.'],
+  ['today', "Pas aujourd'hui", "Écarté pour la journée, rien d'autre ne change."],
+  ['never', 'Plus jamais', 'Passe en « Pas pour moi ».'],
+]
+function plActions(tid) {
+  const box = document.querySelector(`#pl-tracks .track-wrap[data-id="${tid}"] .pl-actions`)
+  if (!box) return
+  document.querySelectorAll('#pl-tracks .pl-actions').forEach(b => { if (b !== box) b.classList.add('hidden') })
+  box.innerHTML = PL_ACTIONS.map(([m, l, d]) => `<button class="pl-act" onclick="plRemove('${tid}','${m}',this)"><b>${l}</b><span>${d}</span></button>`).join('')
+  box.classList.toggle('hidden')
+}
+async function plRemove(tid, mode, btn) {
+  const wrap = btn.closest('.track-wrap')
+  wrap.classList.add('busy')
+  wrap.querySelector('.pl-actions').innerHTML = '<div class="row small"><span class="spinner"></span>Je cherche un remplaçant…</div>'
+  try {
+    const r = await api(`/api/playlists/${S.pl.id}/track/${tid}/remove`, { method: 'POST', body: { mode } })
+    if (r.track) wrap.outerHTML = trackRow(r.track, true); else wrap.remove()
+    toast(r.track ? `Remplacé par « ${r.track.name} »` : 'Retiré (aucun remplaçant compatible)')
+    if (S.screen === 'today' && $('today-playlists')) renderTodayPlaylists()
+  } catch (e) { wrap.classList.remove('busy'); wrap.querySelector('.pl-actions').classList.add('hidden'); toast(e.message, true) }
 }
 
 // ── fiche morceau ────────────────────────────────────────────────────────
@@ -489,9 +526,39 @@ function historyLine(t) {
 }
 
 const CTX_LEVEL = { ideal: 'idéal', ok: 'possible', no: '' }
+const LEVEL_OF = { 3: 'ideal', 2: 'ok', 1: 'ok', 0: 'no' }
+
+// Après une correction : la proposer pour le reste de l'album / de l'artiste
+function propBar(t) {
+  const e = S.lastEdit
+  if (!e || !t.liked) return ''
+  return `<div class="prop-bar">${ic('wand')}<div class="grow"><div class="small">Appliquer « ${esc(e.label)} » aussi à…</div>
+    <div class="row" style="margin-top:6px"><button class="btn small" onclick="propLoad('album')">l'album</button><button class="btn small" onclick="propLoad('artist')">l'artiste</button><button class="linkish" onclick="S.lastEdit=null;drawTrack()">non merci</button></div>
+    <div id="prop-box"></div></div></div>`
+}
+async function propLoad(scope) {
+  const box = $('prop-box'), id = S.track.id
+  box.innerHTML = '<span class="spinner"></span>'
+  try {
+    const list = await api(`/api/track/${id}/siblings?scope=${scope}`)
+    if (!list.length) { box.innerHTML = `<p class="small muted">Aucun autre titre liké ${scope === 'album' ? 'de cet album' : 'de cet artiste'}.</p>`; return }
+    box.innerHTML = `<div class="prop-list">${list.map(x => `<label class="row"><input type="checkbox" value="${x.id}" checked><span class="grow small">${esc(x.name)}${scope === 'artist' && x.album ? ` <span class="muted">· ${esc(x.album)}</span>` : ''}</span></label>`).join('')}</div>
+      <button class="btn primary block" style="margin-top:8px" onclick="propApply()">Appliquer aux titres cochés</button>`
+  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>` }
+}
+async function propApply() {
+  const ids = [...document.querySelectorAll('#prop-box input:checked')].map(i => i.value)
+  if (!ids.length) return
+  const e = S.lastEdit
+  try {
+    const r = await api(`/api/track/${S.track.id}/propagate`, { method: 'POST', body: { feature: e.feature, value: e.value, track_ids: ids } })
+    toast(`Appliqué à ${r.applied} titre${r.applied > 1 ? 's' : ''}`)
+    S.lastEdit = null; drawTrack()
+  } catch (err) { toast(err.message, true) }
+}
 
 async function showTrack(id, keepScroll = false) {
-  if (!keepScroll) openSheet('<div class="row"><span class="spinner"></span>Chargement…</div>')
+  if (!keepScroll) { openSheet('<div class="row"><span class="spinner"></span>Chargement…</div>'); S.lastEdit = null; S.ctxOpen = null }
   try {
     const [t, v] = await Promise.all([api(`/api/track/${id}`), getVocab()])
     // Fiche fermée ou autre titre ouvert entre-temps : on n'écrase rien
@@ -517,7 +584,11 @@ function drawTrack(keepScroll = true) {
         <div class="grow"><div class="type">${SCOPE_FR[sc]}</div><div class="lbl">${esc(lbl || '')}</div></div>
         <span class="status-pill ${st[sc] || 'normal'}">${ic(STATUS_ICON[st[sc] || 'normal'])}${STATUS_WORD[st[sc] || 'normal']}</span><span class="chev">${ic('chev')}</span></div>`).join('')
     const ctxs = t.contexts || []
-    const ctxChips = ctxs.map(c => `<button class="chip ctx ${c.level}${c.human ? ' mine-chip' : ''}" onclick="toggleCtx('${id}','${c.id}',${c.level === 'no'})">${c.level !== 'no' ? ic('check') : ''}${esc(CTX_FR[c.id] || c.label)}${CTX_LEVEL[c.level] ? `<small>${CTX_LEVEL[c.level]}</small>` : ''}</button>`).join('')
+    const ctxChips = ctxs.map(c => `<button class="chip ctx ${c.level}${c.human ? ' mine-chip' : ''}${S.ctxOpen === c.id ? ' open' : ''}" onclick="S.ctxOpen=S.ctxOpen==='${c.id}'?null:'${c.id}';drawTrack()">${c.level !== 'no' ? ic('check') : ''}${esc(CTX_FR[c.id] || c.label)}${CTX_LEVEL[c.level] ? `<small>${CTX_LEVEL[c.level]}</small>` : ''}</button>`).join('')
+    const oc = ctxs.find(c => c.id === S.ctxOpen)
+    const ctxChooser = oc ? `<div class="ctx-choose"><div class="small"><b>${esc(CTX_FR[oc.id] || oc.label)}</b> — ${oc.human ? 'réglé par toi' : "avis de l'IA"}</div>
+      <div class="seg">${[[3, 'Idéal'], [2, 'Possible'], [0, 'Exclu']].map(([v, l]) => `<button class="${oc.human && LEVEL_OF[v] === oc.level ? 'on' : ''}" onclick="setCtx('${id}','${oc.id}',${v})">${l}</button>`).join('')}</div>
+      ${oc.human ? `<button class="linkish" onclick="setCtx('${id}','${oc.id}',null)">Laisser l'IA décider</button>` : ''}</div>` : ''
     const humanCtx = ctxs.filter(c => c.human)
     const fam = f.family
     const traitRows = TRAITS.filter(tr => f[tr.k] && f[tr.k].value !== null && f[tr.k].value !== undefined).map(tr => {
@@ -549,13 +620,14 @@ function drawTrack(keepScroll = true) {
       ${t.blocked ? `<div class="warn">Ce titre n'est jamais proposé : tu l'as marqué « Pas pour moi ».</div>` : ''}
       <a class="btn block spotify" style="margin-top:14px" href="https://open.spotify.com/track/${id}" target="_blank" rel="noopener">${ic('play')}Écouter sur Spotify</a>
       ${reviewBar}
+      ${propBar(t)}
 
       <h3>Ton avis</h3>
       <div class="card prio-rows" style="margin:0;padding:4px 14px">${prioRows}</div>
 
       <h3>Convient pour</h3>
-      ${ctxChips ? `<div class="chips">${ctxChips}</div>
-      <div class="info">Pas une liste figée : chaque jour je compose selon tes réponses, et un titre « idéal » passe en priorité, un titre « possible » peut aussi entrer. Seules les situations barrées lui sont fermées. Touche pour ouvrir ou fermer une situation.${humanCtx.length ? ` <button class="linkish" onclick="resetCtx('${id}',${jsAttr(humanCtx.map(c => c.id).join(','))})">Laisser l'IA décider</button>` : ''}</div>` : '<p class="muted small">Pas encore analysé.</p>'}
+      ${ctxChips ? `<div class="chips">${ctxChips}</div>${ctxChooser}
+      <div class="info">Pas une liste figée : chaque jour je compose selon tes réponses. Un titre « idéal » passe en priorité, un titre « possible » peut aussi entrer, seules les situations barrées lui sont fermées. Touche une situation pour la régler.${humanCtx.length > 1 ? ` <button class="linkish" onclick="resetCtx('${id}',${jsAttr(humanCtx.map(c => c.id).join(','))})">Tout laisser à l'IA</button>` : ''}</div>` : '<p class="muted small">Pas encore analysé.</p>'}
 
       <h3>Son profil</h3>
       ${famRow || traitRows ? `<div class="card" style="margin:0;padding:4px 14px">${famRow}${traitRows}</div>
@@ -592,16 +664,27 @@ async function optimistic(apply, call, after) {
 }
 const putCtx = (id, values) => api(`/api/track/${id}/contexts`, { method: 'PUT', body: { values } })
 
-function toggleCtx(id, ctx, on) {
-  optimistic(t => { const c = t.contexts.find(x => x.id === ctx); c.level = on ? 'ideal' : 'no'; c.human = true; t.reviewed = true },
-    () => putCtx(id, { [ctx]: on ? 3 : 0 }), () => markLibReviewed(id))
+function setCtx(id, ctx, v) {
+  const word = { 3: 'idéal', 2: 'possible', 0: 'exclu' }[v]
+  optimistic(t => {
+    const c = t.contexts.find(x => x.id === ctx)
+    if (v === null) c.human = false; else { c.level = LEVEL_OF[v]; c.human = true; t.reviewed = true }
+    S.lastEdit = { feature: 'ctx:' + ctx, value: v, label: `${CTX_FR[ctx] || ctx} : ${v === null ? "avis de l'IA" : word}` }
+  }, () => putCtx(id, { [ctx]: v }), () => { markLibReviewed(id); if (v === null) quietTrack(id) })
 }
 function resetCtx(id, list) {
   const values = Object.fromEntries(list.split(',').map(c => [c, null]))
   optimistic(t => t.contexts.forEach(c => { if (c.id in values) c.human = false }), () => putCtx(id, values), () => quietTrack(id))
 }
+function featureLabel(feature, value) {
+  if (feature === 'family') return `Genre : ${S.vocab?.family_fr?.[value] || value}`
+  const tr = TRAITS.find(x => x.k === feature)
+  if (!tr) return feature
+  const i = tr.vals.findIndex(x => String(x) === String(value))
+  return `${tr.label} : ${tr.words[i] ?? value}`
+}
 function setFeature(id, feature, value) {
-  optimistic(t => { t.features[feature] = { ...(t.features[feature] || {}), value, source: 'human' }; t.reviewed = true },
+  optimistic(t => { t.features[feature] = { ...(t.features[feature] || {}), value, source: 'human' }; t.reviewed = true; S.lastEdit = { feature, value, label: featureLabel(feature, value) } },
     () => api(`/api/track/${id}/feature`, { method: 'PUT', body: { feature, value } }), () => { markLibReviewed(id); quietTrack(id) })
 }
 function resetFeature(id, feature) {

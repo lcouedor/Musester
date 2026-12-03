@@ -13,6 +13,9 @@ from engine.waves import detect
 from util import jloads, days_since, parse_iso, norm, norm_title
 
 TERM_W = {"short_term": 1.0, "medium_term": 0.6, "long_term": 0.3}
+# « Familier non liké » : au moins 3 écoutes sur les 18 derniers mois. Une
+# écoute isolée ancienne ne compte pas : le titre redevient nouveau.
+HEARD_DAYS, HEARD_MIN_PLAYS = 548, 3
 FEATURES = ["family", "family2", "subgenre", "energy", "valence", "heaviness", "tempo", "vocals",
             "lyrics_focus", "texture", "danceability", "moods", "contexts", "known"]
 
@@ -38,7 +41,8 @@ def resolve_features(ai: dict, overrides: dict, params: dict) -> tuple:
         for k, o in overrides.items():
             if k.startswith("ctx:"):
                 ctxs[k[4:]] = o["value"]
-                forced[k[4:]] = bool(o["value"])
+                v = o["value"]
+                forced[k[4:]] = (3 if v else 0) if isinstance(v, bool) else max(0, min(3, int(v or 0)))
                 meta[k] = {"value": o["value"], "source": o["source"], "confidence": o["confidence"],
                            "ai_value": ((ai or {}).get("contexts") or {}).get(k[4:])}
         f["contexts"] = ctxs
@@ -64,7 +68,9 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
         LEFT JOIN track_enrich e ON e.track_id = t.id
         WHERE t.id IN (SELECT track_id FROM library WHERE user_id = ? AND removed_at IS NULL)
            OR t.id IN (SELECT track_id FROM discovery WHERE user_id = ? AND status = 'active')
-    """, (user_id, user_id))
+           OR t.id IN (SELECT track_id FROM plays WHERE user_id = ? AND played_at >= ?
+                       GROUP BY track_id HAVING COUNT(*) >= ?)
+    """, (user_id, user_id, user_id, _iso_days_ago(now, HEARD_DAYS), HEARD_MIN_PLAYS))
 
     overrides = {}
     for r in fetchall("SELECT track_id, feature, value, source, confidence FROM feature_overrides WHERE user_id = ?",
@@ -85,20 +91,26 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
 
     hl = params["plays_half_life_days"]
     plays = fetchall("SELECT track_id, played_at FROM plays WHERE user_id = ? AND played_at >= ?",
-                     (user_id, _iso_days_ago(now, 365)))
-    p_decay, p_last, p_36 = {}, {}, set()
+                     (user_id, _iso_days_ago(now, HEARD_DAYS)))
+    p_decay, p_last, p_36, p_n, p_14 = {}, {}, set(), {}, {}
     for p in plays:
+        tid = p["track_id"]
         d = days_since(p["played_at"], now)
-        p_decay[p["track_id"]] = p_decay.get(p["track_id"], 0) + 0.5 ** (d / hl)
-        p_last[p["track_id"]] = min(p_last.get(p["track_id"], 1e9), d)
+        p_decay[tid] = p_decay.get(tid, 0) + 0.5 ** (d / hl)
+        p_last[tid] = min(p_last.get(tid, 1e9), d)
+        p_n[tid] = p_n.get(tid, 0) + 1
+        if d <= 14:
+            p_14[tid] = p_14.get(tid, 0) + 1
         if d <= 1.5:
-            p_36.add(p["track_id"])
+            p_36.add(tid)
 
-    top_t, top_a = {}, {}
+    top_t, top_a, top_short = {}, {}, {}
     for r in fetchall("SELECT kind, term, item_id, rank FROM top_items WHERE user_id = ?", (user_id,)):
         v = TERM_W.get(r["term"], 0.3) * (1 - (r["rank"] - 1) / 50)
         tgt = top_t if r["kind"] == "track" else top_a
         tgt[r["item_id"]] = max(tgt.get(r["item_id"], 0), v)
+        if r["kind"] == "track" and r["term"] == "short_term":
+            top_short[r["item_id"]] = max(top_short.get(r["item_id"], 0), 1 - (r["rank"] - 1) / 50)
 
     rhl = params["repetition_half_life_days"]
     prop_decay, prop_last, ever = {}, {}, set()
@@ -150,8 +162,10 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
             "top_track": top_t.get(tid, 0), "proposals_decay": prop_decay.get(tid, 0),
             "last_proposed_days": prop_last.get(tid), "ever_proposed": tid in ever,
             "bpm": r["bpm"], "dz_rank": r["dz_rank"], "lang": r["lang"], "reviewed": tid in reviewed,
+            "plays_n": p_n.get(tid, 0), "plays_14d": p_14.get(tid, 0), "top_short": top_short.get(tid, 0),
+            "heard": not liked and p_n.get(tid, 0) >= HEARD_MIN_PLAYS,
         }
-        if not liked and tid in disc:
+        if not liked and tid in disc and not t["heard"]:
             d = disc[tid]
             t["disc"] = {"source": d["source"], "reason": d["reason"], "seed": d["seed"],
                          "quality": d["quality"] if d["quality"] is not None else 0.5}

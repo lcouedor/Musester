@@ -331,3 +331,100 @@ def test_wildcards_can_be_disabled():
     for seed in range(6):
         for r in compose_day(cat, {"contexts": ["drive", "workout"], "discovery": 0.3}, p, seed=seed):
             assert "misa" not in r["tracks"]
+
+
+# ------------------------------------------------------------ 5.3 : cohérence
+def test_playlist_named_after_its_content():
+    from engine.compose import _qualifier
+    tracks = {f"r{i}": {"duration_ms": 200000, "f": {"family": "rock", "energy": 4}} for i in range(7)}
+    tracks.update({f"h{i}": {"duration_ms": 200000, "f": {"family": "hip-hop/rap", "energy": 4}} for i in range(3)})
+    res = {"context": "drive", "theme": "hip-hop/rap", "tracks": list(tracks)}
+    assert _qualifier(res, tracks, "auto") == "rock"  # pas « rap » : le contenu est rock
+    mixed = {f"x{i}": {"duration_ms": 200000, "f": {"family": fam, "energy": 2}}
+             for i, fam in enumerate(["rock", "pop", "jazz", "film score", "hip-hop/rap", "electronic"])}
+    assert _qualifier({"context": "drive", "theme": "rock", "tracks": list(mixed)}, mixed, "auto") == "calme"
+
+
+def test_rare_film_score_never_jokes_into_pop():
+    """Hans Zimmer (genre rare chez toi, indispensable) ne s'invite pas dans
+    une playlist pop, ni en joker ni en incontournable."""
+    cat = make_catalog([("pop", 60, 12, True), ("rock", 50, 10, True)])
+    for i in range(8):
+        f = feat("pop")  # son proche de la pop : seul le genre les distingue
+        f["family"] = "film score"
+        cat["tracks"][f"hz{i}"] = {"id": f"hz{i}", "name": f"hz{i}", "artist_ids": ["zimmer"],
+                                   "artist_names": ["Hans Zimmer"], "album_id": "ost", "duration_ms": 200000,
+                                   "f": f, "liked": True, "liked_days": 20, "plays_decay": 3, "top_track": 0}
+    cat["priorities"][("artist", "zimmer")] = "must"
+    for seed in range(8):
+        for r in compose_day(cat, {"contexts": ["commute", "party"], "discovery": 0.3}, merged(), seed=seed):
+            if r["theme"] in ("pop", "rock"):
+                assert not any(t.startswith("hz") for t in r["tracks"]), (seed, r["context"])
+
+
+def test_epic_songs_kept_out_of_focus():
+    from engine.fit import context_fit
+    f = feat("pop")
+    f.update(energy=3, heaviness=1, vocals="sparse", lyrics_focus=0, contexts=dict(focus=2))
+    calm = context_fit(f, "focus")[0]
+    f["moods"] = ["epic", "triumphant"]
+    assert context_fit(f, "focus")[0] < 0.5 <= calm
+
+
+def test_graded_context_override():
+    from engine.fit import context_fit
+    f = feat("metal")
+    for lvl, lo, hi in ((3, 0.85, 1), (2, 0.65, 0.75), (1, 0.5, 0.6)):
+        f["_ctx_forced"] = {"focus": lvl}
+        assert lo <= context_fit(f, "focus")[0] <= hi
+    f["_ctx_forced"] = {"focus": 0}
+    assert context_fit(f, "focus")[0] == 0
+    f["_ctx_forced"] = {"focus": True}  # ancien format booléen
+    assert context_fit(f, "focus")[0] == 0.9
+
+
+def test_interludes_rarely_picked_for_drive():
+    cat = make_catalog(BASE)
+    for t in list(cat["tracks"].values()):
+        if t["id"].startswith("rock_l") and int(t["id"][6:]) < 10:
+            t["duration_ms"] = 55000  # interlude
+    n = 0
+    for seed in range(5):
+        r = by_ctx(compose_day(cat, {"contexts": ["drive"], "discovery": 0.2}, merged(), seed=seed))["drive"]
+        n += sum(1 for t in r["tracks"] if cat["tracks"][t]["duration_ms"] < 60000)
+    assert n <= 3
+
+
+def test_language_majority_bonus():
+    cat = make_catalog([("pop", 80, 20, True)])
+    for i, t in enumerate(cat["tracks"].values()):
+        t["lang"] = "fr" if i % 4 == 0 else "en"
+
+    def share(p):
+        tot = en = 0
+        for seed in range(6):
+            r = compose_day(cat, {"contexts": ["party"], "discovery": 0.1}, p, seed=seed)[0]
+            tot += len(r["tracks"])
+            en += sum(1 for t in r["tracks"] if cat["tracks"][t]["lang"] == "en")
+        return en / tot
+    # Léger bonus : la langue majoritaire gagne un peu de place, sans exclusion
+    assert share(merged()) > share(merged({"weights": {"language": 0}})) + 0.02
+
+
+def test_heard_but_not_liked_is_not_new():
+    from engine.compose import category, why
+    cat = make_catalog(BASE)
+    t = cat["tracks"]["score_d0"]
+    t.update(heard=True, plays_n=12)
+    assert category(t, cat, merged()) == "heard"
+    t["_cat"], t["_prio"] = "heard", ("normal", None)
+    assert "Nouvel artiste" not in why(t)
+
+
+def test_moment_label_uses_short_term_only():
+    from engine.compose import why
+    t = {"_cat": "familiar", "_prio": ("normal", None), "_comp": {"affinity": 0.2}, "liked": True,
+         "top_track": 0.3, "top_short": 0}  # n°1 du top de toujours
+    assert "Dans tes titres du moment" not in why(t)
+    t["plays_14d"] = 4
+    assert "Dans tes titres du moment" in why(t)

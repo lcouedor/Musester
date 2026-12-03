@@ -362,7 +362,18 @@ def dedupe(user_id: str) -> int:
             dup.append(r["track_id"])
     executemany("UPDATE discovery SET status = 'duplicate', status_at = ? WHERE user_id = ? AND track_id = ?",
                 [(now_iso(), user_id, t) for t in dup])
-    return len(dup)
+    # Déjà écouté souvent sans like (≥ 3 fois en 18 mois) : pas une découverte.
+    # Le titre reste proposable, comme « déjà écouté » (cf. engine/data.py).
+    from engine.data import HEARD_DAYS, HEARD_MIN_PLAYS
+    from datetime import datetime, timezone, timedelta
+    since = (datetime.now(timezone.utc) - timedelta(days=HEARD_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fam = [r["track_id"] for r in fetchall("""SELECT d.track_id FROM discovery d JOIN plays p
+                 ON p.user_id = d.user_id AND p.track_id = d.track_id AND p.played_at >= ?
+                 WHERE d.user_id = ? AND d.status IN ('active', 'resting')
+                 GROUP BY d.track_id HAVING COUNT(*) >= ?""", (since, user_id, HEARD_MIN_PLAYS))]
+    executemany("UPDATE discovery SET status = 'familiar', status_at = ? WHERE user_id = ? AND track_id = ?",
+                [(now_iso(), user_id, t) for t in fam])
+    return len(dup) + len(fam)
 
 
 # ------------------------------------------------------- découverte ciblée

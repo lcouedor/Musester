@@ -19,6 +19,16 @@ DEFAULTS = {
         "quota":      1.4,   # rééquilibrage découverte / familiarité
         "discovery_quality": 0.5,
         "noise":      0.18,  # variété entre deux générations
+        "subgenre":   0.35,  # même sous-genre que le reste de la playlist
+        "language":   0.25,  # même langue chantée que la majorité de la playlist
+        "length":     0.5,   # interludes très courts / morceaux très longs
+    },
+    # part de la similarité sonore (vs famille) dans la cohérence de remplissage
+    "sound_weight": 0.55,
+    # durées de titre bienvenues par contexte, en secondes (en dehors : frein doux)
+    "track_length": {
+        "focus": [45, 720], "chill": [50, 660], "drive": [75, 480], "party": [75, 420],
+        "social": [70, 480], "workout": [75, 480], "commute": [70, 480], "morning": [70, 420],
     },
     "fit_threshold": 0.5,       # en dessous : morceau incompatible avec le contexte
     "must_fit_threshold": 0.6,  # un incontournable n'est placé que si vraiment compatible

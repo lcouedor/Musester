@@ -80,13 +80,25 @@ web/             front mobile-first, vanilla JS
 4. **Durée** : on vise la durée du contexte (≥ 45 min). Si le stock compatible ne suffit pas, la playlist est plus courte et le message le dit. On ne force jamais.
 5. **Ordre** : montée progressive (sport, matin), descente (détente), arc (route, soirée), mélange (travail), sans deux titres du même artiste à la suite.
 
-**Catégories** (mix visible sur chaque playlist) : valeur sûre, like récent (vague), redécouverte (liké il y a plus de 120 j, pas entendu depuis 60 j), artiste connu/titre nouveau, nouvel artiste. Les cibles dépendent du réglage découverte du jour et d'un facteur par contexte : le travail tolère moins de nouveauté que la route.
+**Catégories** (mix visible sur chaque playlist) : valeur sûre, like récent (vague), redécouverte (liké il y a plus de 120 j, pas entendu depuis 60 j), **déjà écouté** (pas liké mais écouté au moins 3 fois en 18 mois : familier, compté dans le quota « valeur sûre », jamais présenté comme une découverte et retiré du pool de découverte), artiste connu/titre nouveau, nouvel artiste. Les cibles dépendent du réglage découverte du jour et d'un facteur par contexte : le travail tolère moins de nouveauté que la route.
 
 **Vagues de likes** : un trou de plus de 3 jours sans like, ou une vague qui dépasse 21 jours, ouvre une nouvelle vague. Poids = 0,12 + 0,88 × 2^(−âge / 45 j), l'âge étant compté depuis le dernier like de la vague. Le poids ne dépend pas de la taille de la vague, et les vieilles vagues gardent 12 %.
 
 **Priorités, règle de conflit** : le niveau le plus précis gagne (morceau > album > artiste). « À éviter » sur un artiste invité (featuring) n'exclut pas le morceau. Exemple : un morceau marqué « à éviter » dont l'artiste est incontournable est exclu ; un artiste « à éviter » dont tu marques un titre favori laisse passer ce titre.
 
 **Confiance** : IA plafonnée à 75 % (60 % si « medium », 40 % si l'IA ne connaît pas le morceau), correction humaine 90 %, valeur confirmée (✓) 95 %. Les corrections vivent dans une table séparée et ne sont jamais écrasées par une nouvelle analyse.
+
+**Cohérence (5.3)** :
+- **Nom** : d'après le **contenu final**, pas le thème visé. C'est la famille majoritaire en durée si elle dépasse 40 %, sinon l'univers majoritaire (≥ 55 %), sinon l'ambiance ou l'énergie (« calme », « énergique », « éclectique »). La répartition des genres est affichée sur chaque playlist.
+- **Univers éloigné** : un joker doit avoir une cohérence ≥ 0,3 avec le thème et un univers compatible (affinité > 0,3). Un indispensable n'est jamais placé dans un thème d'univers éloigné (cinématique dans de la pop) : il est signalé comme non placé.
+- **Ambiances par contexte** (`MOOD_PENALTY`, `engine/fit.py`) : par exemple, au travail, épique, triomphant, tendu, rageur et euphorique sont fortement pénalisés. La pénalité est divisée par deux pour un instrumental.
+- **Remplissage** : la similarité sonore pèse 55 % de la cohérence (`sound_weight`), contre 45 % pour la famille. S'y ajoutent un bonus pour le même sous-genre (`weights.subgenre`) et un léger bonus pour la langue majoritaire de la playlist (`weights.language`, les instrumentaux sont neutres). Les titres très courts ou très longs pour le contexte reçoivent un frein doux (`track_length`, jamais une exclusion).
+- **« Convient pour » gradué** : quatre états. Auto (IA), idéal = 3 → fit 0,9 ; possible = 2 → 0,7 ; à la rigueur = 1 → 0,55 ; exclu = 0.
+- **« Dans tes titres du moment »** : réservé au top des 4 dernières semaines (`short_term`) et aux titres écoutés au moins 3 fois en 14 jours.
+
+**Corrections depuis une playlist** (`daily/edit.py`) : « Pas idéal ici » (contexte à 1), « Jamais dans ce type de playlist » (contexte à 0), « Pas aujourd'hui » (écarté pour la journée, rien d'appris) et « Plus jamais » (statut « Pas pour moi »). Le titre retiré est remplacé à la même place par le meilleur candidat suivant (`pick_replacement`), sans recomposer la playlist. Les titres écartés pour la journée sont aussi exclus d'une régénération le même jour.
+
+**Extension d'une correction** : après une correction sur une fiche (genre, caractéristique, contexte), l'app propose de l'appliquer aux autres titres likés de l'album ou de l'artiste, avec une liste à cocher. Ces corrections restent humaines et ne sont jamais écrasées par l'IA.
 
 ## 5. Rétention et playlists gérées
 

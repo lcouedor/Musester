@@ -11,7 +11,7 @@ from flask import Blueprint, request, jsonify, redirect, session
 import config
 from daily import generate as gen
 from daily.questions import build_questions
-from daily import rules as rules_mod, permanent
+from daily import rules as rules_mod, permanent, edit as edit_mod
 from db import fetchall, fetchone, execute
 from engine.compose import explain_track, CATEGORY_FR
 from engine.data import load_catalog, cached_catalog, refresh_track
@@ -193,7 +193,9 @@ def playlists(uid):
         item.update({"mix": ex.get("mix"), "theme": ex.get("theme"), "warnings": ex.get("warnings"),
                      "musts": ex.get("musts"), "count": len(jloads(r["track_ids"], [])),
                      "rules": ex.get("rules"),
-                     "theme_label": FAMILY_FR.get(ex.get("theme"), ""),
+                     "families": [{"family": f, "label": FAMILY_FR.get(f, f), "share": sh}
+                                  for f, sh in (ex.get("families") or [])[:4]],
+                     "theme_label": FAMILY_FR.get(((ex.get("families") or [[ex.get("theme")]])[0][0]), ""),
                      "covers": _covers(jloads(r["track_ids"], []), meta)})
         if detail:
             item["tracks"] = [{**meta.get(t, {"id": t}), **(ex.get("explain", {}).get(t, {}))}
@@ -202,6 +204,24 @@ def playlists(uid):
             item["pool_size"] = ex.get("pool_size")
         out.append(item)
     return ok(out)
+
+
+@bp.route("/api/playlists/<sid>/track/<tid>/remove", methods=["POST"])
+@auth
+def playlist_remove_track(uid, sid, tid):
+    """Retirer un titre d'une playlist du jour : « pas ici » (here_possible /
+    here_excluded), « pas aujourd'hui » (today) ou « plus jamais » (never).
+    Remplacé aussitôt par le meilleur candidat suivant."""
+    mode = (request.get_json(silent=True) or {}).get("mode")
+    try:
+        res = edit_mod.remove_from_playlist(uid, sid, tid, mode)
+    except ValueError as e:
+        return err(str(e))
+    except LookupError as e:
+        return err(str(e), 404)
+    if res["replacement"]:
+        res["track"] = {**_track_meta([res["replacement"]]).get(res["replacement"], {}), **res["explain"]}
+    return ok(res)
 
 
 def _covers(tids, meta, n=4):
@@ -371,6 +391,34 @@ def track_contexts(uid, tid):
     if any(v is not None for v in values.values()):
         _mark_reviewed(uid, tid)
     return ok({"saved": True})
+
+
+@bp.route("/api/track/<tid>/siblings")
+@auth
+def track_siblings(uid, tid):
+    scope = request.args.get("scope", "album")
+    if scope not in ("album", "artist"):
+        return err("scope invalide")
+    return ok(edit_mod.siblings(uid, tid, scope))
+
+
+_PROPAGATABLE = {"family", "energy", "valence", "heaviness", "tempo", "vocals", "lyrics_focus", "texture",
+                 "danceability", "moods"}
+
+
+@bp.route("/api/track/<tid>/propagate", methods=["POST"])
+@auth
+def track_propagate(uid, tid):
+    """Étendre une correction à d'autres titres (album, artiste) cochés."""
+    b = request.get_json(silent=True) or {}
+    feature, ids = b.get("feature"), b.get("track_ids") or []
+    ok_feature = feature in _PROPAGATABLE or (isinstance(feature, str) and feature.startswith("ctx:")
+                                              and feature[4:] in CONTEXTS)
+    if not ok_feature or not isinstance(ids, list):
+        return err("Paramètres invalides")
+    allowed = {s["id"] for sc in ("album", "artist") for s in edit_mod.siblings(uid, tid, sc)}
+    n = edit_mod.propagate(uid, feature, b.get("value"), [i for i in ids if i in allowed])
+    return ok({"applied": n})
 
 
 def _mark_reviewed(uid, tid):

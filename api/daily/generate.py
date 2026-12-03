@@ -120,7 +120,14 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
     seed = int(hashlib.sha1(f"{user_id}|{day}|{attempt}|{only_context}".encode()).hexdigest()[:8], 16)
     job.update("Composition des playlists…", force=True)
 
+    # Titres écartés « pas aujourd'hui » depuis une playlist : pas ce jour-là
+    from daily.edit import skipped_today
+    skip = skipped_today(user_id, day)
+
     def compose(banned=None):
+        banned = {k: set(v) for k, v in (banned or {}).items()}
+        if skip:
+            banned["*"] = banned.get("*", set()) | skip
         return compose_day(catalog, run_intent, params, seed=seed, today_used=today_used,
                            today_artists=today_artists, today_themes=today_themes, banned=banned)
     plans = compose()
@@ -153,6 +160,8 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                        for v in viol if v["context"] == p["context"]]
             checks[p["context"]] = {"rules": len(active_rules), "removed": removed}
 
+    # Ce qu'il faut pour recalculer un remplaçant plus tard (correction depuis la playlist)
+    run_intent_public = {k: v for k, v in run_intent.items() if k != "rules"}
     gen_id = uuid.uuid4().hex
     now = now_iso()
     execute("""INSERT INTO generations (id, user_id, day, mode, answers, intent, status, attempt, created_at, updated_at)
@@ -206,8 +215,9 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                    explain = ?, sync_status = ?, updated_at = ?, regen_count = regen_count + ?
                    WHERE spotify_id = ?""",
                 (name, gen_id, plan["duration_ms"], jdumps(plan["tracks"]),
-                 jdumps({**{k: plan[k] for k in ("explain", "mix", "targets", "theme", "theme_masses", "warnings",
-                                                 "musts", "pool_size")}, "rules": checks.get(ctx)}),
+                 jdumps({**{k: plan.get(k) for k in ("explain", "mix", "targets", "theme", "theme_masses", "warnings",
+                                                     "musts", "pool_size", "families")},
+                         "rules": checks.get(ctx), "intent": run_intent_public, "seed": seed}),
                  sync, now_iso(), 0 if created else 1, sid))
         execute("DELETE FROM proposals WHERE user_id = ? AND playlist_id = ?", (user_id, sid))
         executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category)
