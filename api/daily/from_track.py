@@ -97,10 +97,6 @@ def _add_to_pool(user_id, tid):
             (user_id, tid, now_iso(), now_iso()))
 
 
-VOICE_ASK = {"instrumental": "sans paroles (instrumental)", "fewer": "peu de chant (voix discrètes ou rares)",
-             "vocal": "chanté"}
-
-
 def grow_scene(job, sp, user_id: str, tid: str, settings: dict) -> int:
     """Peu de titres connus dans la scène du titre : on en cherche tout de
     suite (plutôt qu'une playlist raccourcie en attendant la nuit).
@@ -112,7 +108,7 @@ def grow_scene(job, sp, user_id: str, tid: str, settings: dict) -> int:
     try:
         params = merged(settings_get(user_id).get("engine"))
         catalog = load_catalog(user_id, params)
-        voice = VOICE_ASK.get(settings["vocals"], "")
+        voice = scene_fill.VOICE_ASK.get(settings["vocals"], "")
         if settings["scene"] == "open":
             alone = scene_fill.shortfall(catalog, tid, settings["minutes"], "near")
             ask = ", ".join(x for x in (settings["note"], voice) if x)

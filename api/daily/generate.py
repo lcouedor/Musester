@@ -168,6 +168,14 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
         raise ValueError("Bibliothèque pas encore analysée — lance la préparation d'abord")
     # Regroupement des titres choisis : il faut le catalogue (leurs sons)
     intent = build_intent(answers, params, catalog, rules_mod.active(user_id))
+    sp = Spotify(get_valid_token(user_id))
+
+    # Ce que tu demandes (message d'un titre, texte du matin, voix) que la
+    # scène ne sait pas servir : artistes de la scène qui y répondent, cherchés
+    # avant de composer, comme pour une playlist depuis un titre (5.28)
+    if _grow_for_requests(job, sp, user_id, catalog, intent, answers, params, only_context):
+        catalog = load_catalog(user_id, params)
+        intent = build_intent(answers, params, catalog, rules_mod.active(user_id))
 
     active_today = fetchall("""SELECT * FROM managed_playlists WHERE user_id = ? AND day = ? AND status = 'active'""",
                             (user_id, day))
@@ -215,7 +223,6 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                            today_artists=today_artists, today_themes=today_themes, banned=banned, soft=soft,
                            previous=previous)
     plans = compose()
-    sp = Spotify(get_valid_token(user_id))
 
     # Découverte dynamique : si une playlist du jour manque de titres à te
     # faire découvrir dans SON style et SON contexte, on en cherche maintenant.
@@ -384,6 +391,42 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
     execute("UPDATE generations SET status = ?, summary = ?, updated_at = ? WHERE id = ?",
             (status, jdumps(summary), now_iso(), gen_id))
     return summary
+
+
+def _grow_for_requests(job, sp, user_id, catalog, intent, answers, params, only_context=None) -> int:
+    from engine.compose import plan_note
+    from ingest import scene_fill
+    moment = intent.get("moment") or {}
+    got = 0
+    for ctx, sd in (intent.get("seeds") or {}).items():
+        if only_context and ctx != only_context:
+            continue
+        note = dict(plan_note(intent, ctx) or {})
+        for k in ("vocals", "calm"):
+            if moment.get(k) and not note.get(k):
+                note[k] = moment[k]
+        voice = scene_fill.VOICE_ASK.get(note.get("vocals"), "")
+        ask = ", ".join(x for x in ((sd.get("note") or "").strip(), (answers.get("free_text") or "").strip(), voice) if x)
+        if not ask or sd.get("id") not in catalog["tracks"]:
+            continue
+        note = {"prefer_families": [], "avoid_families": [], **note}
+        minutes = (intent.get("durations") or {}).get(ctx) or params["durations"].get(ctx, 60)
+        try:
+            short = scene_fill.request_shortfall(catalog, sd["id"], minutes, "near", note)
+            if not short:
+                continue
+            pop = note.get("popularity") or "any"
+            job.update(f"Je cherche des titres qui collent à ta demande pour « {sd.get('label') or 'ta playlist'} »…",
+                       force=True)
+            artists = scene_fill.scene_ask_artists(catalog, sd["id"], ask, pop)
+            got += len(scene_fill.widen(sp, user_id, catalog, sd["id"], min(30, short), pop, job=job,
+                                        artists=artists, source="scene"))
+        except Exception as e:
+            logger.warning("grow for request failed (%s): %s", ctx, e)
+    if got:
+        from engine.data import invalidate
+        invalidate(user_id)
+    return got
 
 
 def _auto_sounds(user_id: str, day: str, n: int = 2) -> list:

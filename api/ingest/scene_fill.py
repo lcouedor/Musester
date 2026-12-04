@@ -32,6 +32,8 @@ from util import jloads, norm, norm_title, now_iso
 logger = logging.getLogger(__name__)
 
 AVG_MS = 215000
+VOICE_ASK = {"instrumental": "sans paroles (instrumental)", "fewer": "peu de chant (voix discrètes ou rares)",
+             "vocal": "chanté"}
 CUTS = {"strict": 0.5, "near": 0.3, "open": 0.3}
 
 
