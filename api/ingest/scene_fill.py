@@ -58,14 +58,20 @@ _SCHEMA = {
 }
 
 
-def _ai_artists(seed: dict, popularity: str, k: int) -> list:
+_OPEN_SYSTEM = """Tu es un digger musical. On te donne un titre de départ et ce que la personne veut entendre autour (« planant », « en fond pour bosser », « plus doux »…). Nomme des artistes dont la musique correspond à CETTE demande tout en gardant quelque chose du son, de l'humeur ou de la production du titre, même s'ils ne sont pas du même genre ni de la même scène (pour un titre indie rock et « planant » : dream pop, shoegaze doux, ambient pop, post-rock aérien…). Varie les genres voisins, évite les évidences et les têtes d'affiche si on demande des artistes peu connus. Pour chaque artiste, donne 2 titres qui répondent à la demande (titres officiels exacts, versions studio)."""
+
+
+def _ai_artists(seed: dict, popularity: str, k: int, note: str = "") -> list:
     f = seed.get("f") or {}
     user = (f"Titre : {seed.get('name')} — {', '.join(seed.get('artist_names') or [])}\n"
-            f"Sous-genre : {f.get('subgenre') or '?'}\nNombre d'artistes : {k}\n"
+            f"Sous-genre : {f.get('subgenre') or '?'} ; humeurs : {', '.join(f.get('moods') or []) or '?'}\n"
+            + (f"Demande : {note}\n" if note else "")
+            + f"Nombre d'artistes : {k}\n"
             + {"underground": "Artistes peu connus de préférence.", "known": "Artistes connus de préférence."}
             .get(popularity, ""))
     try:
-        out = llm.structured(config.MODEL_DISCOVERY, _SYSTEM, user, _SCHEMA, name="scene_artists")
+        out = llm.structured(config.MODEL_DISCOVERY, _OPEN_SYSTEM if note else _SYSTEM, user, _SCHEMA,
+                             name="open_artists" if note else "scene_artists")
     except Exception as e:
         logger.warning("scene artists AI failed: %s", e)
         return []
@@ -206,21 +212,32 @@ def analyse(ids: list) -> int:
     return n
 
 
+def open_artists(catalog, seed_tid: str, note: str, popularity: str = "any", k: int = 14) -> list:
+    """« Le son d'abord » ou titre seul dans sa scène (5.25) : artistes qui
+    répondent à la demande (« planant ») en gardant quelque chose du son du
+    titre, tous genres confondus. Pas retenus comme proches : ce n'est pas
+    sa scène."""
+    t = catalog["tracks"].get(seed_tid) or {}
+    ai = _ai_artists(t, popularity, k, note or "dans le même esprit, en sortant de sa scène")
+    return [{"name": a["artist"], "titles": a.get("tracks") or []} for a in ai]
+
+
 def widen(sp, user_id: str, catalog, seed_tid: str, n: int, popularity: str = "any",
-          analyse_now: bool = True, job=None) -> list:
-    """Jusqu'à n nouveaux titres de la scène du titre → ids ajoutés au pool
-    (et classés si analyse_now)."""
+          analyse_now: bool = True, job=None, artists: list = None, source: str = "scene") -> list:
+    """Jusqu'à n nouveaux titres de la scène du titre (ou des artistes
+    donnés) → ids ajoutés au pool (et classés si analyse_now)."""
     if n <= 0:
         return []
-    artists = scene_artists(catalog, seed_tid, popularity)
+    artists = artists if artists is not None else scene_artists(catalog, seed_tid, popularity)
     if not artists:
         return []
     pool = _Pool(user_id)
-    added = _resolve_pending(sp, user_id, [a["name"] for a in artists], pool, cap=n)
+    added = [] if source != "scene" else _resolve_pending(sp, user_id, [a["name"] for a in artists], pool, cap=n)
     per = 3 if len(artists) * 2 < n - len(added) else 2
     if len(added) < n:
         if job:
-            job.update(f"Je cherche d'autres titres de cette scène ({len(artists)} artistes)…", force=True)
+            job.update(f"Je cherche d'autres titres {'de cette scène' if source == 'scene' else 'qui collent à ta demande'} "
+                       f"({len(artists)} artistes)…", force=True)
         with ThreadPoolExecutor(6) as ex:
             found = list(ex.map(lambda a: (a, _artist_tracks(sp, a["name"], a["titles"], per)), artists))
         ids = [st["id"] for _, sts in found for st in sts]
@@ -236,7 +253,8 @@ def widen(sp, user_id: str, catalog, seed_tid: str, n: int, popularity: str = "a
                 if len(added) >= n:
                     break
                 if rnd < len(sts) and sts[rnd]["id"] not in played and \
-                        pool.add(sts[rnd], "scene", f"Scène de {seed_name}"[:80], seed_name, 0.68):
+                        pool.add(sts[rnd], source, (f"Scène de {seed_name}" if source == "scene"
+                                                    else f"Dans l'esprit de {seed_name}")[:80], seed_name, 0.68):
                     added.append(sts[rnd]["id"])
     pool.flush()
     if added and analyse_now:

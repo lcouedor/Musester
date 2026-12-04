@@ -1020,7 +1020,9 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                     u += w.get("language", 0.25)
                 if era and _year(t):
                     u -= w.get("era", 0.3) * min(2.0, max(0, abs(_year(t) - era) - 8) / 10)
-                u -= params["artist"]["soft_penalty"] * a_n
+                # Recul progressif (5.25) : le 2e titre d'un artiste passe
+                # facilement, le 4e ou le 5e bien moins (même favori)
+                u -= params["artist"]["soft_penalty"] * a_n * (1 + 0.5 * a_n)
                 u -= params["artist"]["day_penalty"] * max([day_artists.get(a, 0) for a in arts] or [0])
                 if tid in day_used:
                     u -= params["duplicate_penalty"] * (0.35 + 0.65 * (1 - familiarity)) * day_used[tid]

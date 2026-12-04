@@ -571,12 +571,29 @@ def track_review(uid, tid):
     return ok({"reviewed": True})
 
 
+MAX_DEEPEN = 3  # « À explorer » : 3 à la fois, sinon les playlists n'ont plus que de l'inconnu
+
+
+def _deepen_full(uid, scope, item_id):
+    """Message d'erreur si on a déjà 3 « À explorer » (hors celui-ci), sinon None."""
+    rows = [r for r in fetchall("SELECT scope, item_id, label FROM priorities WHERE user_id = ? AND status = 'deepen'",
+                                (uid,)) if (r["scope"], r["item_id"]) != (scope, item_id)]
+    if len(rows) < MAX_DEEPEN:
+        return None
+    names = ", ".join(r["label"] or "?" for r in rows)
+    return f"Déjà {len(rows)} « À explorer » ({names}) : retires-en un d'abord"
+
+
 @bp.route("/api/priority", methods=["PUT"])
 @auth
 def set_priority(uid):
     b = request.get_json(silent=True) or {}
     if b.get("scope") not in ("artist", "album", "track") or b.get("status") not in STATUSES or not b.get("item_id"):
         return err("Paramètres invalides")
+    if b["status"] == "deepen":
+        full = _deepen_full(uid, b["scope"], b["item_id"])
+        if full:
+            return err(full)
     if b["status"] == "normal":
         execute("DELETE FROM priorities WHERE user_id = ? AND scope = ? AND item_id = ?", (uid, b["scope"], b["item_id"]))
     else:
@@ -643,6 +660,9 @@ def explore(uid):
     b = request.get_json(silent=True) or {}
     if b.get("scope") not in ("artist", "album") or not b.get("item_id"):
         return err("Paramètres invalides")
+    full = _deepen_full(uid, b["scope"], b["item_id"])
+    if full:
+        return err(full)
     execute("""INSERT INTO priorities (user_id, scope, item_id, status, label, updated_at) VALUES (?, ?, ?, 'deepen', ?, ?)
                ON CONFLICT (user_id, scope, item_id) DO UPDATE SET status = excluded.status,
                label = COALESCE(excluded.label, priorities.label), updated_at = excluded.updated_at""",

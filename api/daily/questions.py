@@ -9,6 +9,7 @@ Les réponses par défaut sont préremplies à partir des habitudes : dernier
 niveau de découverte, d'énergie, de durée.
 """
 import logging
+import re
 import random
 from datetime import date
 
@@ -217,9 +218,48 @@ _FT_SYSTEM = """Traduis la demande libre d'un utilisateur (en français) en ajus
     """. vibe='auto' si rien n'est dit sur l'ambiance. vocals : 'instrumental' si la musique doit rester sans paroles (concentration, lecture…), 'fewer' si peu de chant gênerait moins (en fond pendant une partie, une discussion…), 'vocal' si on veut chanter, 'any' sinon. calm : true seulement si le moment demande une musique douce et sans agressivité (s'endormir, lire, dîner calme…). energy_shift : -1 si le moment appelle plus calme, +1 si plus d'énergie, 0 sinon. moments : seulement si la demande décrit PLUSIEURS moments d'écoute distincts dans la journée (ex. « focus la journée et sport le soir » → 2 éléments) ; un élément par moment, avec label (2 à 4 mots, français, ex. « Sport du soir »), context (situation la plus proche), ses propres energy_shift / vocals / calm, minutes (0 si non précisé). Liste vide s'il n'y a qu'un moment ou aucun : les champs globaux suffisent alors. prefer_families / avoid_families : genres précis demandés ou refusés (« rock doux » → rock, pop rock), vides sinon. popularity : 'underground' si on demande des artistes peu connus / confidentiels / pas mainstream, 'known' si on veut des titres connus / des classiques, 'any' sinon. texture : 'ambient' si on demande une musique d'ambiance, planante, atmosphérique, en nappes, pour le fond, 'any' sinon. N'invente rien qui n'est pas demandé. durations seulement si une durée est explicitement mentionnée. summary: reformulation en 8 mots max."""
 
 
+_KW = {
+    "calm": r"\b(doux|douce|calmes?|tranquilles?|apais\w*|pos[ée]e?s?|relax\w*|s'endormir|dormir|zen)\b",
+    "ambient": r"\b(planant\w*|ambiant\w*|d'ambiance|atmosph[ée]riques?|nappes?|en fond|fond sonore|aérien\w*)\b",
+    "instrumental": r"(sans paroles?|sans voix|sans chant|instrumenta\w*)",
+    "energy": r"\b(énergiques?|p[êe]chus?|intenses?|patate|qui bouge|ça bouge|nerveu\w*)\b",
+    "underground": r"(underground|(pas|peu) (trop |très |si )?connus?|confidentiel\w*|pas mainstream|méconnus?|obscurs?)",
+    "known": r"\b(connus|classiques|tubes|hits|mainstream)\b",
+}
+
+
+def _keywords(text: str, out: dict) -> dict:
+    """Les mots clés d'un message valent toujours la même chose, quoi qu'en
+    pense l'IA (5.25) : « doux » = calme, « planant » = ambiance, « sans
+    paroles » seulement si c'est écrit. Pour la playlist (ou la journée)
+    concernée uniquement, jamais une règle permanente."""
+    t = (text or "").lower()
+    out = dict(out or {})
+    has = {k: bool(re.search(rx, t)) for k, rx in _KW.items()}
+    if has["calm"]:
+        out["calm"] = True
+        out["energy_shift"] = -1
+    elif has["energy"]:
+        out["calm"] = False
+        out["energy_shift"] = 1
+    if has["ambient"]:
+        out["texture"] = "ambient"
+    if has["instrumental"]:
+        out["vocals"] = "instrumental"
+    elif out.get("vocals") == "instrumental":
+        # Pas écrit : un peu de chant ne gêne pas (« en fond pour bosser »)
+        out["vocals"] = "fewer"
+    if has["underground"] and "pas underground" not in t:
+        out["popularity"] = "underground"
+    elif has["known"]:
+        out["popularity"] = "known"
+    return out
+
+
 def interpret_free_text(text: str) -> dict:
     try:
-        return llm.structured(config.MODEL_LIGHT, _FT_SYSTEM, text[:500], _FT_SCHEMA, name="adjust")
+        out = llm.structured(config.MODEL_LIGHT, _FT_SYSTEM, text[:500], _FT_SCHEMA, name="adjust")
     except Exception as e:
         logger.warning("free text interpretation failed: %s", e)
-        return {}
+        out = {}
+    return _keywords(text, out)

@@ -99,17 +99,27 @@ def _add_to_pool(user_id, tid):
 
 def grow_scene(job, sp, user_id: str, tid: str, settings: dict) -> int:
     """Peu de titres connus dans la scène du titre : on en cherche tout de
-    suite (plutôt qu'une playlist raccourcie en attendant la nuit)."""
-    if settings["scene"] == "open":
-        return 0
+    suite (plutôt qu'une playlist raccourcie en attendant la nuit).
+    « Le son d'abord » (5.25) : si tu as écrit ce que tu veux (« planant »)
+    ou si le titre est presque seul dans sa scène, l'IA cherche des artistes
+    qui y répondent en gardant quelque chose de son son, tous genres
+    confondus : c'est là que la découverte sert le plus."""
     from ingest import scene_fill
     try:
         params = merged(settings_get(user_id).get("engine"))
         catalog = load_catalog(user_id, params)
-        short = scene_fill.shortfall(catalog, tid, settings["minutes"], settings["scene"])
-        if not short:
-            return 0
-        got = scene_fill.widen(sp, user_id, catalog, tid, min(45, short), settings["popularity"], job=job)
+        if settings["scene"] == "open":
+            alone = scene_fill.shortfall(catalog, tid, settings["minutes"], "near")
+            if not settings["note"] and alone < 10:
+                return 0
+            artists = scene_fill.open_artists(catalog, tid, settings["note"], settings["popularity"])
+            got = scene_fill.widen(sp, user_id, catalog, tid, 24, settings["popularity"], job=job,
+                                   artists=artists, source="open")
+        else:
+            short = scene_fill.shortfall(catalog, tid, settings["minutes"], settings["scene"])
+            if not short:
+                return 0
+            got = scene_fill.widen(sp, user_id, catalog, tid, min(45, short), settings["popularity"], job=job)
         if got:
             from engine.data import invalidate
             invalidate(user_id)
