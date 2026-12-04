@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.28.0'
+const VERSION = '5.28.1'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -1588,7 +1588,8 @@ async function loadMine() {
 
 function showMineJob() {
   const b = $('mine-job')
-  if (b) b.innerHTML = S.mineJob ? `<div class="row" style="margin:12px 0"><span class="spinner"></span><span class="small grow">${esc(S.mineJob.message || '…')}</span></div>` : ''
+  // Plusieurs créations / recompositions peuvent tourner en même temps
+  if (b) b.innerHTML = Object.values(S.mineJobs || {}).map(j => `<div class="row" style="margin:12px 0"><span class="spinner"></span><span class="small grow">${esc(j.message || '…')}</span></div>`).join('')
 }
 
 function openCreate(seed = null, sid = null, settings = null) {
@@ -1658,21 +1659,23 @@ async function submitCreate() {
   if (!c.sid && !c.seed) { toast('Choisis un titre de départ'); return }
   closeSheet()
   if (S.screen !== 'mine') go('mine')
+  let jid = null
   try {
     const { job_id } = c.sid
       ? await api(`/api/mine/${c.sid}`, { method: 'POST', body: { settings: c.settings } })
       : await api('/api/mine', { method: 'POST', body: { id: c.seed.id, settings: c.settings } })
-    S.mineJob = { message: "C'est parti…" }
+    jid = job_id
+    S.mineJobs = { ...(S.mineJobs || {}), [job_id]: { message: "C'est parti…" } }
     showMineJob()
-    const j = await pollJob(job_id, (j) => { S.mineJob = j; showMineJob() })
-    S.mineJob = null
+    const j = await pollJob(job_id, (j) => { if (S.mineJobs[job_id]) S.mineJobs[job_id] = j; showMineJob() })
+    delete S.mineJobs[job_id]
     showMineJob()
     if (j.status === 'error') { toast(j.error || 'Erreur', true); return }
     const r = j.result || {}
     toast(`${r.name} : ${r.tracks} titres`)
     if (S.screen === 'mine') loadMine()
     if (r.spotify_id) showPlaylist(r.spotify_id)
-  } catch (e) { S.mineJob = null; showMineJob(); toast(e.message, true) }
+  } catch (e) { if (jid && S.mineJobs) delete S.mineJobs[jid]; showMineJob(); toast(e.message, true) }
 }
 
 async function deleteMine(sid) {

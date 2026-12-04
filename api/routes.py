@@ -908,7 +908,7 @@ def mine_root(uid):
         tid = (b.get("id") or "").strip()
         if not tid:
             return err("Choisis un titre de départ")
-        return ok({"job_id": jobs.start("mine", uid, from_track.create, uid, tid, b.get("settings") or {})})
+        return ok({"job_id": jobs.start(f"mine-new:{tid}", uid, from_track.create, uid, tid, b.get("settings") or {})})
     rows = fetchall("""SELECT * FROM managed_playlists WHERE user_id = ? AND status = 'kept'
                        ORDER BY created_at DESC""", (uid,))
     meta = _track_meta([t for r in rows for t in jloads(r["track_ids"], [])[:8]])
@@ -933,7 +933,7 @@ def mine_item(uid, sid):
             return err(str(e), 404)
         return ok({"deleted": True})
     b = request.get_json(silent=True) or {}
-    return ok({"job_id": jobs.start("mine", uid, from_track.refresh, uid, sid, b.get("settings"))})
+    return ok({"job_id": jobs.start(f"mine:{sid}", uid, from_track.refresh, uid, sid, b.get("settings"))})
 
 
 @bp.route("/api/spotify/search")
