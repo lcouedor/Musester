@@ -20,7 +20,7 @@ def test_derive_scales():
     assert m["energy"] == 5
     # Solo de guitare saturée : pas pris pour de l'instrumental
     assert m["vocals"] == "sparse"
-    assert d["energy"] >= 4 and d["danceability"] == 5 and d["vocals"] == "vocal"
+    assert d["energy"] >= 4 and d["danceability"] >= 3 and d["vocals"] == "vocal"
     assert AU.derive({}) == {}
 
 
@@ -28,7 +28,8 @@ def test_fusion_audio_wins_only_when_ai_doubts():
     params = merged()
     audio = {"a": AU.derive(PIANO)}
     f, meta = resolve_features(AI, {}, params, audio, None)
-    assert f["energy"] == 4 and meta["energy"]["source"] == "ai" and meta["energy"]["audio_value"] == 1
+    # Désaccord net sur un titre que l'IA connaît : la moyenne des deux
+    assert f["energy"] == 3 and meta["energy"]["source"] == "audio" and meta["energy"]["audio_value"] == 1
     unknown = {**AI, "known": False, "confidence": "low"}
     f, meta = resolve_features(unknown, {}, params, audio, None)
     assert f["energy"] == 1 and f["vocals"] == "instrumental" and meta["energy"]["source"] == "audio"
@@ -52,7 +53,7 @@ def test_calibrated_winner_applies_to_known_tracks():
     audio = {"a": AU.derive(PIANO)}
     calib = {"features": {"energy": {"winner": "audio", "audio": 0.83}, "vocals": {"winner": "ai"}}}
     f, meta = resolve_features(AI, {}, params, audio, calib)
-    assert f["energy"] == 1 and meta["energy"]["confidence"] == 0.83
+    assert f["energy"] == 3  # énergie : la moyenne, même avec un gagnant
     assert f["vocals"] == "vocal"
 
 

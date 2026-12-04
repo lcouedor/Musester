@@ -273,6 +273,24 @@ TABLES = [
         resolved_at TEXT,
         PRIMARY KEY (user_id, dz_id)
     )""",
+    # Scènes (5.21) : artistes proches selon Deezer (ceux qu'écoutent les
+    # mêmes gens), récupérés la nuit sur GitHub ; et chaque sous-genre de
+    # l'IA rattaché à une scène, avec les scènes voisines.
+    """CREATE TABLE IF NOT EXISTS artist_related (
+        artist_id  TEXT NOT NULL,
+        rel_dz     TEXT NOT NULL,
+        rel_name   TEXT NOT NULL,
+        rel_norm   TEXT NOT NULL,
+        rank       INTEGER,
+        nb_fan     INTEGER,
+        PRIMARY KEY (artist_id, rel_dz)
+    )""",
+    """CREATE TABLE IF NOT EXISTS subgenre_scenes (
+        subgenre   TEXT PRIMARY KEY,
+        scene      TEXT NOT NULL,
+        near       TEXT,
+        updated_at TEXT NOT NULL
+    )""",
     """CREATE TABLE IF NOT EXISTS daily_questions (
         user_id    TEXT NOT NULL,
         day        TEXT NOT NULL,
@@ -326,6 +344,7 @@ COLUMNS = [
     ("proposals", "position", "INTEGER"),
     # Contexte de la playlist proposée (moment de la journée où tu l'écoutes)
     ("proposals", "context", "TEXT"),
+    ("artists", "related_at", "TEXT"),
 ]
 
 

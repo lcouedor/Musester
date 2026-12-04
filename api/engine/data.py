@@ -109,7 +109,14 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
            WHERE user_id = ? AND played_at >= ?)""", (user_id, _iso_days_ago(now, HEARD_DAYS)))}
     slots = {r["spotify_id"]: jloads(r["track_ids"], []) for r in fetchall(
         "SELECT spotify_id, track_ids FROM managed_playlists WHERE user_id = ?", (user_id,))}
-    sig = SIG.analyze(plays, durs, slots) if plays else {}
+    # Tout ce qu'un emplacement a jamais proposé (il change chaque jour) :
+    # une écoute « depuis la playlist » d'un titre qui n'y a jamais été,
+    # c'est l'autoplay de Spotify après la fin, pas un succès de Musester
+    members = {k: set(v) for k, v in slots.items()}
+    for r in fetchall("SELECT DISTINCT playlist_id, track_id FROM proposals WHERE user_id = ?", (user_id,)):
+        if r["playlist_id"] in members:
+            members[r["playlist_id"]].add(r["track_id"])
+    sig = SIG.analyze(plays, durs, slots, members) if plays else {}
     # Skips vus en direct (mode radio) : certains, sans déduction
     for r in fetchall("SELECT track_id, at FROM skips WHERE user_id = ? AND at >= ?",
                       (user_id, _iso_days_ago(now, HEARD_DAYS))):

@@ -50,12 +50,14 @@ def played_at_marks_end(seq: list, durations: dict) -> bool:
     return end >= start
 
 
-def analyze(plays: list, durations: dict, playlists: dict = None) -> dict:
+def analyze(plays: list, durations: dict, playlists: dict = None, members: dict = None) -> dict:
     """plays : [{track_id, played_at, context_uri?, reason_end?, ms_played?, source?}]
     durations : {track_id: ms}. playlists : {spotify_id: [track_ids dans l'ordre]}
     (playlists Musester). → {track_id: {"skips": [t…], "loops": n, "musester": n}}
     (les skips sont horodatés pour alimenter la fatigue)."""
     playlists = playlists or {}
+    # Titres qu'un emplacement a vraiment proposés (sinon : ordre actuel)
+    members = {k: set(v) for k, v in (members or playlists).items()}
     seq = sorted((dict(p, _t=_ts(p)) for p in plays), key=lambda p: p["_t"])
     out = {}
 
@@ -68,7 +70,7 @@ def analyze(plays: list, durations: dict, playlists: dict = None) -> dict:
     for i, p in enumerate(seq):
         tid = p["track_id"]
         uri = p.get("context_uri") or ""
-        if uri.startswith("spotify:playlist:") and uri.split(":")[-1] in playlists:
+        if uri.startswith("spotify:playlist:") and tid in members.get(uri.split(":")[-1], ()):
             st(tid)["musester"] += 1
         # C. historique importé : la raison de fin dit tout
         if p.get("reason_end"):

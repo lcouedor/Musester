@@ -66,7 +66,7 @@ def remove_from_playlist(user_id: str, sid: str, tid: str, mode: str, sp=None) -
 
 
 def _remove(user_id: str, sid: str, tid: str, mode: str, sp=None) -> dict:
-    row = fetchone("SELECT * FROM managed_playlists WHERE spotify_id = ? AND user_id = ? AND status = 'active'",
+    row = fetchone("SELECT * FROM managed_playlists WHERE spotify_id = ? AND user_id = ? AND status IN ('active', 'kept')",
                    (sid, user_id))
     if not row:
         raise LookupError("Playlist introuvable")

@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.20.0'
+const VERSION = '5.21.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -340,7 +340,7 @@ function go(name) {
   navIcons()
   window.scrollTo(0, 0)
   if (name === 'today') renderToday()
-  if (name === 'perm') renderPermanents()
+  if (name === 'mine') renderMine()
   if (name === 'library') renderLibrary()
   if (name === 'history') renderHistory()
   if (name === 'settings') renderSettings()
@@ -470,10 +470,10 @@ async function loadHome(generated) {
   const ago = (iso) => { const d = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000); return d <= 0 ? "aujourd'hui" : d === 1 ? 'hier' : `il y a ${d} j` }
   const parts = []
   if (generated) parts.push(shelf('Tes découvertes du jour', 'sparkle', h.discoveries.map(t => trackTile(t, t.playlist ? 'Dans ' + t.playlist : '', true))))
-  parts.push(shelf('Tes permanentes', 'bookmark',
-    [...h.permanents.map(p => `<button class="tile" onclick="go('perm');setTimeout(()=>showPermanent('${p.id}'),50)">${mosaic(p.covers)}<span class="t">${esc(p.name)}</span><span class="s">${p.count} titres</span></button>`),
-      `<button class="tile" onclick="go('perm')"><div class="ph">${ic('plus')}</div><span class="t">Nouvelle</span><span class="s">à partir d'une envie</span></button>`],
-    `<button class="more" onclick="go('perm')">Tout voir</button>`))
+  parts.push(shelf('Tes playlists', 'bookmark',
+    [...(h.mine || []).map(p => `<button class="tile" onclick="showPlaylist('${p.spotify_id}')">${mosaic(p.covers)}<span class="t">${esc(p.name)}</span><span class="s">${p.count} titres</span></button>`),
+      `<button class="tile" onclick="openCreate()"><div class="ph">${ic('plus')}</div><span class="t">Nouvelle</span><span class="s">depuis un titre</span></button>`],
+    `<button class="more" onclick="go('mine')">Tout voir</button>`))
   parts.push(shelf('Tu écoutes en ce moment', 'headphones', h.recent_plays.map(t => trackTile(t))))
   parts.push(shelf('Tes derniers likes', 'heart', h.recent_likes.map(t => trackTile(t, ago(t.at)))))
   box.innerHTML = parts.join('')
@@ -862,7 +862,7 @@ async function showPlaylist(id, scroll = 0) {
   stopPreview()
   openSheet(`<div class="pl-hero"><div class="skel" style="width:200px;height:200px"></div></div>${skeleton(5)}`)
   try {
-    const all = await api(`/api/playlists?day=${today()}&detail=1`)
+    const all = await api(`/api/playlists?id=${encodeURIComponent(id)}&detail=1`)
     const p = all.find(x => x.spotify_id === id)
     if (!p) return closeSheet()
     const removed = p.rules?.removed || []
@@ -872,10 +872,14 @@ async function showPlaylist(id, scroll = 0) {
       <div class="pl-title"><h1>${esc(p.name.split(' — ')[0])}</h1>
         <div class="sub">${p.from ? `${/^sound/.test(p.context) ? 'Autour de ' + (p.from.labels || [p.from.label]).map(l => `« ${esc(l)} »`).join(' et ') : `À partir de « ${esc(p.from.label)} »`} · ` : ''}<span class="mono">${mins(p.duration_ms)} min · ${p.count} titres</span></div></div>
       <div class="pl-bar">
-        <button class="btn icon" onclick="closeSheet();regen('${p.context}')" aria-label="Refaire cette playlist">${ic('refresh')}</button>
+        ${p.kept ? `<button class="btn icon" onclick="closeSheet();setTimeout(()=>openCreate(null,'${p.spotify_id}',${JSON.stringify(p.settings || {}).replace(/"/g, '&quot;')}),250)" aria-label="Régler et recomposer">${ic('sliders')}</button>
+          <button class="btn icon" onclick="deleteMine('${p.spotify_id}')" aria-label="Supprimer">${ic('trash')}</button>`
+        : `<button class="btn icon" onclick="closeSheet();regen('${p.context}')" aria-label="Refaire cette playlist">${ic('refresh')}</button>`}
         <button class="btn icon" onclick="$('pl-search').classList.toggle('hidden');$('pl-q').focus()" aria-label="Chercher dans la playlist">${ic('search')}</button>
         <a class="btn play lg" href="https://open.spotify.com/playlist/${p.spotify_id}" target="_blank" rel="noopener" aria-label="Écouter sur Spotify">${ic('play')}</a>
       </div>
+      ${p.understood?.length ? `<div class="understood">${ic('chat')}<span>J'ai compris : ${p.understood.map(u => `<b>${esc(u)}</b>`).join(' · ')}${p.kept ? ` <button class="linkish" onclick="closeSheet();setTimeout(()=>openCreate(null,'${p.spotify_id}',${JSON.stringify(p.settings || {}).replace(/"/g, '&quot;')}),250)">corriger</button>` : ''}</span></div>` : ''}
+      ${(p.warnings || []).map(w => `<div class="info">${ic('info')}<span>${esc(w)}</span></div>`).join('')}
       ${mixCard(p, rules)}
       ${famLine(p.families)}
       ${removed.length ? `<div class="info">${ic('shield')}<span>Retirés car contraires à tes règles : ${removed.map(r => `<b>${esc(r.name)}</b> (${esc(r.artist)}) : ${esc(r.why)}`).join(' · ')}</span></div>` : ''}
@@ -1152,14 +1156,10 @@ function cycleCtx(id, ctx) {
 
 // Ajoute le titre à l'intention du jour : la playlist qui lui va le mieux est
 // refaite en partant de lui (ou la journée démarre, si rien n'est encore généré)
-async function seedPlaylist(id, label) {
-  const sum = S.status?.generation?.summary
-  const full = (sum?.playlists || []).length >= 4
-  const msg = `Une nouvelle playlist autour de « ${label} »${full ? ' (elle remplace ta dernière playlist du jour)' : ', les autres ne bougent pas'}. Tu peux préciser ce que tu veux en entendre :`
-  const note = await ask('Partir de ce titre ?', msg, { ok: 'Créer la playlist', icon: 'wand', input: { placeholder: 'Facultatif. Ex. « rock doux », « plus énergique », « sans paroles »…' } })
-  if (note === null) return
+function seedPlaylist(id, label) {
+  const t = S.track && S.track.id === id ? S.track : {}
   closeSheet()
-  generate('seed', null, { kind: 'track', id, label, ...(note ? { note } : {}) })
+  setTimeout(() => openCreate({ id, label, name: t.name || label, artists: t.artists, cover: t.cover }), 250)
 }
 
 function moodInfo(m) {
@@ -1535,121 +1535,138 @@ async function rejectDisc(id, btn) {
   try { await api(`/api/discovery/${id}`, { method: 'DELETE' }); btn.closest('.track').remove(); toast('Retiré') } catch (e) { toast(e.message, true) }
 }
 
-// ── playlists permanentes ────────────────────────────────────────────────
-async function renderPermanents() {
-  const el = $('screen-perm')
-  el.innerHTML = `<h1>Permanentes</h1>
-    <p class="lib-sentence">Des playlists qui restent, à côté de celles du jour.</p>
-    <div class="card create">
-      <div class="label" style="margin-bottom:8px">Décris une envie</div>
-      <textarea id="perm-prompt" placeholder="Ex. « métal symphonique épique pour courir », « mes chansons françaises douces »"></textarea>
-      <div class="row sw-row between"><div class="grow"><b style="font-size:15px">Ajouter mes nouveaux likes</b><div class="small muted">Quand tu likes un titre qui lui va, il y entre tout seul.</div></div>
-        ${sw(S.permAuto !== false, `S.permAuto=${S.permAuto === false};this.classList.toggle('on');this.setAttribute('aria-checked',S.permAuto)`, 'Ajouter mes nouveaux likes')}</div>
-      <div id="perm-job"></div>
-      <button class="btn primary block" id="perm-go" onclick="createPermanent()">${ic('wand')}Créer la playlist</button>
-    </div>
-    <div class="section-title"><h2>Mes permanentes</h2><span class="n mono" id="perm-n"></span></div>
-    <div id="perm-list">${skeleton(3)}</div>`
-  if (S.permJob) showPermJob()
-  loadPermanents()
+// ── mes playlists : depuis un titre, gardées (5.21) ──────────────────────
+// Remplacent les « permanentes » : on part d'un titre (de ta bibliothèque
+// ou de n'importe où sur Spotify) et de quelques réglages.
+const MINE_DEFAULTS = { minutes: 90, scene: 'near', discovery: 'balanced', popularity: 'any', energy: 0, vocals: 'any', note: '' }
+const MINE_OPTS = {
+  minutes: [[45, '45 min'], [90, '1 h 30'], [120, '2 h'], [180, '3 h']],
+  scene: [['strict', 'Sa scène', "Les artistes de son univers, rien d'autre (plus courte s'il le faut)"], ['near', 'Et ses voisines', "Sa scène et celles qui s'en approchent"], ['open', "Le son d'abord", 'Tout ce qui sonne pareil, même ailleurs']],
+  discovery: [['comfort', 'Mes titres'], ['balanced', 'Un peu des deux'], ['explore', 'Découvertes']],
+  popularity: [['any', 'Peu importe'], ['underground', 'Peu connus'], ['known', 'Connus']],
+  energy: [[-1, 'Plus calme'], [0, 'Comme le titre'], [1, 'Plus intense']],
+  vocals: [['any', 'Peu importe'], ['fewer', 'Peu de chant'], ['instrumental', 'Sans paroles']],
+}
+const MINE_LABELS = { minutes: 'Durée', scene: 'Rester dans', discovery: 'Découvertes', popularity: 'Notoriété des artistes', energy: 'Énergie', vocals: 'Voix' }
+
+async function renderMine() {
+  const el = $('screen-mine')
+  el.innerHTML = `<h1>Mes playlists</h1>
+    <p class="lib-sentence">Pars d'un titre, règle quelques curseurs : la playlist reste, à côté de celles du jour.</p>
+    <button class="btn primary block" onclick="openCreate()">${ic('plus')}Nouvelle playlist depuis un titre</button>
+    <div id="mine-job"></div>
+    <div class="section-title"><h2>Gardées</h2><span class="n mono" id="mine-n"></span></div>
+    <div id="mine-list">${skeleton(3)}</div>`
+  showMineJob()
+  loadMine()
 }
 
-async function loadPermanents() {
+async function loadMine() {
   let list
-  try { list = await api('/api/permanent') } catch (e) { if ($('perm-list')) $('perm-list').innerHTML = `<p class="err">${esc(e.message)}</p>`; return }
-  const box = $('perm-list')
+  try { list = await api('/api/mine') } catch (e) { if ($('mine-list')) $('mine-list').innerHTML = `<p class="err">${esc(e.message)}</p>`; return }
+  const box = $('mine-list')
   if (!box) return
-  if ($('perm-n')) $('perm-n').textContent = list.length || ''
-  if (!list.length) { box.innerHTML = `<div class="card empty">${ic('bookmark', 'big')}Aucune playlist permanente pour l'instant.</div>`; return }
+  if ($('mine-n')) $('mine-n').textContent = list.length || ''
+  if (!list.length) { box.innerHTML = `<div class="card empty">${ic('bookmark', 'big')}Aucune pour l'instant. Pars d'un titre que tu aimes.</div>`; return }
   box.innerHTML = `<div class="list">${list.map((p, j) => `
-    <div class="perm-row rise" style="--i:${j}" onclick="showPermanent('${p.id}')">${mosaic(p.covers)}
+    <div class="perm-row rise" style="--i:${j}" onclick="showPlaylist('${p.spotify_id}')">${mosaic(p.covers)}
       <div class="grow"><div class="tt">${esc(p.name)}</div>
-      <div class="ta">${p.status === 'active' ? `<span class="mono">${p.count}</span> titres` : p.status === 'building' ? 'en préparation…' : 'vide'}${p.auto_update ? ' · se met à jour' : ''}</div></div>
+      <div class="ta">${p.from ? `Depuis « ${esc(p.from.label)} » · ` : ''}<span class="mono">${p.count}</span> titres · <span class="mono">${p.minutes}</span> min</div></div>
       <span class="chev" style="color:var(--text-3);display:flex">${ic('chev')}</span></div>`).join('')}</div>`
 }
 
-function showPermJob() {
-  const b = $('perm-job')
-  if (!b) return
-  b.innerHTML = S.permJob ? `<div class="row" style="margin:10px 0"><span class="spinner"></span><span class="small grow">${esc(S.permJob.message || '…')}</span></div>` : ''
-  const go = $('perm-go')
-  if (go) go.disabled = !!S.permJob
+function showMineJob() {
+  const b = $('mine-job')
+  if (b) b.innerHTML = S.mineJob ? `<div class="row" style="margin:12px 0"><span class="spinner"></span><span class="small grow">${esc(S.mineJob.message || '…')}</span></div>` : ''
 }
 
-async function runPermJob(start, okMsg) {
-  try {
-    const { job_id } = await start()
-    S.permJob = { message: 'C\'est parti…' }
-    showPermJob()
-    const j = await pollJob(job_id, (j) => { S.permJob = j; showPermJob() })
-    S.permJob = null
-    showPermJob()
-    if (j.status === 'error') toast(j.error || 'Erreur', true)
-    else toast(okMsg(j.result || {}))
-    if (S.screen === 'perm') loadPermanents()
-  } catch (e) { S.permJob = null; showPermJob(); toast(e.message, true) }
+function openCreate(seed = null, sid = null, settings = null) {
+  S.create = { seed, sid, settings: { ...MINE_DEFAULTS, ...(settings || {}) }, results: [] }
+  drawCreate()
 }
 
-function createPermanent() {
-  const prompt = $('perm-prompt').value.trim()
-  if (prompt.length < 4) { toast('Décris la playlist que tu veux'); return }
-  const auto = S.permAuto !== false
-  runPermJob(() => api('/api/permanent', { method: 'POST', body: { prompt, auto_update: auto } }), r => {
-    if ($('perm-prompt')) $('perm-prompt').value = ''
-    if (!auto && r.id) api(`/api/permanent/${r.id}`, { method: 'PUT', body: { auto_update: false } }).then(() => S.screen === 'perm' && loadPermanents()).catch(() => {})
-    return `Playlist créée : ${r.count} titres`
-  })
+function drawCreate() {
+  const c = S.create
+  const seedBox = c.seed
+    ? `<div class="track">${cover(c.seed.cover)}<div class="grow"><div class="tt">${esc(c.seed.name || c.seed.label)}</div><div class="ta">${esc((c.seed.artists || []).join(', '))}</div></div>
+        <button class="btn icon" onclick="S.create.seed=null;keepNote();drawCreate()" aria-label="Changer de titre">${ic('x')}</button></div>`
+    : `<div class="search">${ic('search')}<input type="search" id="create-q" placeholder="Un titre ou un artiste, dans tes likes ou partout" oninput="createSearch()"></div><div id="create-res" class="list"></div>`
+  const row = (k) => `<div class="label" style="margin:18px 0 8px">${MINE_LABELS[k]}</div><div class="chips">${MINE_OPTS[k].map(([v, l, d]) =>
+    `<button class="chip ${String(c.settings[k]) === String(v) ? 'on' : ''}" onclick="setCreate('${k}',${JSON.stringify(v).replace(/"/g, '&quot;')},this)">${l}</button>`).join('')}</div>
+    ${k === 'scene' ? `<p class="small muted" id="scene-hint" style="margin-top:6px">${esc(MINE_OPTS.scene.find(o => o[0] === c.settings.scene)[2])}</p>` : ''}`
+  openSheet(`<h2 style="margin-bottom:4px">${c.sid ? 'Régler la playlist' : 'Nouvelle playlist'}</h2>
+    ${c.sid ? '<p class="small muted">Elle sera recomposée avec ces réglages, dans la même playlist Spotify.</p>' : `<div class="label" style="margin:16px 0 8px">Titre de départ</div>${seedBox}`}
+    ${['minutes', 'scene', 'discovery', 'popularity', 'energy', 'vocals'].map(row).join('')}
+    <div class="label" style="margin:18px 0 8px">Un mot de plus ?</div>
+    <textarea id="create-note" placeholder="Facultatif. Ex. « rock doux », « pour coder la nuit », « planant »">${esc(c.settings.note || '')}</textarea>
+    <button class="btn primary block" style="margin-top:18px" onclick="submitCreate()">${ic('wand')}${c.sid ? 'Recomposer' : 'Créer la playlist'}</button>`)
 }
 
-function refreshPermanent(id, prompt = null) {
+function keepNote() { if ($('create-note') && S.create) S.create.settings.note = $('create-note').value }
+
+function setCreate(k, v, btn) {
+  S.create.settings[k] = v
+  btn.parentElement.querySelectorAll('.chip').forEach(b => b.classList.toggle('on', b === btn))
+  if (k === 'scene' && $('scene-hint')) $('scene-hint').textContent = MINE_OPTS.scene.find(o => o[0] === v)[2]
+}
+
+let _cs
+function createSearch() {
+  clearTimeout(_cs)
+  _cs = setTimeout(async () => {
+    const q = $('create-q')?.value.trim() || ''
+    const box = $('create-res')
+    if (!box) return
+    if (q.length < 2) { box.innerHTML = ''; return }
+    box.innerHTML = skeleton(3)
+    const [mine, all] = await Promise.all([
+      api(`/api/search?q=${encodeURIComponent(q)}`).catch(() => []),
+      api(`/api/spotify/search?q=${encodeURIComponent(q)}`).catch(() => []),
+    ])
+    const seen = new Set(mine.map(t => t.id))
+    const res = [...mine.slice(0, 6).map(t => ({ ...t, mine: true })), ...all.filter(t => !seen.has(t.id))].slice(0, 14)
+    S.create.results = res
+    if ($('create-q')?.value.trim() !== q) return
+    box.innerHTML = res.length ? res.map((t, i) => `<div class="track" onclick="pickCreateSeed(${i})">${cover(t.cover)}
+      <div class="grow"><div class="tt">${esc(t.name)}</div><div class="ta">${esc((t.artists || []).join(', '))}${t.mine ? ' · dans tes titres' : ''}</div></div></div>`).join('')
+      : '<p class="small muted" style="margin:10px 0">Rien trouvé.</p>'
+  }, 300)
+}
+
+function pickCreateSeed(i) {
+  const t = S.create.results[i]
+  if (!t) return
+  keepNote()
+  S.create.seed = { id: t.id, name: t.name, label: t.name, artists: t.artists, cover: t.cover }
+  drawCreate()
+}
+
+async function submitCreate() {
+  const c = S.create
+  keepNote()
+  if (!c.sid && !c.seed) { toast('Choisis un titre de départ'); return }
   closeSheet()
-  if (S.screen !== 'perm') go('perm')
-  runPermJob(() => api(`/api/permanent/${id}`, { method: 'POST', body: prompt ? { prompt } : {} }), r => r.added ? `${r.added} nouveau${r.added > 1 ? 'x' : ''} titre${r.added > 1 ? 's' : ''}` : 'Déjà à jour')
-}
-
-async function showPermanent(id) {
-  openSheet(skeleton(5))
+  if (S.screen !== 'mine') go('mine')
   try {
-    const p = await api(`/api/permanent/${id}`)
-    const tint = p.covers?.[0] ? await coverTint(p.covers[0]).catch(() => null) : null
-    openSheet(`<div class="pl-hero">${mosaic(p.covers, 'big')}
-        <div class="label" style="margin-top:18px">Playlist permanente</div>
-        <h2 class="pl-title">${esc(p.name)}</h2>
-        <div class="small muted"><span class="mono">${p.tracks.length}</span> titres${p.auto_update ? ' · se met à jour' : ''}</div></div>
-      ${p.spotify_id ? `<a class="btn primary block" style="margin:18px 0 6px" href="https://open.spotify.com/playlist/${p.spotify_id}" target="_blank" rel="noopener">${ic('play')}Écouter sur Spotify</a>` : ''}
-      ${p.understood ? `<div class="info">${ic('chat')}<span>J'ai compris : ${esc(p.understood)}</span></div>` : ''}
-      <div class="card" style="margin:12px 0;padding:14px 16px">
-        <div class="row between"><div class="grow"><b>Ajouter mes nouveaux likes</b><div class="small muted">Quand tu likes un titre qui lui va, il y entre tout seul.</div></div>
-        ${sw(p.auto_update, `togglePermAuto('${id}',${!p.auto_update})`, 'Mise à jour automatique')}</div>
-      </div>
-      <details class="card" style="margin:12px 0"><summary>${ic('pencil')}Modifier la demande</summary>
-        <textarea id="perm-edit" style="margin-top:12px">${esc(p.prompt)}</textarea>
-        <button class="btn block" style="margin-top:10px;background:var(--text);color:var(--bg)" onclick="refreshPermanent('${id}', $('perm-edit').value.trim())">Refaire avec cette demande</button>
-      </details>
-      <div class="pl-actions">
-        <button class="chip" onclick="refreshPermanent('${id}')">${ic('refresh')}Mettre à jour</button>
-        <button class="chip" style="color:var(--danger)" onclick="deletePermanent('${id}')">${ic('trash')}Supprimer</button>
-      </div>
-      <div class="section-title"><h2>Titres</h2><span class="n mono">${p.tracks.length}</span></div>
-      ${p.excluded ? `<p class="lib-sentence">${p.excluded} titre${p.excluded > 1 ? 's' : ''} retiré${p.excluded > 1 ? 's' : ''} par toi : ils ne reviendront pas.</p>` : ''}
-      <div class="list">${p.tracks.map(t => `<div class="track">
-        <div onclick="showTrack('${t.id}')">${cover(t.cover)}</div>
-        <div class="grow" onclick="showTrack('${t.id}')"><div class="tt">${esc(t.name)}</div><div class="ta">${esc((t.artists || []).join(', '))}</div></div>
-        <button class="btn icon" onclick="removePermTrack('${id}','${t.id}',this)" aria-label="Retirer">${ic('x')}</button></div>`).join('')}</div>`, tint)
-  } catch (e) { openSheet(`<p class="err">${esc(e.message)}</p>`) }
+    const { job_id } = c.sid
+      ? await api(`/api/mine/${c.sid}`, { method: 'POST', body: { settings: c.settings } })
+      : await api('/api/mine', { method: 'POST', body: { id: c.seed.id, settings: c.settings } })
+    S.mineJob = { message: "C'est parti…" }
+    showMineJob()
+    const j = await pollJob(job_id, (j) => { S.mineJob = j; showMineJob() })
+    S.mineJob = null
+    showMineJob()
+    if (j.status === 'error') { toast(j.error || 'Erreur', true); return }
+    const r = j.result || {}
+    toast(`${r.name} : ${r.tracks} titres`)
+    if (S.screen === 'mine') loadMine()
+    if (r.spotify_id) showPlaylist(r.spotify_id)
+  } catch (e) { S.mineJob = null; showMineJob(); toast(e.message, true) }
 }
 
-async function togglePermAuto(id, on) {
-  const b = document.querySelector('#sheet .switch')
-  if (b) { b.classList.toggle('on', on); b.setAttribute('aria-checked', on); b.setAttribute('onclick', `togglePermAuto('${id}',${!on})`) }
-  try { await api(`/api/permanent/${id}`, { method: 'PUT', body: { auto_update: on } }); if (S.screen === 'perm') loadPermanents() } catch (e) { toast(e.message, true); showPermanent(id) }
-}
-async function removePermTrack(pid, tid, btn) {
-  try { await api(`/api/permanent/${pid}/track/${tid}`, { method: 'DELETE' }); btn.closest('.track').remove(); toast('Retiré de la playlist'); if (S.screen === 'perm') loadPermanents() } catch (e) { toast(e.message, true) }
-}
-async function deletePermanent(id) {
+async function deleteMine(sid) {
   if (!await ask('Supprimer cette playlist ?', 'Elle disparaît aussi de ton compte Spotify. Ça ne se rattrape pas.', { ok: 'Supprimer', danger: true })) return
-  try { await api(`/api/permanent/${id}`, { method: 'DELETE' }); closeSheet(); toast('Supprimée'); loadPermanents() } catch (e) { toast(e.message, true) }
+  try { await api(`/api/mine/${sid}`, { method: 'DELETE' }); closeSheet(); toast('Supprimée'); if (S.screen === 'mine') loadMine() } catch (e) { toast(e.message, true) }
 }
 
 // ── historique ───────────────────────────────────────────────────────────

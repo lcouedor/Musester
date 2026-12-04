@@ -828,3 +828,29 @@ def test_ambient_note_prefers_calm_instrumentals():
     pad = {"f": {"family": "ambient", "energy": 1, "vocals": "instrumental", "heaviness": 1, "lyrics_focus": 0}}
     song = {"f": {"family": "pop", "energy": 3, "vocals": "vocal", "heaviness": 2, "lyrics_focus": 1}}
     assert _note_bonus(pad, note) > _note_bonus(song, note) + 2
+
+
+def test_my_playlist_from_a_track_is_kept_with_its_settings(env, monkeypatch):
+    from daily import from_track as ft
+    monkeypatch.setattr(ft, "Spotify", FakeSpotify)
+    monkeypatch.setattr(ft, "get_valid_token", lambda uid: "tok")
+    monkeypatch.setattr(ft, "interpret_free_text", lambda text: {"prefer_families": ["rock"], "summary": text})
+    # Une playlist du jour existe déjà
+    env.run(FakeJob(), "u1", "2026-12-01", "guided",
+            {"sounds": [{"id": "pop3", "label": "pop3"}], "discovery": "balanced"})
+    r = ft.create(FakeJob(), "u1", "rock5", {"minutes": 45, "scene": "strict", "note": "rock doux", "popularity": "underground"})
+    row = db.fetchone("SELECT * FROM managed_playlists WHERE spotify_id = ?", (r["spotify_id"],))
+    assert row["status"] == "kept"
+    ids = jloads(row["track_ids"])
+    assert ids[0] == "rock5" and 30 <= r["minutes"] <= 60
+    ex = jloads(row["explain"])
+    assert ex["settings"]["scene"] == "strict" and "artistes peu connus" in ex["understood"]
+    # La génération du matin suivante ne touche pas à une playlist gardée
+    env.run(FakeJob(), "u1", "2026-12-02", "guided",
+            {"sounds": [{"id": "score3", "label": "score3"}], "discovery": "balanced"})
+    assert db.fetchone("SELECT status FROM managed_playlists WHERE spotify_id = ?", (r["spotify_id"],))["status"] == "kept"
+    # Recomposée avec d'autres réglages, dans la même playlist Spotify
+    r2 = ft.refresh(FakeJob(), "u1", r["spotify_id"], {"minutes": 120})
+    assert r2["spotify_id"] == r["spotify_id"] and len(FakeSpotify.playlists[r["spotify_id"]]["items"]) > len(ids)
+    ft.delete("u1", r["spotify_id"])
+    assert r["spotify_id"] in FakeSpotify.deleted

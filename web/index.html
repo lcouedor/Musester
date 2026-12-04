@@ -13,8 +13,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#0A0A0B" />
   <link rel="preload" href="/polices/fichiers/figtree-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin />
-  <link rel="stylesheet" href="/polices/polices.css?v=5.20.0" />
-  <link rel="stylesheet" href="/styles.css?v=5.20.0" />
+  <link rel="stylesheet" href="/polices/polices.css?v=5.21.0" />
+  <link rel="stylesheet" href="/styles.css?v=5.21.0" />
 </head>
 <body>
 
@@ -22,7 +22,7 @@
     <div class="logo-wrap"><div class="grooves"><i></i><i></i><i></i><i></i></div><img src="/marque/symbole-anime.svg" alt="" /></div>
     <div class="word ms-word">Musester</div>
     <p id="loading-text">Connexion…</p>
-    <p class="version">5.20.0</p>
+    <p class="version">5.21.0</p>
   </div>
 
   <div id="view-login" class="splash hidden">
@@ -40,7 +40,7 @@
 
     <main id="main">
       <section class="screen" id="screen-today"></section>
-      <section class="screen hidden" id="screen-perm"></section>
+      <section class="screen hidden" id="screen-mine"></section>
       <section class="screen hidden" id="screen-library"></section>
       <section class="screen hidden" id="screen-history"></section>
       <section class="screen hidden" id="screen-settings"></section>
@@ -48,7 +48,7 @@
 
     <nav class="bottom-nav">
       <button data-screen="today" data-icon="sun" class="active" onclick="go('today')"><span></span>Aujourd'hui</button>
-      <button data-screen="perm" data-icon="bookmark" onclick="go('perm')"><span></span>Permanentes</button>
+      <button data-screen="mine" data-icon="bookmark" onclick="go('mine')"><span></span>Mes playlists</button>
       <button data-screen="library" data-icon="heart" onclick="go('library')"><span></span>Mes goûts</button>
       <button data-screen="history" data-icon="clock" onclick="go('history')"><span></span>Historique</button>
       <button data-screen="settings" data-icon="sliders" onclick="go('settings')"><span></span>Réglages</button>
@@ -61,6 +61,6 @@
   <div id="confirm" class="sheet confirm-sheet hidden"></div>
   <div id="toasts"></div>
 
-  <script src="/app.js?v=5.20.0"></script>
+  <script src="/app.js?v=5.21.0"></script>
 </body>
 </html>

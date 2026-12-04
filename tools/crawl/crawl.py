@@ -100,6 +100,28 @@ def anchors(uid, n, rng):
                          JOIN plays p ON p.track_id = c.track_id AND p.user_id = c.user_id
                          WHERE c.user_id = ? AND c.status = 'added' GROUP BY c.artist, c.dz_artist""", (uid,)):
         w[(r["artist"], r["dz_artist"])] += 4 + 2 * r["n"]
+    # Titres de départ récents (le matin, ou une playlist créée depuis un
+    # titre) : leur scène d'abord, avec leurs artistes proches (5.21)
+    week = _iso(datetime.now(timezone.utc) - timedelta(days=7))
+    seed_ids = set()
+    for r in fetchall("SELECT answers FROM generations WHERE user_id = ? AND created_at >= ?", (uid, week)):
+        for x in (json.loads(r["answers"] or "{}") or {}).get("sounds") or []:
+            if isinstance(x, dict) and x.get("id"):
+                seed_ids.add(x["id"])
+    for r in fetchall("""SELECT explain FROM managed_playlists WHERE user_id = ? AND status = 'kept'
+                         AND updated_at >= ?""", (uid, week)):
+        sid = (json.loads(r["explain"] or "{}") or {}).get("seed_id")
+        if sid:
+            seed_ids.add(sid)
+    for tid in seed_ids:
+        t = fetchall("SELECT artist_ids, artist_names FROM tracks WHERE id = ?", (tid,))
+        if not t:
+            continue
+        for aid, name in list(zip(json.loads(t[0]["artist_ids"] or "[]"), json.loads(t[0]["artist_names"] or "[]")))[:2]:
+            w[(name, None)] += 12
+            for rel in fetchall("SELECT rel_name, rel_dz FROM artist_related WHERE artist_id = ? ORDER BY rank LIMIT 4",
+                                (aid,)):
+                w[(rel["rel_name"], rel["rel_dz"])] += 6
     rest = _iso(datetime.now(timezone.utc) - timedelta(days=ANCHOR_REST_DAYS))
     recent = {norm(r["anchor"]) for r in fetchall(
         "SELECT DISTINCT anchor FROM crawl_candidates WHERE user_id = ? AND created_at >= ?", (uid, rest))}
@@ -186,6 +208,28 @@ def fill_fans(limit):
     return done
 
 
+def fill_related(limit):
+    """Artistes proches de chaque artiste selon Deezer (5.21) : la base des
+    scènes. Un artiste déjà fait est revu au bout de 90 jours."""
+    old = _iso(datetime.now(timezone.utc) - timedelta(days=90))
+    rows = fetchall("""SELECT id, name, deezer_id FROM artists WHERE related_at IS NULL OR related_at < ?
+                       ORDER BY related_at IS NOT NULL, related_at LIMIT ?""", (old, limit))
+    done = 0
+    for r in rows:
+        aid = r["deezer_id"] or dz_artist_id(r["name"])
+        rel = ((dz(f"/artist/{aid}/related?limit=25") or {}).get("data") or []) if aid else []
+        execute("DELETE FROM artist_related WHERE artist_id = ?", (r["id"],))
+        executemany("""INSERT INTO artist_related (artist_id, rel_dz, rel_name, rel_norm, rank, nb_fan)
+                       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",
+                    [(r["id"], str(a["id"]), a.get("name") or "", norm(a.get("name")), i + 1, a.get("nb_fan"))
+                     for i, a in enumerate(rel) if a.get("id")])
+        execute("UPDATE artists SET related_at = ?, deezer_id = COALESCE(deezer_id, ?) WHERE id = ?",
+                (_iso(datetime.now(timezone.utc)), str(aid) if aid else None, r["id"]))
+        done += 1
+        time.sleep(0.15)
+    return done
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--per-user", type=int, default=80)
@@ -198,6 +242,10 @@ def main():
         print("fans:", fill_fans(args.fans), flush=True)
     except Exception as e:
         print("fans: erreur", e, flush=True)
+    try:
+        print("voisins:", fill_related(args.fans), flush=True)
+    except Exception as e:
+        print("voisins: erreur", e, flush=True)
     users = [r["user_id"] for r in fetchall("SELECT DISTINCT user_id FROM library")]
     for uid in users:
         try:

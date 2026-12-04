@@ -25,6 +25,7 @@ from engine.fit import (context_fit, vibe_score, universe_of, theme_coherence,
                         sound_fits, sound_profile)
 from engine.vocab import universe_affinity, FAMILY_FR
 from engine import rules as R
+from engine.scene import scene_of
 from engine.vocab import (CONTEXTS, FAMILIES, FAMILY_WORD, UNIVERSE_WORD, VIBE_WORD,
                           CONTEXT_MERGE, BASE_CONTEXTS, family_similarity, is_sound)
 
@@ -206,7 +207,7 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
     ew = (params.get("audio") or {}).get("emb_weight", 0.5)
 
     # Contextes les plus sélectifs d'abord : ils ont le moins d'alternatives
-    fits = {}
+    fits, scenes = {}, {}
     for ctx in contexts:
         fits[ctx] = {}
         if is_sound(ctx) and ctx not in sounds:
@@ -214,6 +215,8 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
         ban = banned.get(ctx, set()) | banned.get("*", set())
         sfit = note_fits(group_fits(pool, sounds[ctx], ew, neighbours(params, plan_note(intent, ctx))),
                          pool, plan_note(intent, ctx)) if is_sound(ctx) else None
+        if sfit is not None:
+            scenes[ctx], sfit = scene_fits(catalog, sounds[ctx], sfit, pool)
         for t in pool:
             if t["id"] in ban:
                 continue
@@ -223,6 +226,20 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
                 fit, _ = context_fit(t["f"], ctx, intent.get("energy_shift", 0))
             if fit >= params["fit_threshold"]:
                 fits[ctx][t["id"]] = fit
+        if ctx in scenes:
+            # Scène tenue (playlist depuis un titre) : hors scène, on n'entre
+            # que pour atteindre le minimum de titres. Mieux vaut une playlist
+            # plus courte que des intrus.
+            mode = sounds[ctx].get("scene_mode") or ("near" if sounds[ctx].get("solo") else "open")
+            cut = SCENE_CUT.get(mode)
+            if cut:
+                inside = {t: f for t, f in fits[ctx].items() if scenes[ctx].get(t, 0) >= cut}
+                floor = params.get("min_tracks_floor", 15)
+                if len(inside) < floor:
+                    rest = sorted((t for t in fits[ctx] if t not in inside),
+                                  key=lambda t: -(scenes[ctx].get(t, 0) + fits[ctx][t]))
+                    inside.update({t: fits[ctx][t] for t in rest[:floor - len(inside)]})
+                fits[ctx] = inside
         if ctx in sounds:
             # Le titre de départ en fait toujours partie
             for tid in sounds[ctx]["tracks"]:
@@ -269,6 +286,9 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
             if not ss.get("auto"):
                 plans[ctx]["rules"] = R.waived_for([tracks[i] for i in ss["tracks"] if i in tracks], rules)
             plans[ctx]["seed"] = ss
+            if scenes.get(ctx):
+                plans[ctx]["scene"] = scenes[ctx]
+                plans[ctx]["scene_w"] = scene_weight(ss)
             used_themes.append(plans[ctx]["theme"])
             continue
         plans[ctx] = _choose_theme(ctx, fits[ctx], tracks, intent, params, rng, vibe, used_themes)
@@ -389,6 +409,8 @@ def sound_seeds(catalog, intent, contexts) -> dict:
         sd["labels"] = [m["label"] for m in members]
         sd["families"] = list(dict.fromkeys(m["family"] for m in members if m["family"]))
         sd["auto"] = bool(s.get("auto"))
+        sd["solo"] = bool(s.get("solo"))
+        sd["scene_mode"] = s.get("scene") if s.get("scene") in SCENE_MODES else None
         if s.get("note"):
             sd["note"] = s["note"]
         out[ctx] = sd
@@ -455,6 +477,46 @@ def _seed_for_moment(catalog, m, used, used_fams, rules=None):
         if s > best_s:
             best, best_s = t["id"], s
     return best
+
+
+# Poids de la scène : écrasant quand tu pars d'un titre que tu as choisi
+# librement, important mais plus ouvert pour les playlists du matin (on ne
+# part que de 9 propositions : il faut accepter d'autres musiques)
+SCENE_W = {"solo": 2.2, "group": 0.9}
+# Proximité de scène minimale pour entrer dans une playlist depuis un titre
+SCENE_CUT = {"strict": 0.5, "near": 0.3}
+# Réglage d'une playlist depuis un titre : même scène / scènes voisines / ouvert
+SCENE_MODES = {"strict": (3.2, 0.55, 0.7), "near": (2.2, 0.65, 0.85), "open": (0.9, 0.8, 1.0)}
+
+
+def scene_term(x: float, w: float) -> float:
+    """Bonus de scène : positif dans la scène, négatif autour, et franchement
+    négatif tout à fait hors scène (un titre que tu adores ne suffit pas à
+    rattraper un rap français au milieu de trap metal)."""
+    return w * (x - 0.4) - (0.6 * w if x < 0.15 else 0)
+
+
+def scene_weight(sd) -> float:
+    if sd.get("scene_mode") in SCENE_MODES:
+        return SCENE_MODES[sd["scene_mode"]][0]
+    return SCENE_W["solo" if sd.get("solo") else "group"]
+
+
+def scene_fits(catalog, sd, sfit, pool):
+    """Proximité de scène de chaque titre avec les titres de départ, et les
+    titres de la même scène qui entrent en lice même s'ils sonnent un peu
+    autrement (un artiste voisin n'a pas toujours le même son)."""
+    ids = [m["id"] for m in sd.get("members") or [sd] if m.get("kind") == "track"] or sd.get("tracks") or []
+    sc = scene_of(catalog, ids)
+    mode = sd.get("scene_mode") or ("near" if sd.get("solo") else "open")
+    _, gate, off = SCENE_MODES[mode]
+    for t in pool:
+        x = sc.get(t["id"], 0)
+        if x >= gate:
+            sfit[t["id"]] = max(sfit.get(t["id"], 0), round(0.5 + 0.3 * x, 3))
+        elif x < 0.2 and t["id"] in sfit and off < 1:
+            sfit[t["id"]] = round(sfit[t["id"]] * off, 3)  # hors scène : recule
+    return sc, sfit
 
 
 def neighbours(params, note) -> int:
@@ -621,6 +683,10 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
         for a in x.get("artist_ids") or []:
             gone_art[a] = gone_art.get(a, 0) + 1
     sfit = note_fits(group_fits(pool, ss, ew, neighbours(params, note)), pool, note) if ss else None
+    scene = {}
+    if sfit is not None:
+        scene, sfit = scene_fits(catalog, ss, sfit, pool)
+    scene_w = scene_weight(ss or {})
     for t in pool:
         if t["id"] in skip:
             continue
@@ -632,6 +698,8 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
             continue
         coh = max(theme_coherence(t["f"], th) for th in ([theme] + ((ss or {}).get("families") or [])
                                                           + note_families(note)))
+        if scene:
+            coh = max(coh, scene.get(t["id"], 0))
         if coh < params.get("coherence_relaxed", params["coherence_floor"]):
             continue
         arts = t.get("artist_ids") or []
@@ -644,6 +712,8 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
              - w.get("length", 0.5) * length_penalty(t, ctx, params)
              + w["coherence"] * ((1 - sw) * coh + sw * sim)
              - params["artist"]["soft_penalty"] * a_n)
+        if scene:
+            u += scene_term(scene.get(t["id"], 0), scene_w)
         u += _note_bonus(t, note)  # le message de la playlist vaut aussi pour ses remplaçants
         if gone:
             near = max(sound_sim(t["_vec"], x["_vec"], ew) for x in gone)
@@ -798,6 +868,11 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     # compléter si la playlist reste trop courte.
     themes = plan.get("themes") or [theme]
     cohs = {tid: max(theme_coherence(tracks[tid]["f"], th) for th in themes) for tid in ctx_fits}
+    scene = plan.get("scene") or {}
+    if scene:
+        # Même scène = cohérent, même si l'IA a rangé l'artiste dans une
+        # autre famille
+        cohs = {tid: max(c, scene.get(tid, 0)) for tid, c in cohs.items()}
     floor = params["coherence_floor"]
     relaxed_floor = min(floor, params.get("coherence_relaxed", floor))
     min_tracks = params.get("min_tracks", 30)
@@ -815,6 +890,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                   - w.get("length", 0.5) * length_penalty(t, ctx, params)
                   - (R.EXCLUDE_WEIGHT if tid in plan.get("soft", ()) else 0)
                   + _note_bonus(t, plan.get("note")))
+        if scene:
+            static += scene_term(scene.get(tid, 0), plan.get("scene_w", 1.0))
         if sd:
             # Classés par ressemblance avec le titre (ou l'artiste) de départ
             static += w.get("seed", 1.4) * max(sound_sim(t["_vec"], m["vec"], ew) for m in sd.get("members") or [sd])
@@ -967,7 +1044,10 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             "liked_ok": sum(1 for t in strict if tracks[t].get("liked")),
             "disc_ok": sum(1 for t in strict if not tracks[t].get("liked"))}
     warnings = []
-    if dur < min_ms or len(selected) < min_tracks * 0.66:
+    if dur < target_ms * 0.8 and plan.get("scene") and (sd or {}).get("solo"):
+        warnings.append(f"{len(selected)} titres ({round(dur / 60000)} min) : c'est tout ce que j'ai dans cette "
+                        "scène pour l'instant. L'exploration de cette nuit part de ce titre pour en trouver d'autres.")
+    elif dur < min_ms or len(selected) < min_tracks * 0.66:
         warnings.append(f"Seulement {len(selected)} titres ({round(dur / 60000)} min) : {diag['fit_ok']} titres "
                         f"{'ressemblent à ton titre de départ' if is_sound(ctx) else 'conviennent à ce moment'}, "
                         f"dont {diag['coherent']} dans le style de la playlist "

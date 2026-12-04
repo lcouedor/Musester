@@ -11,7 +11,7 @@ from flask import Blueprint, request, jsonify, redirect, session
 import config
 from daily import generate as gen
 from daily.questions import build_questions
-from daily import rules as rules_mod, permanent, edit as edit_mod
+from daily import rules as rules_mod, from_track, edit as edit_mod
 from db import fetchall, fetchone, execute
 from engine.compose import explain_track, CATEGORY_FR
 from engine.data import load_catalog, cached_catalog, refresh_track, invalidate
@@ -251,7 +251,11 @@ def generate(uid):
 @auth
 def playlists(uid):
     day = request.args.get("day")
-    if day:
+    one = request.args.get("id")
+    if one:  # une playlist précise : du jour ou gardée (depuis un titre)
+        rows = fetchall("""SELECT * FROM managed_playlists WHERE user_id = ? AND spotify_id = ?
+                           AND status IN ('active', 'kept')""", (uid, one))
+    elif day:
         rows = fetchall("""SELECT * FROM managed_playlists WHERE user_id = ? AND day = ? AND status = 'active'
                            ORDER BY created_at""", (uid, day))
     else:
@@ -271,6 +275,8 @@ def playlists(uid):
         item.update({"mix": ex.get("mix"), "theme": ex.get("theme"), "warnings": ex.get("warnings"),
                      "musts": ex.get("musts"), "count": len(jloads(r["track_ids"], [])),
                      "rules": ex.get("rules"), "moments": ex.get("moments"),
+                     "kept": r["status"] == "kept", "settings": ex.get("settings"),
+                     "understood": ex.get("understood"),
                      "moment_label": (((ex.get("intent") or {}).get("moments") or {}).get(r["context"]) or {}).get("label"),
                      "from": ({**ex["from"], "cover": (meta.get(ex["from"]["id"]) or {}).get("cover")}
                               if (ex.get("from") or {}).get("kind") == "track" else ex.get("from")),
@@ -756,8 +762,8 @@ def home(uid):
                         ORDER BY at DESC LIMIT 12""", (uid,))
     likes = fetchall("""SELECT track_id, added_at FROM library WHERE user_id = ? AND removed_at IS NULL
                         ORDER BY added_at DESC LIMIT 12""", (uid,))
-    perms = fetchall("""SELECT id, spotify_id, name, track_ids FROM permanent_playlists WHERE user_id = ?
-                        AND status = 'active' ORDER BY updated_at DESC LIMIT 10""", (uid,))
+    perms = fetchall("""SELECT spotify_id, name, track_ids FROM managed_playlists WHERE user_id = ?
+                        AND status = 'kept' ORDER BY created_at DESC LIMIT 10""", (uid,))
     todays = fetchall("""SELECT track_ids, name FROM managed_playlists WHERE user_id = ? AND day = ? AND status = 'active'""",
                       (uid, day))
     liked = {r["track_id"] for r in fetchall("SELECT track_id FROM library WHERE user_id = ? AND removed_at IS NULL", (uid,))}
@@ -774,7 +780,7 @@ def home(uid):
         "recent_plays": [meta[r["track_id"]] | {"at": r["at"]} for r in plays if r["track_id"] in meta],
         "recent_likes": [meta[r["track_id"]] | {"at": r["added_at"]} for r in likes if r["track_id"] in meta],
         "discoveries": [meta[t] | {"playlist": n} for t, n in disc_today[:12] if t in meta],
-        "permanents": [{"id": p["id"], "spotify_id": p["spotify_id"], "name": p["name"],
+        "mine": [{"spotify_id": p["spotify_id"], "name": p["name"],
                         "count": len(jloads(p["track_ids"], [])), "covers": _covers(jloads(p["track_ids"], []), meta)}
                        for p in perms],
         "reviewed": reviewed["n"] if reviewed else 0,
@@ -883,68 +889,57 @@ def rules_item(uid, rid):
     return ok(data)
 
 
-# ------------------------------------------------------------ permanentes
-@bp.route("/api/permanent", methods=["GET", "POST"])
+# ------------------------------------------------------------ playlists depuis un titre (5.21)
+@bp.route("/api/mine", methods=["GET", "POST"])
 @auth
-def permanent_root(uid):
+def mine_root(uid):
+    """Tes playlists gardées, créées depuis un titre (remplacent les
+    « permanentes »). POST {id, settings} : en crée une (job)."""
     if request.method == "POST":
-        prompt = ((request.get_json(silent=True) or {}).get("prompt") or "").strip()
-        if len(prompt) < 4:
-            return err("Décris la playlist que tu veux")
-        return ok({"job_id": jobs.start("permanent", uid, permanent.create, uid, prompt)})
-    rows = fetchall("""SELECT * FROM permanent_playlists WHERE user_id = ? AND status != 'deleted'
+        b = request.get_json(silent=True) or {}
+        tid = (b.get("id") or "").strip()
+        if not tid:
+            return err("Choisis un titre de départ")
+        return ok({"job_id": jobs.start("mine", uid, from_track.create, uid, tid, b.get("settings") or {})})
+    rows = fetchall("""SELECT * FROM managed_playlists WHERE user_id = ? AND status = 'kept'
                        ORDER BY created_at DESC""", (uid,))
     meta = _track_meta([t for r in rows for t in jloads(r["track_ids"], [])[:8]])
     out = []
     for r in rows:
-        c = jloads(r["criteria"], {}) or {}
+        ex = jloads(r["explain"], {}) or {}
         ids = jloads(r["track_ids"], [])
-        out.append({"id": r["id"], "spotify_id": r["spotify_id"], "name": r["name"], "prompt": r["prompt"],
-                    "status": r["status"], "auto_update": bool(r["auto_update"]), "count": len(ids),
-                    "understood": c.get("summary"), "covers": _covers(ids, meta), "updated_at": r["updated_at"],
-                    "last": jloads(r["summary"], {})})
+        out.append({"spotify_id": r["spotify_id"], "name": r["name"], "count": len(ids),
+                    "minutes": round((r["duration_ms"] or 0) / 60000), "covers": _covers(ids, meta),
+                    "settings": ex.get("settings"), "understood": ex.get("understood"),
+                    "from": ex.get("from"), "updated_at": r["updated_at"]})
     return ok(out)
 
 
-@bp.route("/api/permanent/<pid>", methods=["GET", "POST", "PUT", "DELETE"])
+@bp.route("/api/mine/<sid>", methods=["POST", "DELETE"])
 @auth
-def permanent_item(uid, pid):
-    row = fetchone("SELECT * FROM permanent_playlists WHERE id = ? AND user_id = ?", (pid, uid))
-    if not row:
-        return err("Playlist introuvable", 404)
+def mine_item(uid, sid):
     if request.method == "DELETE":
-        permanent.delete(uid, pid)
+        try:
+            from_track.delete(uid, sid)
+        except LookupError as e:
+            return err(str(e), 404)
         return ok({"deleted": True})
     b = request.get_json(silent=True) or {}
-    if request.method == "PUT":
-        if "auto_update" in b:
-            execute("UPDATE permanent_playlists SET auto_update = ? WHERE id = ?", (1 if b["auto_update"] else 0, pid))
-        if b.get("name"):
-            execute("UPDATE permanent_playlists SET name = ? WHERE id = ?", (b["name"].strip()[:60], pid))
-        return ok({"saved": True})
-    if request.method == "POST":
-        reinterpret = False
-        if b.get("prompt") and b["prompt"].strip() != row["prompt"]:
-            execute("UPDATE permanent_playlists SET prompt = ? WHERE id = ?", (b["prompt"].strip()[:600], pid))
-            reinterpret = True
-        return ok({"job_id": jobs.start("permanent", uid, permanent.refresh, uid, pid, reinterpret)})
-    ids = jloads(row["track_ids"], [])
-    meta = _track_meta(ids)
-    c = jloads(row["criteria"], {}) or {}
-    return ok({"id": pid, "spotify_id": row["spotify_id"], "name": row["name"], "prompt": row["prompt"],
-               "auto_update": bool(row["auto_update"]), "understood": c.get("summary"), "status": row["status"],
-               "tracks": [meta[t] for t in ids if t in meta], "covers": _covers(ids, meta),
-               "excluded": len(jloads(row["excluded"], []))})
+    return ok({"job_id": jobs.start("mine", uid, from_track.refresh, uid, sid, b.get("settings"))})
 
 
-@bp.route("/api/permanent/<pid>/track/<tid>", methods=["DELETE"])
+@bp.route("/api/spotify/search")
 @auth
-def permanent_track(uid, pid, tid):
-    try:
-        permanent.remove_track(uid, pid, tid)
-    except ValueError as e:
-        return err(str(e), 404)
-    return ok({"removed": True})
+def spotify_search(uid):
+    """N'importe quel titre sur Spotify, pour partir de là."""
+    q = (request.args.get("q") or "").strip()
+    if len(q) < 2:
+        return ok([])
+    sp = Spotify(get_valid_token(uid))
+    res = sp.search_tracks(q, limit=12)
+    return ok([{"id": t["id"], "name": t["name"], "artists": [a["name"] for a in t.get("artists") or []],
+                "album": (t.get("album") or {}).get("name"),
+                "cover": ((t.get("album") or {}).get("images") or [{}])[-1].get("url")} for t in res if t])
 
 
 @bp.route("/api/import/history", methods=["POST"])

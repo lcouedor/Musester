@@ -6,7 +6,8 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 
 import config
-from db import fetchone
+from db import fetchone, fetchall
+from util import jloads
 from engine.data import load_catalog
 from engine.params import merged
 from ingest import library, classify, discovery
@@ -17,6 +18,11 @@ from services.spotify import Spotify
 from util import state_get, state_set, days_since, now_iso, settings_get
 
 logger = logging.getLogger(__name__)
+
+
+def _since_days(n):
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) - timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _hours_since(iso):
@@ -114,14 +120,6 @@ def run(job, user_id: str, force: bool = False) -> dict:
             out["discovery"] = f"error: {e}"
         out["analyse_discovery"] = enrich_and_classify(user_id, job)
 
-    try:
-        from daily import permanent
-        out["permanent_added"] = permanent.auto_update(user_id, job)
-    except Cancelled:
-        raise
-    except Exception as e:
-        logger.warning("permanent auto-update failed: %s", e)
-
     state_set(user_id, "last_prep", now_iso())
     from engine.data import invalidate
     invalidate(user_id)
@@ -173,6 +171,14 @@ def collect_all():
                 res[uid]["crawl"] = resolve_crawl(sp, uid)
             except Exception as e:
                 logger.warning("crawl resolve failed for %s: %s", uid, e)
+            # Nouveaux sous-genres (titres classés depuis) → leur scène (5.21)
+            try:
+                from engine.scene import map_subgenres
+                subs = [(jloads(r["data"], {}) or {}).get("subgenre") for r in fetchall(
+                    "SELECT data FROM track_ai WHERE classified_at >= ?", (_since_days(3),))]
+                res[uid]["scenes"] = map_subgenres(subs)
+            except Exception as e:
+                logger.warning("scenes failed: %s", e)
             res[uid]["counts"] = library_counts(uid)
             last = state_get(uid, "last_prep_job")
             if last:

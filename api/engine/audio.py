@@ -31,6 +31,7 @@ AUDIO_FEATURES = ("vocals", "energy", "danceability", "tempo")
 # côtés, n'est pas proposé)
 ARBITRATED = ("energy", "vocals", "danceability")
 MODEL = "essentia-effnet-1"
+DANCE_CUTS = (0.402, 0.889, 0.9933, 0.9991)
 
 
 # ------------------------------------------------------------ mesures → valeurs
@@ -47,7 +48,12 @@ def derive(raw: dict) -> dict:
         out["vocals"] = "instrumental" if inst >= hi else ("vocal" if inst <= 0.3 else "sparse")
     dance = raw.get("danceable")
     if dance is not None:
-        out["danceability"] = max(1, min(5, int(1 + 4 * dance + 0.5)))
+        # Le détecteur sature (médiane 0,92 ; 30 % des titres ≥ 0,98) : en
+        # linéaire, 58 % des titres sortaient « Carrément » et la danse
+        # faisait l'essentiel des désaccords. Seuils par quantiles (5.21),
+        # calés sur la répartition de l'IA sur 1 365 titres : l'audio tombe
+        # alors juste (à un cran) 23 fois sur 32 au lieu de 9.
+        out["danceability"] = 1 + sum(dance >= x for x in DANCE_CUTS)
     e = energy_x(raw)
     if e is not None:
         out["energy"] = max(1, min(5, int(1 + 4 * e + 0.5)))
@@ -176,6 +182,15 @@ def fuse(f: dict, meta: dict, ai: dict, overrides: dict, audio: dict, calib: dic
         if overrides.get(k):
             continue  # ta correction prime
         aiv = (ai or {}).get(k)
+        if k == "energy" and isinstance(aiv, int) and not doubtful and not _close(k, aiv, a[k]):
+            # Énergie en désaccord net : la moyenne des deux tombe juste à un
+            # cran près sur tes 17 réponses (l'un ou l'autre seul : 11 et 13).
+            # Si l'IA ne connaît pas le titre, l'écoute seule (plus bas).
+            f[k] = round((aiv + a[k]) / 2 + 0.01)
+            used = True
+            if meta is not None and k in meta:
+                meta[k].update(value=f[k], source="audio", confidence=round(pa.get("confidence", 0.7), 2))
+            continue
         winner = (feats.get(k) or {}).get("winner")
         if aiv is None:
             take = True

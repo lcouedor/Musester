@@ -65,7 +65,8 @@ def build_intent(answers: dict, params: dict, catalog: dict = None, rules: list 
     if sounds:
         intent["seeds"] = {c: {"kind": "track", "id": g[0]["id"], "label": g[0].get("label") or "",
                                "ids": [s["id"] for s in g], "labels": [s.get("label") or "" for s in g],
-                               **({"note": g[0]["note"]} if g[0].get("note") else {})}
+                               **({"note": g[0]["note"]} if g[0].get("note") else {}),
+                               **({"solo": True} if g[0].get("solo") else {})}
                            for c, g in zip(contexts, groups)}
         # Message propre à une playlist : ajuste SON son seulement
         notes = {}

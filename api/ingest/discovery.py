@@ -411,17 +411,34 @@ def _ai_similar(sp, sample, pool, known_names, cap) -> int:
 def dedupe(user_id: str) -> int:
     """Retire du pool les découvertes qui sont une autre édition d'un titre
     déjà liké (même artiste principal + même titre sans suffixe de version)."""
-    keys = set()
-    for r in fetchall("""SELECT t.name, t.artist_names FROM library l JOIN tracks t ON t.id = l.track_id
-                         WHERE l.user_id = ? AND l.removed_at IS NULL""", (user_id,)):
+    keys = {}
+    for r in fetchall("""SELECT t.id, t.name, t.artist_names FROM tracks t WHERE t.id IN (
+                           SELECT track_id FROM library WHERE user_id = ? AND removed_at IS NULL
+                           UNION SELECT track_id FROM plays WHERE user_id = ?)""", (user_id, user_id)):
         names = jloads(r["artist_names"], [])
         if names:
-            keys.add((norm(names[0]), norm_title(r["name"])))
+            keys.setdefault((norm(names[0]), norm_title(r["name"])), set()).add(r["id"])
     dup = []
-    for r in fetchall("""SELECT d.track_id, t.name, t.artist_names FROM discovery d JOIN tracks t ON t.id = d.track_id
-                         WHERE d.user_id = ? AND d.status IN ('active', 'resting')""", (user_id,)):
+    pool = fetchall("""SELECT d.track_id, t.name, t.artist_names FROM discovery d JOIN tracks t ON t.id = d.track_id
+                       WHERE d.user_id = ? AND d.status IN ('active', 'resting')""", (user_id,))
+    # Deux éditions d'un même titre dans le pool (« Starlight » et « Starlight
+    # - Live at Rome ») : on garde la plus simple (le titre sans suffixe)
+    groups = {}
+    for r in pool:
         names = jloads(r["artist_names"], [])
-        if names and (norm(names[0]), norm_title(r["name"])) in keys:
+        if names:
+            groups.setdefault((norm(names[0]), norm_title(r["name"])), []).append(r)
+    for g in groups.values():
+        if len(g) > 1:
+            g.sort(key=lambda r: (norm(r["name"]) != norm_title(r["name"]), len(r["name"] or "")))
+            dup += [r["track_id"] for r in g[1:]]
+    for r in pool:
+        names = jloads(r["artist_names"], [])
+        # Autre édition (live, remaster…) d'un titre que tu as liké OU déjà
+        # écouté (« Starlight - Live at Rome ») : un doublon déguisé. Pas la
+        # découverte elle-même, que tu as pu écouter.
+        same = keys.get((norm(names[0]), norm_title(r["name"])), set()) - {r["track_id"]} if names else set()
+        if same:
             dup.append(r["track_id"])
     executemany("UPDATE discovery SET status = 'duplicate', status_at = ? WHERE user_id = ? AND track_id = ?",
                 [(now_iso(), user_id, t) for t in dup])
