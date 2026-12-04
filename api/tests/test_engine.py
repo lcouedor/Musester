@@ -168,6 +168,17 @@ def test_regeneration_varies():
     assert set(a) != set(b)
 
 
+def test_redo_renews_previous_version():
+    """« Refaire » (5.25) : les titres de la version précédente reculent."""
+    intent = {"contexts": ["drive"], "discovery": 0.4}
+    spec = [("rock", 45, 15, True), ("rock", 15, 8, False)]  # peu de titres : sans recul, ~2/3 identiques
+    a = compose_day(make_catalog(spec), intent, merged(), seed=1)[0]["tracks"]
+    same = compose_day(make_catalog(spec), intent, merged(), seed=2)[0]["tracks"]
+    redo = compose_day(make_catalog(spec), intent, merged(), seed=2, previous={"drive": set(a)})[0]["tracks"]
+    assert len(set(same) & set(a)) > len(a) / 2
+    assert len(set(redo) & set(a)) <= len(a) / 4
+
+
 def test_waves_grouping_and_decay():
     p = merged()
     likes = [("a", "2026-01-02T10:00:00Z"), ("b", "2026-01-02T11:00:00Z"), ("c", "2026-01-02T20:00:00Z"),

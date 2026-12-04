@@ -86,16 +86,16 @@ Le schéma est créé au démarrage (`schema.py`) ; une colonne ajoutée plus ta
 
 Poids : écrasant pour une playlist depuis un titre (`SCENE_MODES` stricte / proche / ouverte), modéré pour les playlists du matin. En stricte et proche, un titre hors scène n'entre pas ; si la scène ne suffit pas à tenir la durée, on élargit d'abord à la scène voisine (`SCENE_CUT_NEAR`, découvertes bienvenues) avant de raccourcir, avec un plancher de 15 titres.
 
-**Score d'un titre** (poids dans `params.py`) : affinité (écoutes, tops, artiste), vague de likes, statut, fraîcheur, répétition récente, fatigue, momentum, retour en grâce, préférences horaires, compatibilité au son de départ, message de la playlist (genres voulus ou refusés, underground / connu, planant, calme, voix), scène, duels passés, règles, et un peu de bruit pour qu'une régénération change vraiment.
+**Score d'un titre** (poids dans `params.py`) : affinité (écoutes, tops, artiste), vague de likes, statut, fraîcheur, répétition récente, fatigue, momentum, retour en grâce, préférences horaires, compatibilité au son de départ, message de la playlist (genres voulus ou refusés, underground / connu, planant, calme, voix), scène, duels passés, règles, et un peu de bruit (plus fort quand peu de titres collent). « Refaire » (une playlist du jour repartant des mêmes titres, ou une de Mes playlists) fait nettement reculer les titres de la version précédente (`redo`) : elle ne revient identique que si la scène n'a vraiment rien d'autre.
 
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure), artistes déjà présents ailleurs dans la journée ;
 - un titre dans 2 playlists du jour au plus, la pénalité croissant à chaque reprise ;
-- quotas souples de catégories selon la part de découverte demandée ;
+- quotas souples de catégories selon la part de découverte demandée (nouveaux artistes visés : ~6 % en « surtout les tiens », ~16 % en « équilibré », ~29 % en « découvertes ») ;
 - titres « à explorer » distillés (3 par jour, sans limite pour une playlist depuis un titre).
 
-Puis ordre (pas deux fois le même artiste à la suite, le titre de départ en tête) et nom d'après le contenu réel (« Rock pour la route ») ou le message s'il est court.
+Puis ordre (pas deux fois le même artiste à la suite, le titre de départ en tête) et nom (`daily/naming.py`) : l'IA nomme les playlists d'une génération en un appel, d'après leur contenu réel (sous-genres, humeurs, énergie, voix, quelques artistes) et ce que tu as demandé (message, texte du matin), et ne retient un moment d'écoute que s'il est clair (« Metalcore rageur », « Nappes cinématiques »). Si l'IA échoue, nom automatique (famille + moment deviné).
 
 **Moments** : une playlist du matin n'a pas de moment à choisir ; le moment où l'écouter est deviné d'après ses titres (« idéale pour… »). Le texte libre peut décrire plusieurs moments (« focus la journée, sport le soir ») : chacun va à la playlist qui lui va le mieux, ou en crée une de plus. Les fiches gardent une compatibilité par moment, que tu peux corriger.
 

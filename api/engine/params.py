@@ -19,6 +19,7 @@ DEFAULTS = {
         "quota":      1.4,   # rééquilibrage découverte / familiarité
         "discovery_quality": 0.5,
         "noise":      0.18,  # variété entre deux générations
+        "redo":       2.0,   # « Refaire » : recul des titres de la version précédente
         "subgenre":   0.35,  # même sous-genre que le reste de la playlist
         "language":   0.25,  # même langue chantée que la majorité de la playlist
         "era":        0.3,   # éloigné de plus de 8 ans de l'époque de la playlist (par tranche de 10 ans)

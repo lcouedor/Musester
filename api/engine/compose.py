@@ -87,8 +87,10 @@ def category(t: dict, catalog: dict, params: dict) -> str:
 
 def category_targets(discovery: float, novelty_factor: float) -> dict:
     d = max(0.0, min(1.0, discovery))
-    new = min(0.5, d * 0.55 * novelty_factor)
-    deep = new * (0.7 - 0.35 * d)
+    # 5.25 : plus de nouveaux artistes (≈ 16 % en « équilibré », 29 % en
+    # « découvertes ») : ce sont eux que tu écoutes le plus parmi l'inconnu
+    new = min(0.6, d * 0.8 * novelty_factor)
+    deep = new * (0.5 - 0.3 * d)
     wave = 0.22 * (1 - 0.3 * d)
     redis = 0.16
     fam = max(0.05, 1 - new - wave - redis)
@@ -169,9 +171,10 @@ def merge_contexts(contexts) -> list:
 
 def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
                 today_used: dict = None, today_artists: dict = None, today_themes=None,
-                banned: dict = None, soft: dict = None) -> list:
+                banned: dict = None, soft: dict = None, previous: dict = None) -> list:
     """banned : {contexte: {ids}} — morceaux retirés par la vérification des
-    règles (clé "*" = toutes les playlists)."""
+    règles (clé "*" = toutes les playlists). previous : {contexte: {ids}} —
+    la version qu'on refait (« Refaire ») : ses titres reculent nettement."""
     rng = random.Random(seed)
     rules = intent.get("rules") or []
     banned = banned or {}
@@ -295,6 +298,7 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
     for ctx in order:
         plan = plans[ctx]
         plan["soft"] = soft.get(ctx, set())
+        plan["previous"] = set((previous or {}).get(ctx) or ())
         res = _fill(ctx, plan, fits[ctx], tracks, intent, params, rng, disc_for(ctx), vibe,
                     day_used, day_artists, fam_n, explore_n)
         for tid in res["tracks"]:
@@ -877,6 +881,12 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     cands, strict = {}, set()
     sd = plan.get("seed")
     ew = (params.get("audio") or {}).get("emb_weight", 0.5)
+    # « Refaire » (5.25) : les titres de la version précédente reculent, et
+    # quand peu de titres collent (scène pointue, sans paroles…), le tirage
+    # est plus libre : sinon on retombait sur 95 % des mêmes titres
+    prev = plan.get("previous") or set()
+    need = target_ms / 215000
+    noise = w["noise"] * (1.6 if len(ctx_fits) < 2.5 * need else 1.0)
     for tid, fit in ctx_fits.items():
         t = tracks[tid]
         coh = cohs[tid]
@@ -884,7 +894,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             continue
         if coh >= floor:
             strict.add(tid)
-        static = (_ctx_utility(t, fit, w, vibe, ctx, rules) + rng.gauss(0, w["noise"])
+        static = (_ctx_utility(t, fit, w, vibe, ctx, rules) + rng.gauss(0, noise)
+                  - (w.get("redo", 2.0) if tid in prev else 0)
                   - w.get("length", 0.5) * length_penalty(t, ctx, params)
                   - (R.EXCLUDE_WEIGHT if tid in plan.get("soft", ()) else 0)
                   + _note_bonus(t, plan.get("note")))

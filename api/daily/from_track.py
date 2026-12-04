@@ -25,6 +25,7 @@ from datetime import date
 
 from daily import rules as rules_mod
 from daily.generate import build_intent, _description
+from daily.naming import name_plans
 from daily.questions import interpret_free_text
 from db import fetchall, fetchone, execute, executemany
 from engine.compose import compose_day, short_title
@@ -118,7 +119,8 @@ def grow_scene(job, sp, user_id: str, tid: str, settings: dict) -> int:
         return 0
 
 
-def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=None, rnd=None):
+def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=None, rnd=None, previous=None,
+                name: bool = False):
     """→ (plan, intent public, settings) sans rien écrire."""
     params = params or merged(settings_get(user_id).get("engine"))
     catalog = catalog or load_catalog(user_id, params)
@@ -154,10 +156,13 @@ def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=Non
         for x in jloads(r["track_ids"], []):
             today_used[x] = today_used.get(x, 0) + 1
     plans = compose_day(catalog, intent, params, seed=rnd if rnd is not None else random.randrange(1 << 30),
-                        today_used=today_used, today_artists=today_artists)
+                        today_used=today_used, today_artists=today_artists,
+                        previous={ctx: set(previous or ())})
     plan = next((p for p in plans if p["context"] == ctx), None)
     if not plan or not plan["tracks"]:
         raise ValueError("Pas assez de titres autour de celui-ci pour l'instant")
+    if name:
+        name_plans([plan], catalog["tracks"])
     return plan, {k: v for k, v in intent.items() if k != "rules"}
 
 
@@ -204,7 +209,7 @@ def create(job, user_id: str, tid: str, raw_settings: dict) -> dict:
     ensure_track(sp, user_id, tid)
     grow_scene(job, sp, user_id, tid, settings)
     job.update("Composition autour du titre…", force=True)
-    plan, ip = compose_one(user_id, tid, settings)
+    plan, ip = compose_one(user_id, tid, settings, name=True)
     job.update("Création sur Spotify…", force=True)
     name, desc = plan["label"], _description(plan)
     pl = sp.create_playlist(user_id, name, desc)
@@ -231,7 +236,7 @@ def refresh(job, user_id: str, sid: str, raw_settings: dict = None) -> dict:
     sp = Spotify(get_valid_token(user_id))
     grow_scene(job, sp, user_id, tid, settings)
     job.update("Composition autour du titre…", force=True)
-    plan, ip = compose_one(user_id, tid, settings)
+    plan, ip = compose_one(user_id, tid, settings, previous=jloads(row["track_ids"], []), name=True)
     name = plan["label"]
     try:
         sp.update_details(sid, name=name, description=_description(plan))

@@ -10,6 +10,7 @@ from datetime import date
 
 from daily import rules as rules_mod
 from engine import rules as R
+from daily.naming import name_plans
 from daily.questions import habits, interpret_free_text, ENERGY_SHIFT, TIME_FACTOR
 from db import fetchall, fetchone, execute, executemany
 from engine.compose import compose_day, category_targets, CATEGORY_FR
@@ -194,10 +195,25 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
     from daily.edit import skipped_today
     skip = skipped_today(user_id, day)
 
+    # « Refaire » : une playlist du jour partie des mêmes titres revient
+    # renouvelée (ses titres actuels reculent)
+    by_seed = {}
+    for p in active_today:
+        fr = (jloads(p["explain"], {}) or {}).get("from") or {}
+        key = frozenset(fr.get("ids") or ([fr["id"]] if fr.get("id") else []))
+        if key:
+            by_seed[key] = set(jloads(p["track_ids"], []))
+    previous = {}
+    for c, sd in (run_intent.get("seeds") or {}).items():
+        got = by_seed.get(frozenset(sd.get("ids") or [sd.get("id")]))
+        if got:
+            previous[c] = got
+
     def compose(soft=None):
         banned = {"*": set(skip)} if skip else {}
         return compose_day(catalog, run_intent, params, seed=seed, today_used=today_used,
-                           today_artists=today_artists, today_themes=today_themes, banned=banned, soft=soft)
+                           today_artists=today_artists, today_themes=today_themes, banned=banned, soft=soft,
+                           previous=previous)
     plans = compose()
     sp = Spotify(get_valid_token(user_id))
 
@@ -244,6 +260,9 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                         "artist": (catalog["tracks"][v["track_id"]]["artist_names"] or [""])[0], "why": v["why"]}
                        for v in viol if v["context"] == p["context"] and v["track_id"] not in now_in]
             checks[p["context"]] = {"rules": len(active_rules), "removed": removed}
+
+    job.update("Je trouve un nom à chaque playlist…", force=True)
+    name_plans(plans, catalog["tracks"], answers.get("free_text") or "")
 
     # Ce qu'il faut pour recalculer un remplaçant plus tard (correction depuis la playlist)
     run_intent_public = {k: v for k, v in run_intent.items() if k != "rules"}
