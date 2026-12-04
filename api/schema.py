@@ -133,7 +133,8 @@ TABLES = [
         language     TEXT,
         instrumental INTEGER,
         fetched_at   TEXT NOT NULL,
-        tags         TEXT
+        tags         TEXT,
+        lyrics_at    TEXT
     )""",
     # Classification IA brute : un JSON par morceau, jamais modifié par
     # l'humain (les corrections vivent dans feature_overrides).
@@ -338,8 +339,12 @@ INDEXES = [
 ]
 
 # Colonnes ajoutées après coup à une table qui existe déjà en prod :
-# (table, colonne, type). Toutes sont aujourd'hui dans les CREATE TABLE.
-COLUMNS = []
+# (table, colonne, type). Elles figurent aussi dans les CREATE TABLE.
+COLUMNS = [
+    # Dernière réponse nette de lrclib (paroles, instrumental ou introuvable) ;
+    # vide si lrclib n'a pas répondu : nouvel essai à la collecte suivante
+    ("track_enrich", "lyrics_at", "TEXT"),
+]
 
 
 def init_schema():

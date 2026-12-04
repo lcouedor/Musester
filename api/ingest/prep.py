@@ -3,6 +3,7 @@ questions du jour. Reprenable à tout moment ; la première exécution (≈1500
 likes) prend quelques minutes, les suivantes quelques secondes.
 """
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from db import fetchone, fetchall
@@ -152,6 +153,24 @@ def collect_recent(user_id: str, sp=None) -> dict:
     return out
 
 
+_lyrics_lock = threading.Lock()
+
+
+def _retry_lyrics_in_background():
+    def go():
+        if not _lyrics_lock.acquire(blocking=False):
+            return
+        try:
+            res = classify.retry_lyrics()
+            if res["tried"]:
+                logger.info("lyrics retry: %s", res)
+        except Exception as e:
+            logger.warning("lyrics retry failed: %s", e)
+        finally:
+            _lyrics_lock.release()
+    threading.Thread(target=go, daemon=True, name="lyrics-retry").start()
+
+
 def collect_all():
     """Appelé périodiquement (GitHub Actions) : récupère les écoutes récentes
     et les nouveaux likes de chaque utilisateur. Rapide, idempotent."""
@@ -194,6 +213,8 @@ def collect_all():
         except Exception as e:
             logger.warning("collect failed for %s: %s", uid, e)
             res[uid] = {"error": str(e)[:200]}
+    # Paroles manquées : nouvel essai en arrière-plan (lrclib est lent)
+    _retry_lyrics_in_background()
     # Ménage de la base, une fois par jour au plus (5.24)
     try:
         from ingest import cleanup

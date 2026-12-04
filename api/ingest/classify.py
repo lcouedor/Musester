@@ -82,15 +82,12 @@ def _enrich_one(t: dict) -> tuple:
     ly = get_lyrics(artist, t["name"], t.get("album_name"), int((t.get("duration_ms") or 0) / 1000) or None)
     text = ly["text"]
     lang = detect_language(text) if text else None
-    excerpt = None
-    if text:
-        lines = [l.strip() for l in text.splitlines() if l.strip()]
-        excerpt = " / ".join(lines)[:LYRICS_EXCERPT]
+    excerpt = _excerpt(text) if text else None
     instr = 1 if ly["instrumental"] else (0 if ly["found"] else None)
     dz_artist = (dz.get("artist") or {}).get("id")
     return (t["id"], str(dz["id"]) if dz.get("id") else None, str(dz_artist) if dz_artist else None,
             jdumps(genres), dz.get("rank"), bpm, dz.get("gain"), excerpt, lang, instr, now_iso(),
-            (t["artist_ids"] or [None])[0])
+            None if ly.get("error") else now_iso(), (t["artist_ids"] or [None])[0])
 
 
 def enrich(tracks: list, job=None, workers: int = 8) -> int:
@@ -98,11 +95,12 @@ def enrich(tracks: list, job=None, workers: int = 8) -> int:
         return 0
     done, buf = 0, []
     sql = """INSERT INTO track_enrich (track_id, deezer_id, deezer_artist_id, genres, rank, bpm, gain,
-                                      lyrics, language, instrumental, fetched_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (track_id) DO UPDATE SET
+                                      lyrics, language, instrumental, fetched_at, lyrics_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (track_id) DO UPDATE SET
              deezer_id = excluded.deezer_id, deezer_artist_id = excluded.deezer_artist_id,
              genres = excluded.genres, rank = excluded.rank, bpm = excluded.bpm, gain = excluded.gain,
              lyrics = excluded.lyrics, language = excluded.language, instrumental = excluded.instrumental,
+             lyrics_at = excluded.lyrics_at,
              fetched_at = excluded.fetched_at"""
 
     def write(rows):
@@ -127,6 +125,45 @@ def enrich(tracks: list, job=None, workers: int = 8) -> int:
                                {"step": "enrich", "done": done, "total": len(tracks)})
     write(buf)
     return done
+
+
+def _excerpt(text: str) -> str:
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    return " / ".join(lines)[:LYRICS_EXCERPT]
+
+
+def retry_lyrics(limit: int = 30) -> dict:
+    """Paroles manquées : lrclib n'avait pas répondu (il coupe souvent sous
+    la charge), ou le titre portait un « feat. » / « from … » qu'il ne
+    connaît pas. Nouvel essai, un titre à la fois ; un titre introuvable est
+    retenté au bout de 60 jours. Les titres qui y gagnent sont reclassés."""
+    from datetime import datetime, timezone, timedelta
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = fetchall("""SELECT t.id, t.name, t.artist_ids, t.artist_names, t.album_name, t.release_date,
+                              t.duration_ms, t.isrc
+                       FROM track_enrich e JOIN tracks t ON t.id = e.track_id
+                       WHERE e.lyrics IS NULL AND e.instrumental IS NULL
+                       AND (e.lyrics_at IS NULL OR e.lyrics_at < ?)
+                       ORDER BY e.fetched_at DESC LIMIT ?""", (cutoff, limit))
+    gained, done = [], 0
+    for r in rows:
+        r["artist_names"] = jloads(r["artist_names"], [])
+        r["artist_ids"] = jloads(r["artist_ids"], [])
+        ly = get_lyrics((r["artist_names"] or ["?"])[0], r["name"], r.get("album_name"),
+                        int((r.get("duration_ms") or 0) / 1000) or None)
+        if ly.get("error"):
+            continue
+        done += 1
+        text = ly["text"]
+        executemany("""UPDATE track_enrich SET lyrics = ?, language = ?, instrumental = ?, lyrics_at = ?
+                       WHERE track_id = ?""",
+                    [(_excerpt(text) if text else None, detect_language(text) if text else None,
+                      1 if ly["instrumental"] else (0 if ly["found"] else None), now_iso(), r["id"])])
+        if ly["found"]:
+            gained.append(r)
+    if gained:
+        classify(gained)
+    return {"tried": len(rows), "answered": done, "gained": len(gained)}
 
 
 # --------------------------------------------------------- classification

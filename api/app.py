@@ -15,7 +15,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logging.getLogger("urllib3").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-VERSION = "5.24.0"
+VERSION = "5.24.1"
 FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "..", "web")
 
 
