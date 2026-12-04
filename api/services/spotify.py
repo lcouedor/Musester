@@ -180,9 +180,6 @@ class Spotify:
     def album(self, album_id: str) -> dict:
         return self.get(f"/albums/{album_id}")
 
-    def album_tracks(self, album_id: str) -> list:
-        return list(self._pages(f"/albums/{album_id}/tracks", {"limit": 50}))
-
     # ------------------------------------------------------------- lecteur
     def playback(self) -> dict:
         """État du lecteur ({} si rien ne joue / aucun appareil)."""
@@ -201,14 +198,8 @@ class Spotify:
         return self._req("PUT", "/me/player/play", params={"device_id": device_id} if device_id else None,
                          json={"context_uri": context_uri})
 
-    def devices(self) -> list:
-        return (self.get("/me/player/devices") or {}).get("devices") or []
-
     def search_tracks(self, query: str, limit: int = 10) -> list:
         return self.get("/search", q=query, type="track", limit=min(limit, 10)).get("tracks", {}).get("items", [])
-
-    def search_artists(self, query: str, limit: int = 5) -> list:
-        return self.get("/search", q=query, type="artist", limit=min(limit, 10)).get("artists", {}).get("items", [])
 
     # ------------------------------------------------------------ playlists
     def create_playlist(self, user_id: str, name: str, description: str) -> dict:
@@ -242,15 +233,6 @@ class Spotify:
         self._items_call("PUT", playlist_id, {"uris": uris[:100]})
         for i in range(100, len(uris), 100):
             self._items_call("POST", playlist_id, {"uris": uris[i:i + 100]})
-
-    def playlist_exists(self, playlist_id: str) -> bool:
-        try:
-            self.get(f"/playlists/{playlist_id}", fields="id")
-            return True
-        except SpotifyError as e:
-            if e.status in (404, 400):
-                return False
-            raise
 
     def delete_playlist(self, playlist_id: str):
         """Sur Spotify, « supprimer » sa propre playlist = ne plus la suivre."""

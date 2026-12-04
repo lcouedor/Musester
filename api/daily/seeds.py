@@ -20,8 +20,6 @@ from engine.params import merged
 from engine.vocab import FAMILY_FR
 from util import jloads, settings_get
 
-RECENT_SEED_DAYS = 4
-
 
 def _recent_seeds(user_id: str, day: str) -> set:
     out = set()

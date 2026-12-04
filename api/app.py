@@ -15,7 +15,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logging.getLogger("urllib3").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-VERSION = "5.23.0"
+VERSION = "5.24.0"
 FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "..", "web")
 
 
@@ -32,9 +32,6 @@ def create_app() -> Flask:
     if is_prod:
         from services import jobs as _jobs
         _jobs.mark_orphans()
-        import threading as _th
-        from ingest import repair as _repair
-        _th.Thread(target=_repair.run_all, daemon=True).start()  # une fois chacune
 
     @app.before_request
     def _t0():

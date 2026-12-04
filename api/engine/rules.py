@@ -89,17 +89,6 @@ def waived_for(seed_tracks: list, rules: list) -> list:
     return out
 
 
-def blocks(t: dict, ctx: str, rules: list) -> bool:
-    for r in rules or []:
-        if not applies(r, ctx) or not has_criteria(r):
-            continue
-        if r.get("kind") == "exclude" and matches(t, r):
-            return True
-        if r.get("kind") == "only" and not matches(t, r):
-            return True
-    return False
-
-
 def bonus(t: dict, ctx: str, rules: list) -> float:
     b = 0.0
     for r in rules or []:

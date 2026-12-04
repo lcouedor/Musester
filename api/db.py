@@ -181,9 +181,11 @@ def fetchone(sql: str, params=()):
     return _read(go)
 
 
-def execute(sql: str, params=()):
+def execute(sql: str, params=()) -> int:
+    """→ nombre de lignes touchées."""
     with db_conn() as conn:
-        conn.execute(q(sql), params)
+        cur = conn.execute(q(sql), params)
+        return max(0, getattr(cur, "rowcount", 0) or 0)
 
 
 def executemany(sql: str, rows: list):

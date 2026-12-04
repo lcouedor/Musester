@@ -5,7 +5,6 @@ likes) prend quelques minutes, les suivantes quelques secondes.
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
-import config
 from db import fetchone, fetchall
 from util import jloads
 from engine.data import load_catalog
@@ -195,4 +194,10 @@ def collect_all():
         except Exception as e:
             logger.warning("collect failed for %s: %s", uid, e)
             res[uid] = {"error": str(e)[:200]}
+    # Ménage de la base, une fois par jour au plus (5.24)
+    try:
+        from ingest import cleanup
+        res["_cleanup"] = cleanup.run()
+    except Exception as e:
+        logger.warning("cleanup failed: %s", e)
     return res

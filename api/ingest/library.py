@@ -4,11 +4,10 @@ Tout est idempotent (upserts) et reprenable : relancer après une coupure ne
 duplique rien.
 """
 import logging
-from datetime import datetime, timezone
 
 from db import executemany, fetchall, execute, fetchone
 from services.spotify import Spotify, SpotifyError
-from util import now_iso, jdumps, state_get, state_set, parse_iso
+from util import now_iso, jdumps, state_set, parse_iso
 
 logger = logging.getLogger(__name__)
 

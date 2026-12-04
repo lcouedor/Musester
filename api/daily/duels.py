@@ -15,7 +15,7 @@ import random
 from daily import rules as rules_mod
 from daily.edit import remove_from_playlist, skipped_today
 from db import fetchall, fetchone, execute, executemany
-from engine.compose import pick_replacement, family_mix, CATEGORIES, why
+from engine.compose import pick_replacement, family_mix, CATEGORIES
 from engine.data import cached_catalog
 from engine.params import merged
 from services.auth import get_valid_token

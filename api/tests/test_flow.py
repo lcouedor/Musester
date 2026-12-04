@@ -90,39 +90,45 @@ def _seed():
     db.executemany("INSERT INTO track_ai (track_id, data, model, version, classified_at) VALUES (?, ?, ?, ?, ?)", ai)
 
 
+def S(*ids, **kw):
+    """Réponses du matin : des titres de départ (genres différents = une
+    playlist chacun)."""
+    return {"sounds": [{"id": i, "label": i} for i in ids], **kw}
+
+
 def test_generate_regenerate_and_retention(env):
     gen = env
-    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["focus", "drive"], "discovery": "balanced"})
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", S("score1", "rock1", discovery="balanced"))
     assert len(s["playlists"]) == 2 and not s["errors"]
     assert FakeSpotify.created == 2
     names = sorted(p["name"] for p in FakeSpotify.playlists.values())
     assert not any("2026" in n for n in names)
 
     # Régénération d'une seule playlist : même playlist Spotify, contenu remplacé
-    focus_id = next(p["spotify_id"] for p in s["playlists"] if p["context"] == "focus")
+    focus_id = next(p["spotify_id"] for p in s["playlists"] if p["context"] == "sound1")
     before = list(FakeSpotify.playlists[focus_id]["items"])
-    s2 = gen.run(FakeJob(), "u1", "2026-12-01", "guided", None, "focus")
+    s2 = gen.run(FakeJob(), "u1", "2026-12-01", "guided", None, "sound1")
     assert FakeSpotify.created == 2
     assert s2["playlists"][0]["spotify_id"] == focus_id
     assert FakeSpotify.playlists[focus_id]["items"] != before
     row = db.fetchone("SELECT regen_count FROM managed_playlists WHERE spotify_id = ?", (focus_id,))
     assert row["regen_count"] == 1
 
-    # Régénération complète avec d'autres réponses : focus garde sa place,
-    # workout reprend l'emplacement de drive (rien de créé ni supprimé)
-    s3 = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["focus", "workout"], "discovery": "explore"})
+    # Régénération complète avec d'autres réponses : la première garde sa
+    # place, la nouvelle reprend l'emplacement de l'autre (rien de créé ni supprimé)
+    s3 = gen.run(FakeJob(), "u1", "2026-12-01", "guided", S("score1", "pop1", discovery="explore"))
     assert FakeSpotify.created == 2 and not FakeSpotify.deleted
     assert any(p["spotify_id"] == focus_id for p in s3["playlists"])
 
     # Jours suivants : mêmes emplacements, jamais de suppression
     for day in ("2026-12-02", "2026-12-03", "2026-12-04"):
-        s4 = gen.run(FakeJob(), "u1", day, "guided", {"contexts": ["focus"], "discovery": "balanced"})
+        s4 = gen.run(FakeJob(), "u1", day, "guided", S("score1", discovery="balanced"))
         assert s4["playlists"][0]["spotify_id"] == focus_id  # toujours au même endroit
     assert FakeSpotify.created == 2 and not FakeSpotify.deleted
     free = [p for p in FakeSpotify.playlists.values() if p["name"] == "Musester · libre"]
     assert len(free) == 1 and free[0]["items"] == []  # l'emplacement inutile est vidé, pas supprimé
-    # Un nouveau contexte reprend l'emplacement libre
-    s5 = gen.run(FakeJob(), "u1", "2026-12-05", "guided", {"contexts": ["focus", "chill"], "discovery": "balanced"})
+    # Une playlist de plus reprend l'emplacement libre
+    s5 = gen.run(FakeJob(), "u1", "2026-12-05", "guided", S("score1", "pop2", discovery="balanced"))
     assert FakeSpotify.created == 2 and len(s5["playlists"]) == 2
 
     # Propositions enregistrées
@@ -139,7 +145,7 @@ def test_old_daily_playlists_beyond_slots_are_cleaned_once(env):
                    (f"old{i}", f"2026-11-{10 + i:02d}", f"Travail — {i}", f"2026-11-{10 + i:02d}T08:00:00Z",
                     f"2026-11-{10 + i:02d}T08:00:00Z"))
         FakeSpotify.playlists[f"old{i}"] = {"name": f"Travail — {i}", "items": ["x"]}
-    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["focus", "drive"], "discovery": "balanced"})
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", S("score1", "rock1", discovery="balanced"))
     assert FakeSpotify.created == 0  # les anciennes playlists servent d'emplacements
     assert len(s["expired"]) == 3 and len(FakeSpotify.deleted) == 3
     live = db.fetchall("SELECT status FROM managed_playlists WHERE status IN ('active', 'free')")
@@ -148,7 +154,7 @@ def test_old_daily_playlists_beyond_slots_are_cleaned_once(env):
 
 def test_playlist_deleted_by_user_is_recreated(env):
     gen = env
-    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["focus"], "discovery": "balanced"})
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", S("score1", discovery="balanced"))
     pid = s["playlists"][0]["spotify_id"]
     FakeSpotify.playlists.pop(pid)  # supprimée à la main dans Spotify
     s2 = gen.run(FakeJob(), "u1", "2026-12-01", "again")
@@ -158,7 +164,7 @@ def test_playlist_deleted_by_user_is_recreated(env):
 
 def test_auto_mode_uses_habits(env):
     gen = env
-    gen.run(FakeJob(), "u1", "2026-11-25", "guided", {"contexts": ["focus", "drive"], "discovery": "balanced"})
+    gen.run(FakeJob(), "u1", "2026-11-25", "guided", S("score1", "rock1", discovery="balanced"))
     # 5.15 : « Fais-moi confiance » part des titres proposés le matin
     s = gen.run(FakeJob(), "u1", "2026-12-02", "auto")
     assert 1 <= len(s["playlists"]) <= 2 and all(p["context"].startswith("sound") for p in s["playlists"])
@@ -173,14 +179,16 @@ def test_rules_violations_are_replaced(env, monkeypatch):
     def fake_verify(plans, rules, tracks):
         out = []
         for p in plans:
-            target = tracks[p["tracks"][0]]["artist_names"][0]
+            # Un autre artiste que celui du titre de départ (jamais retiré)
+            first = tracks[p["tracks"][0]]["artist_names"][0]
+            target = next(tracks[t]["artist_names"][0] for t in p["tracks"] if tracks[t]["artist_names"][0] != first)
             for tid in p["tracks"]:
                 if target in tracks[tid]["artist_names"]:
                     out.append({"context": p["context"], "track_id": tid, "rule_id": rules[0]["id"], "why": "artiste exclu"})
                     flagged[tid] = True
         return out
     monkeypatch.setattr(gen.rules_mod, "verify", fake_verify)
-    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["drive"], "discovery": "comfort"})
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", S("rock1", discovery="comfort"))
     pl = next(iter(FakeSpotify.playlists.values()))
     assert flagged and not set(flagged) & set(pl["items"])
     row = db.fetchone("SELECT explain FROM managed_playlists")
@@ -194,7 +202,7 @@ def test_rules_disabled_are_ignored(env, monkeypatch):
                                                          "families": ["rock"], "contexts": []}]})
     called = []
     monkeypatch.setattr(gen.rules_mod, "verify", lambda *a: called.append(1) or [])
-    gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["drive"], "discovery": "comfort"})
+    gen.run(FakeJob(), "u1", "2026-12-01", "guided", S("rock1", discovery="comfort"))
     assert not called
 
 
@@ -247,17 +255,17 @@ def test_read_retry_on_dropped_connection():
 def test_remove_from_playlist_replaces_and_learns(env, monkeypatch):
     gen = env
     from daily import edit
-    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["focus", "drive"], "discovery": "comfort"})
-    sid = next(p["spotify_id"] for p in s["playlists"] if p["context"] == "drive")
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", S("score1", "rock1", discovery="comfort"))
+    sid = next(p["spotify_id"] for p in s["playlists"] if p["context"] == "sound2")
     items = list(FakeSpotify.playlists[sid]["items"])
     n = len(items)
     fs = FakeSpotify()
-    # Pas ici (exclu) : correction durable + remplacement à la même place
+    # Pas ici : remplacé à la même place, sans rien changer à la fiche du
+    # titre (une playlist autour d'un son n'est pas un moment)
     r = edit.remove_from_playlist("u1", sid, items[0], "here_excluded", sp=fs)
     new = FakeSpotify.playlists[sid]["items"]
     assert r["replacement"] and new[0] == r["replacement"] and items[0] not in new and len(new) == n
-    ov = db.fetchone("SELECT value FROM feature_overrides WHERE track_id = ? AND feature = 'ctx:drive'", (items[0],))
-    assert jloads(ov["value"]) == 0
+    assert not db.fetchone("SELECT 1 AS x FROM feature_overrides WHERE track_id = ?", (items[0],))
     # Plus jamais : statut « Pas pour moi »
     edit.remove_from_playlist("u1", sid, items[1], "never", sp=fs)
     assert db.fetchone("SELECT status FROM priorities WHERE item_id = ?", (items[1],))["status"] == "avoid"
@@ -302,7 +310,7 @@ def test_discovery_rests_only_when_listening_went_past_it(env):
 
 def test_history_reports_how_far_playlists_were_heard(client, env):
     gen = env
-    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["focus"], "discovery": "comfort"})
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", S("score1", discovery="comfort"))
     sid = s["playlists"][0]["spotify_id"]
     items = FakeSpotify.playlists[sid]["items"]
     db.executemany("INSERT INTO plays (user_id, played_at, track_id, context_uri) VALUES (?, ?, ?, ?)",
@@ -344,33 +352,15 @@ def test_import_extended_history_dedupes_api_plays(client):
     assert resp.status_code == 200 and resp.get_json()["data"]["job_id"]
 
 
-# ------------------------------------------------------------------ 5.7
-def test_seed_track_regenerates_only_best_playlist(env):
-    gen = env
-    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["focus", "drive"], "discovery": "balanced"})
-    focus_id = next(p["spotify_id"] for p in s["playlists"] if p["context"] == "focus")
-    focus_before = list(FakeSpotify.playlists[focus_id]["items"])
-    s2 = gen.run(FakeJob(), "u1", "2026-12-01", "seed", None, None, {"kind": "track", "id": "rock3", "label": "rock3"})
-    assert [p["context"] for p in s2["playlists"]] == ["drive"]
-    drive_id = s2["playlists"][0]["spotify_id"]
-    assert FakeSpotify.playlists[drive_id]["items"][0] == "rock3"
-    assert FakeSpotify.playlists[focus_id]["items"] == focus_before  # l'autre playlist ne bouge pas
-    ex = jloads(db.fetchone("SELECT explain FROM managed_playlists WHERE spotify_id = ?", (drive_id,))["explain"])
-    assert ex["from"]["id"] == "rock3"
-
-
 def test_new_answers_shape_the_day(env):
     gen = env
     from engine.params import merged
     p = merged()
-    intent = gen.build_intent({"contexts": ["drive", "focus"], "discovery": "comfort", "energy": "high",
-                               "time": "long", "avoid": ["pop", "nope"],
-                               "discovery_by_ctx": {"drive": "adventure"}}, p)
+    intent = gen.build_intent(S("rock1", "score1", discovery="comfort", energy="high", time="long",
+                                avoid=["pop", "nope"]), p)
     assert intent["energy_shift"] == 1 and intent["avoid_families"] == ["pop"]
-    assert intent["durations"]["drive"] > p["durations"]["drive"]
-    assert intent["discovery_by_ctx"] == {"drive": 0.9} and intent["discovery"] == 0.1
-    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", {"contexts": ["drive"], "discovery": "balanced",
-                                                          "avoid": ["pop"]})
+    assert intent["durations"]["sound1"] > p["durations"]["sound1"] and intent["discovery"] == 0.1
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided", S("rock1", discovery="balanced", avoid=["pop"]))
     items = FakeSpotify.playlists[s["playlists"][0]["spotify_id"]]["items"]
     assert items and not any(t.startswith("pop") for t in items)
 
@@ -619,8 +609,6 @@ def test_arbitrage_queue_decide_and_calibration(client):
     t = client.get("/api/track/rock1").get_json()["data"]
     assert t["features"]["energy"]["value"] == 1 and t["features"]["energy"]["source"] == "human"
     assert t["audio"]["energy"] == 1
-    r = client.get("/api/preview/rock1")
-    assert r.status_code == 302 and r.headers["Location"].startswith("https://example.test")
 
 
 def test_unanalysed_tracks_still_used(env):
@@ -636,7 +624,7 @@ def test_unanalysed_tracks_still_used(env):
     assert len(with_audio) == 30 and len(without) == 150
     gen = env
     from tests.test_flow import FakeJob
-    gen.run(FakeJob(), "u1", "2026-12-03", "guided", {"contexts": ["focus", "drive"], "discovery": "balanced"})
+    gen.run(FakeJob(), "u1", "2026-12-03", "guided", S("score40", "rock1", discovery="balanced"))
     from db import fetchall
     picked = {r["track_id"] for r in fetchall("SELECT track_id FROM proposals WHERE user_id = 'u1'")}
     assert any(p.startswith("score") and int(p[5:]) >= 30 for p in picked)  # non analysés aussi
@@ -655,7 +643,7 @@ def test_jobs_orphaned_by_restart_are_flagged(env):
 # ------------------------------------------------------------------ 5.15
 def test_day_built_from_chosen_tracks(env):
     """Chaque titre choisi le matin donne une playlist qui démarre par lui et
-    reste dans son son ; un titre ajouté ensuite fait une playlist de plus."""
+    reste dans son son."""
     gen = env
     s = gen.run(FakeJob(), "u1", "2026-12-01", "guided",
                 {"sounds": [{"id": "rock3", "label": "rock3"}, {"id": "score5", "label": "score5"}],
@@ -668,12 +656,6 @@ def test_day_built_from_chosen_tracks(env):
     assert by["sound2"]["items"][0] == "score5"
     assert all(t.startswith("rock") for t in by["sound1"]["items"])
     assert all(t.startswith("score") for t in by["sound2"]["items"])
-    before = list(by["sound1"]["items"])
-    s2 = gen.run(FakeJob(), "u1", "2026-12-01", "seed", None, None, {"kind": "track", "id": "pop7", "label": "pop7"})
-    assert [p["context"] for p in s2["playlists"]] == ["sound3"]
-    assert FakeSpotify.playlists[s2["playlists"][0]["spotify_id"]]["items"][0] == "pop7"
-    assert by["sound1"]["items"] == before  # les autres ne bougent pas
-    assert FakeSpotify.created == 3
 
 
 def test_described_moment_adjusts_the_sound(env):
@@ -681,10 +663,10 @@ def test_described_moment_adjusts_the_sound(env):
     from engine.params import merged
     p = merged()
     intent = gen.build_intent({"sounds": [{"id": "pop1", "label": "x"}], "time": "long",
-                               "_free": {"add_contexts": ["party"], "remove_contexts": [], "vocals": "fewer",
+                               "_free": {"vocals": "fewer",
                                          "calm": False, "energy_shift": -1, "durations": [], "summary": "en jouant"}},
                               p)
-    assert intent["contexts"] == ["sound1"]  # le texte libre n'ajoute pas de moment fixe
+    assert intent["contexts"] == ["sound1"]
     assert intent["moment"] == {"vocals": "fewer"} and intent["energy_shift"] == -1
     assert intent["durations"]["sound1"] > p["durations"]["sound1"]
 
@@ -742,7 +724,7 @@ def test_several_described_moments_make_several_playlists(env):
     from engine.params import merged
     p = merged()
     cat = load_catalog("u1", p)
-    free = {"add_contexts": [], "remove_contexts": [], "vocals": "any", "calm": False, "energy_shift": 0,
+    free = {"vocals": "any", "calm": False, "energy_shift": 0,
             "durations": [], "summary": "focus puis sport",
             "moments": [{"label": "Focus la journée", "context": "focus", "energy_shift": -1, "vocals": "instrumental",
                          "calm": True, "minutes": 120},
@@ -780,24 +762,6 @@ def test_crawled_candidates_join_the_discovery_pool(env, monkeypatch):
 
 
 # ------------------------------------------------------------------ 5.19
-def test_playlist_from_a_track_is_always_new_with_its_message(env, monkeypatch):
-    gen = env
-    monkeypatch.setattr(gen, "interpret_free_text", lambda text: {
-        "energy_shift": -1, "vocals": "any", "calm": True, "prefer_families": ["rock"], "avoid_families": [],
-        "prefer_universes": [], "summary": text})
-    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided",
-                {"sounds": [{"id": "rock3", "label": "rock3"}, {"id": "rock8", "label": "rock8"}],
-                 "discovery": "balanced"})
-    assert [p["context"] for p in s["playlists"]] == ["sound1"]  # les deux vont ensemble
-    s2 = gen.run(FakeJob(), "u1", "2026-12-01", "seed", None, None,
-                 {"kind": "track", "id": "rock5", "label": "rock5", "note": "rock doux"})
-    assert [p["context"] for p in s2["playlists"]] == ["sound2"]  # pas fusionné avec rock3/rock8
-    pid = s2["playlists"][0]["spotify_id"]
-    assert FakeSpotify.playlists[pid]["items"][0] == "rock5" and FakeSpotify.created == 2
-    ex = jloads(db.fetchone("SELECT explain FROM managed_playlists WHERE spotify_id = ?", (pid,))["explain"])
-    assert ex["from"]["note"] == "rock doux" and ex["intent"]["notes"]["sound2"]["calm"] is True
-
-
 def test_refresh_morning_suggestions(client):
     first = client.get("/api/today?day=2026-12-01&hour=9").get_json()["data"]["suggestions"]
     keep = first[0]["id"]
@@ -877,3 +841,31 @@ def test_duels_swap_and_are_remembered(env, monkeypatch, client):
     from engine.data import load_catalog
     from engine.params import merged
     assert ("rock3", pair["outside"], pair["inside"]) in load_catalog("u1", merged())["duels"]
+
+
+# ------------------------------------------------------------------ 5.24
+def test_cleanup_removes_only_dated_and_orphan_data(env):
+    from ingest import cleanup
+    old = "2024-01-01T00:00:00Z"
+    db.execute("INSERT INTO jobs (id, status, cancelled, updated_at) VALUES ('j-old', 'done', 0, 1000)")
+    db.execute("INSERT INTO jobs (id, status, cancelled, updated_at) VALUES ('j-run', 'running', 0, 1000)")
+    # Titre que plus rien ne référence, avec sa fiche ; un autre encore proposé
+    db.executemany("INSERT INTO tracks (id, name, artist_ids, artist_names, updated_at) VALUES (?, ?, ?, ?, ?)",
+                   [("lost", "Lost", jdumps(["ghost_a"]), jdumps(["Ghost"]), old),
+                    ("kept", "Kept", jdumps(["ghost_b"]), jdumps(["Kept"]), old)])
+    db.execute("INSERT INTO track_ai (track_id, data, model, version, classified_at) VALUES ('lost', '{}', 't', 1, ?)", (old,))
+    db.execute("INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at) VALUES ('u1', 'p', 'kept', ?, ?)",
+               ("2026-11-30", old))
+    db.executemany("INSERT INTO artists (id, name) VALUES (?, ?)", [("ghost_a", "Ghost"), ("ghost_b", "Kept")])
+    db.execute("INSERT INTO artist_related (artist_id, rel_dz, rel_name, rel_norm, rank) VALUES ('ghost_a', '1', 'X', 'x', 1)")
+    db.executemany("""INSERT INTO crawl_candidates (user_id, dz_id, artist, title, anchor, hop, status, created_at)
+                      VALUES ('u1', ?, 'A', 'T', 'B', 1, ?, ?)""", [("c1", "skip", old), ("c2", "added", old)])
+    res = cleanup.run(force=True)
+    assert res["tracks"] == 1 and res["artists"] == 1 and res["jobs"] == 1 and res["crawl"] == 1
+    assert not db.fetchone("SELECT 1 AS x FROM track_ai WHERE track_id = 'lost'")
+    assert db.fetchone("SELECT 1 AS x FROM tracks WHERE id = 'kept'")
+    assert db.fetchone("SELECT 1 AS x FROM jobs WHERE id = 'j-run'")
+    assert not db.fetchone("SELECT 1 AS x FROM artist_related WHERE artist_id = 'ghost_a'")
+    assert [r["dz_id"] for r in db.fetchall("SELECT dz_id FROM crawl_candidates")] == ["c2"]
+    assert db.fetchone("SELECT COUNT(*) AS n FROM library")["n"] == 180   # tes likes ne bougent jamais
+    assert cleanup.run() == {"skipped": True}                             # une fois par jour

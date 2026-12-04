@@ -12,7 +12,6 @@ from langdetect import DetectorFactory, LangDetectException, detect
 logger = logging.getLogger(__name__)
 
 URL = "https://lrclib.net/api/get"
-SEARCH_URL = "https://lrclib.net/api/search"
 _session = requests.Session()
 _session.headers["User-Agent"] = "Musester (personal playlist app)"
 

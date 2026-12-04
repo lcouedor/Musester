@@ -13,7 +13,7 @@ from db import fetchall
 from engine.waves import detect
 from engine import signals as SIG
 from engine import audio as AU
-from util import jloads, days_since, parse_iso, norm, norm_title
+from util import jloads, days_since, norm, norm_title
 
 TERM_W = {"short_term": 1.0, "medium_term": 0.6, "long_term": 0.3}
 # « Familier non liké » : au moins 3 écoutes sur les 18 derniers mois. Une

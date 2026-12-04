@@ -1,1 +1,0 @@
-- contraindre à des tailles de batch aussi pour la seconde passe au generate

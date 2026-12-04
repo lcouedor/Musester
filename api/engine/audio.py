@@ -232,8 +232,3 @@ def disagreements(ai: dict, a: dict) -> list:
     if isinstance(d1, int) and isinstance(d2, int) and ((d1 >= 4 and d2 <= 2) or (d1 <= 2 and d2 >= 4)):
         out.append(("danceability", d1, d2, min(1.0, abs(d1 - d2) / 3)))
     return out
-
-
-# ------------------------------------------------------------ similarité
-def emb_cos(e1, e2) -> float:
-    return sum(x * y for x, y in zip(e1, e2))

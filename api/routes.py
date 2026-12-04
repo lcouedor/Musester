@@ -1,7 +1,6 @@
 import hmac
 import logging
 import secrets
-import threading
 import time
 from functools import wraps
 from urllib.parse import quote
@@ -17,7 +16,7 @@ from engine.compose import explain_track, CATEGORY_FR
 from engine.data import load_catalog, cached_catalog, refresh_track, invalidate
 from engine.params import merged, DEFAULTS
 from engine.vocab import (CONTEXTS, BASE_CONTEXTS, VIBES, UNIVERSES, STATUSES, FAMILY_LIST, MOODS, TEMPOS,
-                          VOCALS, TEXTURES, FAMILIES, FAMILY_FR, STATUS_ORDER, STATUS_FR, CONTEXT_MERGE)
+                          VOCALS, TEXTURES, FAMILIES, FAMILY_FR, STATUS_ORDER, STATUS_FR, CONTEXT_MERGE, is_sound)
 from ingest import prep, discovery as disc_mod
 from services import jobs
 from services.auth import (get_auth_url, exchange_code, save_token, get_valid_token, missing_scopes,
@@ -235,15 +234,9 @@ def generate(uid):
     mode = body.get("mode", "guided")
     answers = body.get("answers") or {}
     ctx = body.get("context")
-    if ctx and ctx not in CONTEXTS:
-        return err("Contexte inconnu")
-    seed = body.get("seed")
-    if seed is not None and not (isinstance(seed, dict) and seed.get("kind") in ("track", "artist") and seed.get("id")):
-        return err("Point de départ invalide")
-    if seed is not None:
-        seed = {k: seed.get(k) for k in ("kind", "id", "label")} | (
-            {"note": str(seed["note"])[:200]} if str(seed.get("note") or "").strip() else {})
-    job_id = jobs.start("generate", uid, gen.run, uid, day, mode, answers, ctx, seed)
+    if ctx and not is_sound(ctx):
+        return err("Playlist inconnue")
+    job_id = jobs.start("generate", uid, gen.run, uid, day, mode, answers, ctx)
     return ok({"job_id": job_id})
 
 
@@ -623,17 +616,6 @@ def arbitrage_decide(uid):
     return ok(res)
 
 
-@bp.route("/api/preview/<tid>")
-def track_preview(tid):
-    """Extrait de 30 s : redirige vers un lien frais. Public (un extrait est
-    public), pour que le lecteur iOS le charge directement dans le geste."""
-    from daily import arbitrate
-    if not tid.isalnum() or len(tid) > 40:
-        return err("Identifiant invalide", 400)
-    url = arbitrate.preview_url(tid)
-    return redirect(url, 302) if url else err("Pas d'extrait pour ce titre", 404)
-
-
 @bp.route("/api/previews", methods=["POST"])
 @auth
 def track_previews(uid):
@@ -707,19 +689,6 @@ def list_priorities(uid):
         i = info.get((r["scope"], r["item_id"]), {})
         out.append({**r, "name": i.get("name") or r["label"] or r["item_id"], "sub": i.get("sub") or "",
                     "cover": i.get("cover")})
-    return ok(out)
-
-
-@bp.route("/api/waves")
-@auth
-def waves(uid):
-    params = merged(settings_get(uid).get("engine"))
-    catalog = load_catalog(uid, params)
-    meta = _track_meta([t for w in catalog["waves"][:12] for t in w["tracks"][:8]])
-    out = []
-    for w in catalog["waves"][:40]:
-        out.append({k: w[k] for k in ("id", "start", "end", "size", "age_days", "weight")} |
-                   {"sample": [meta[t] for t in w["tracks"][:8] if t in meta]})
     return ok(out)
 
 
@@ -1002,17 +971,3 @@ def cron_collect():
     res = prep.collect_all()
     _last_collect[0] = time.time()
     return ok(res)
-
-
-@bp.route("/api/cron/probe")
-def cron_probe():
-    """Latence des services externes vus depuis le serveur (diagnostic)."""
-    from services import deezer
-    from services.lyrics import get_lyrics
-    out = {}
-    t = time.time(); d = deezer.track_by_isrc("USRE11000577"); out["deezer_s"] = round(time.time() - t, 2); out["deezer_ok"] = bool(d)
-    t = time.time(); l = get_lyrics("Arctic Monkeys", "505"); out["lrclib_s"] = round(time.time() - t, 2); out["lrclib_ok"] = l["found"]
-    out["deezer_stats"] = dict(deezer.stats)
-    out["deezer_available"] = deezer.available()
-    out["running_threads"] = [th.name for th in threading.enumerate() if th.name.startswith("job-")]
-    return ok(out)

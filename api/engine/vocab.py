@@ -198,9 +198,6 @@ def family_similarity(a: str, b: str) -> float:
 
 # Contextes trop proches pour justifier deux playlists : fusionnés.
 CONTEXT_MERGE = {"commute": "drive"}
-# Contextes proposés dans les questions (les autres restent compris par le
-# moteur, via le texte libre ou l'historique).
-ASKED_CONTEXTS = ["focus", "drive", "workout", "chill", "social", "party", "morning"]
 
 # ---------------------------------------------------------------------------
 # Libellés « humains » (front + explications)

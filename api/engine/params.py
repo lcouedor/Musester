@@ -21,6 +21,7 @@ DEFAULTS = {
         "noise":      0.18,  # variété entre deux générations
         "subgenre":   0.35,  # même sous-genre que le reste de la playlist
         "language":   0.25,  # même langue chantée que la majorité de la playlist
+        "era":        0.3,   # éloigné de plus de 8 ans de l'époque de la playlist (par tranche de 10 ans)
         "length":     0.5,   # interludes très courts / morceaux très longs
         "fatigue":    1.6,   # lassitude (écoutes + skips récents / tolérance du titre)
         "momentum":   0.3,   # écouté de plus en plus ces 14 derniers jours

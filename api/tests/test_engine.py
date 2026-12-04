@@ -561,40 +561,6 @@ def test_context_moments_learn_from_real_listening():
     assert learned["evening"] > prior["evening"] and learned["evening"] > 0.8
 
 
-# ------------------------------------------- playlist à partir d'un titre (5.7)
-def test_seed_track_opens_playlist_and_sets_theme():
-    cat = make_catalog(BASE)
-    res = by_ctx(compose_day(cat, {"contexts": ["drive", "focus"], "discovery": 0.3,
-                                   "seed": {"kind": "track", "id": "metal_l3"}}, merged(), seed=1))
-    # Le métal va sur la route, pas au travail : la playlist route part du titre
-    r = res["drive"]
-    assert r["tracks"][0] == "metal_l3"
-    assert r["theme"] == "metal" and r["seed"]["id"] == "metal_l3"
-    assert "Ton point de départ" in r["explain"]["metal_l3"]["why"]
-    assert "metal_l3" not in res["focus"]["tracks"]
-
-
-def test_seed_ranks_by_similarity():
-    cat = make_catalog(BASE)
-    # Un titre rock très énergique vs le même contexte sans point de départ
-    cat["tracks"]["rock_l1"]["f"] = dict(cat["tracks"]["rock_l1"]["f"], energy=5, heaviness=5)
-    base = by_ctx(compose_day(cat, {"contexts": ["drive"], "discovery": 0.3}, merged(), seed=3))["drive"]
-    seeded = by_ctx(compose_day(cat, {"contexts": ["drive"], "discovery": 0.3,
-                                      "seed": {"kind": "track", "id": "rock_l1"}}, merged(), seed=3))["drive"]
-    fam = lambda r: sum(1 for t in r["tracks"] if cat["tracks"][t]["f"]["family"] in ("rock", "metal"))
-    assert seeded["theme"] == "rock" and fam(seeded) >= fam(base)
-
-
-def test_discovery_per_playlist():
-    cat = make_catalog(BASE)
-    res = by_ctx(compose_day(cat, {"contexts": ["drive", "focus"], "discovery": 0.1,
-                                   "discovery_by_ctx": {"drive": 0.9}}, merged(), seed=4))
-    new = lambda r: sum(1 for t in r["tracks"] if not cat["tracks"][t]["liked"])
-    assert new(res["drive"]) / len(res["drive"]["tracks"]) > new(res["focus"]) / len(res["focus"]["tracks"])
-    assert res["drive"]["targets"]["new_artist"] + res["drive"]["targets"]["deep_cut"] > \
-        res["focus"]["targets"]["new_artist"] + res["focus"]["targets"]["deep_cut"]
-
-
 def test_deepen_is_distilled_a_few_per_day():
     cat = make_catalog(BASE)
     # Tout le rock découvert appartient à un artiste « à explorer »

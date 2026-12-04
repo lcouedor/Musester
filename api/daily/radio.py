@@ -47,7 +47,7 @@ from engine.scene import scene_of
 from engine.vocab import CONTEXTS, FAMILY_FR, family_similarity
 from services.auth import get_valid_token, get_scopes
 from services.spotify import Spotify, SpotifyError
-from util import jdumps, jloads, now_iso, settings_get, state_get, state_set, local_today, norm, norm_title
+from util import jloads, now_iso, settings_get, state_get, state_set, local_today, norm, norm_title
 
 logger = logging.getLogger(__name__)
 

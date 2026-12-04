@@ -130,7 +130,7 @@ def enrich(tracks: list, job=None, workers: int = 8) -> int:
 
 
 # --------------------------------------------------------- classification
-SYSTEM = f"""You are an expert music analyst. You classify songs so that a deterministic algorithm can build context-aware playlists (work, driving, sport, relaxing, guests...). Use your knowledge of each song AND the measured signals given (Deezer album genres, measured BPM when known, Spotify artist genres, real lyrics excerpt, "INSTRUMENTAL" flag from a lyrics database, detected sung language). Measured signals beat vague memory. Judge each song on its own; ignore the other songs in the list.
+SYSTEM = """You are an expert music analyst. You classify songs so that a deterministic algorithm can build context-aware playlists (work, driving, sport, relaxing, guests...). Use your knowledge of each song AND the measured signals given (Deezer album genres, measured BPM when known, Spotify artist genres, real lyrics excerpt, "INSTRUMENTAL" flag from a lyrics database, detected sung language). Measured signals beat vague memory. Judge each song on its own; ignore the other songs in the list.
 
 Fields:
 - family: main musical family, one of the allowed values. family2: secondary family or "none".
@@ -191,6 +191,9 @@ def _line(i: int, t: dict, enr: dict, genres: list) -> str:
     dz_genres = jloads(enr.get("genres"), []) if enr else []
     if dz_genres:
         parts.append("deezer album genres: " + ", ".join(dz_genres[:3]))
+    tags = jloads(enr.get("tags"), []) if enr else []
+    if tags:
+        parts.append("listener tags: " + ", ".join(tags[:6]))
     if enr and enr.get("bpm"):
         parts.append(f"measured bpm: {round(enr['bpm'])}")
     if enr:

@@ -17,13 +17,14 @@ from db import db_conn, DATABASE_URL
 logger = logging.getLogger(__name__)
 
 TABLES = [
-    # --- auth (table historique, conservée telle quelle + colonne scope) ---
+    # --- auth ---
     """CREATE TABLE IF NOT EXISTS tokens (
         user_id       TEXT PRIMARY KEY,
         access_token  TEXT NOT NULL,
         refresh_token TEXT NOT NULL,
         expires_at    INTEGER NOT NULL,
-        session_token TEXT
+        session_token TEXT,
+        scope         TEXT
     )""",
     """CREATE TABLE IF NOT EXISTS jobs (
         id         TEXT PRIMARY KEY,
@@ -60,7 +61,8 @@ TABLES = [
         image_url  TEXT,
         deezer_id  TEXT,
         nb_fan     INTEGER,
-        fetched_at TEXT
+        fetched_at TEXT,
+        related_at TEXT
     )""",
     """CREATE TABLE IF NOT EXISTS albums (
         id           TEXT PRIMARY KEY,
@@ -101,13 +103,21 @@ TABLES = [
         fetched_at TEXT NOT NULL,
         PRIMARY KEY (user_id, kind, term, item_id)
     )""",
-    # Écoutes remontées par Recently Played. Dédup par (user, played_at) :
-    # deux écoutes ne peuvent pas démarrer à la même milliseconde.
+    # Écoutes remontées par Recently Played, ou importées de l'historique
+    # étendu (détails : durée, raison de fin…, source 'export'). Dédup par
+    # (user, played_at) : deux écoutes ne démarrent pas à la même milliseconde.
     """CREATE TABLE IF NOT EXISTS plays (
-        user_id     TEXT NOT NULL,
-        played_at   TEXT NOT NULL,
-        track_id    TEXT NOT NULL,
-        context_uri TEXT,
+        user_id      TEXT NOT NULL,
+        played_at    TEXT NOT NULL,
+        track_id     TEXT NOT NULL,
+        context_uri  TEXT,
+        ms_played    INTEGER,
+        skipped      INTEGER,
+        reason_start TEXT,
+        reason_end   TEXT,
+        shuffle      INTEGER,
+        platform     TEXT,
+        source       TEXT,
         PRIMARY KEY (user_id, played_at)
     )""",
     # --- enrichissements (partagés entre utilisateurs) ---
@@ -122,7 +132,8 @@ TABLES = [
         lyrics       TEXT,
         language     TEXT,
         instrumental INTEGER,
-        fetched_at   TEXT NOT NULL
+        fetched_at   TEXT NOT NULL,
+        tags         TEXT
     )""",
     # Classification IA brute : un JSON par morceau, jamais modifié par
     # l'humain (les corrections vivent dans feature_overrides).
@@ -216,6 +227,8 @@ TABLES = [
         day         TEXT NOT NULL,
         proposed_at TEXT NOT NULL,
         category    TEXT,
+        position    INTEGER,
+        context     TEXT,
         PRIMARY KEY (user_id, playlist_id, track_id, day)
     )""",
     # Skips observés en direct (mode radio) : nourrissent la fatigue
@@ -315,22 +328,6 @@ TABLES = [
         reviewed_at TEXT NOT NULL,
         PRIMARY KEY (user_id, track_id)
     )""",
-    # Playlists permanentes créées à partir d'une demande libre
-    """CREATE TABLE IF NOT EXISTS permanent_playlists (
-        id          TEXT PRIMARY KEY,
-        user_id     TEXT NOT NULL,
-        spotify_id  TEXT,
-        name        TEXT NOT NULL,
-        prompt      TEXT NOT NULL,
-        criteria    TEXT,
-        track_ids   TEXT,
-        excluded    TEXT,
-        auto_update INTEGER NOT NULL DEFAULT 1,
-        status      TEXT NOT NULL DEFAULT 'active',
-        summary     TEXT,
-        created_at  TEXT NOT NULL,
-        updated_at  TEXT NOT NULL
-    )""",
 ]
 
 INDEXES = [
@@ -340,23 +337,9 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_generations_user_day ON generations (user_id, day)",
 ]
 
-# Colonnes ajoutées après coup à des tables qui existent déjà en prod.
-COLUMNS = [
-    ("tokens", "scope", "TEXT"),
-    # Écoutes détaillées (historique étendu importé ; l'API ne les donne pas)
-    ("plays", "ms_played", "INTEGER"),
-    ("plays", "skipped", "INTEGER"),
-    ("plays", "reason_start", "TEXT"),
-    ("plays", "reason_end", "TEXT"),
-    ("plays", "shuffle", "INTEGER"),
-    ("plays", "platform", "TEXT"),
-    ("plays", "source", "TEXT"),          # 'api' (défaut) ou 'export'
-    # Position du titre dans la playlist proposée (pour savoir s'il a été atteint)
-    ("proposals", "position", "INTEGER"),
-    # Contexte de la playlist proposée (moment de la journée où tu l'écoutes)
-    ("proposals", "context", "TEXT"),
-    ("artists", "related_at", "TEXT"),
-]
+# Colonnes ajoutées après coup à une table qui existe déjà en prod :
+# (table, colonne, type). Toutes sont aujourd'hui dans les CREATE TABLE.
+COLUMNS = []
 
 
 def init_schema():
@@ -374,37 +357,4 @@ def init_schema():
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
         except Exception:
             pass  # colonne déjà présente (SQLite)
-    _migrate_proposals_pk()
     logger.info("Schéma prêt")
-
-
-def _migrate_proposals_pk():
-    """5.4 : les playlists sont des emplacements réutilisés chaque jour → la
-    clé des propositions inclut le jour (sinon un titre reproposé dans le
-    même emplacement effacerait l'historique de la première fois)."""
-    try:
-        with db_conn() as conn:
-            if DATABASE_URL:
-                cols = [r["attname"] for r in conn.execute("""
-                    SELECT a.attname FROM pg_index i
-                    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
-                    WHERE i.indrelid = 'proposals'::regclass AND i.indisprimary""").fetchall()]
-                if "day" not in cols:
-                    conn.execute("ALTER TABLE proposals DROP CONSTRAINT proposals_pkey")
-                    conn.execute("ALTER TABLE proposals ADD PRIMARY KEY (user_id, playlist_id, track_id, day)")
-                    logger.info("proposals: clé primaire migrée (avec le jour)")
-            else:
-                info = conn.execute("PRAGMA table_info(proposals)").fetchall()
-                if not any(r["name"] == "day" and r["pk"] for r in info):
-                    conn.execute("ALTER TABLE proposals RENAME TO proposals_old")
-                    conn.execute(next(t for t in TABLES if "TABLE IF NOT EXISTS proposals" in t))
-                    old = [r["name"] for r in info]
-                    for table, col, typ in COLUMNS:
-                        if table == "proposals":
-                            conn.execute(f"ALTER TABLE proposals ADD COLUMN {col} {typ}")
-                    cols = ", ".join(old)
-                    conn.execute(f"INSERT INTO proposals ({cols}) SELECT {cols} FROM proposals_old")
-                    conn.execute("DROP TABLE proposals_old")
-                    conn.execute(INDEXES[1])
-    except Exception:
-        logger.exception("migration proposals ignorée")

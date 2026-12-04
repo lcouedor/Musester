@@ -10,7 +10,6 @@ import logging
 import uuid
 
 import config
-from engine import rules as R
 from engine.vocab import FAMILY_LIST, MOODS, VOCALS, CONTEXTS, BASE_CONTEXTS, FAMILY_FR
 from services import llm
 from util import settings_get, settings_set, now_iso

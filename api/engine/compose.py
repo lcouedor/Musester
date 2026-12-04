@@ -21,9 +21,9 @@ import re
 from util import norm, norm_title
 
 from engine.fit import (context_fit, vibe_score, universe_of, theme_coherence,
-                        sound_vector, sound_similarity, sound_vec, sound_mean, sound_sim,
+                        sound_vec, sound_mean, sound_sim,
                         sound_fits, sound_profile)
-from engine.vocab import universe_affinity, FAMILY_FR
+from engine.vocab import universe_affinity
 from engine import rules as R
 from engine.scene import scene_of
 from engine.vocab import (CONTEXTS, FAMILIES, FAMILY_WORD, UNIVERSE_WORD, VIBE_WORD,
@@ -176,24 +176,14 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
     rules = intent.get("rules") or []
     banned = banned or {}
     soft = soft or {}
-    w = params["weights"]
     discovery = float(intent.get("discovery", 0.4))
     vibe = intent.get("vibe", "auto")
     contexts = merge_contexts(intent.get("contexts", []))[: params["max_playlists"]]
     tracks = catalog["tracks"]
 
     pool = _prepare_pool(catalog, intent, params, discovery)
-    by_ctx_disc = intent.get("discovery_by_ctx") or {}
-    cur_disc = [discovery]
-
     def disc_for(ctx):
-        """Découverte propre à une playlist : score de base recalculé."""
-        d = float(by_ctx_disc.get(ctx, discovery))
-        if d != cur_disc[0]:
-            for t in pool:
-                t["_base"] = base_score(t["_comp"], params, d)
-            cur_disc[0] = d
-        return d
+        return discovery
 
     # Familles « rares » de ta bibliothèque : leurs titres ne deviennent presque
     # jamais le thème d'une playlist → candidats jokers
@@ -262,18 +252,6 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
     explore_n = [sum(1 for tid in day_used if tid in tracks and _exploring(tracks[tid]))]
     plans = {}
 
-    # Playlist à partir d'un titre (ou d'un artiste) : le contexte qui lui va
-    # le mieux parmi ceux du jour
-    sd = seed_info(catalog, intent.get("seed"), [c for c in contexts if not is_sound(c)],
-                   intent.get("energy_shift", 0))
-    if sd:
-        ban = banned.get(sd["context"], set()) | banned.get("*", set())
-        in_pool = {t["id"] for t in pool}
-        for tid in sd["tracks"]:
-            if tid in in_pool and tid not in ban:
-                fits[sd["context"]].setdefault(tid, max(params["fit_threshold"],
-                                                        context_fit(tracks[tid]["f"], sd["context"], 0)[0]))
-
     # Thème de chaque playlist : une famille-cœur, distincte des autres du jour
     used_themes = list(today_themes or [])
     for ctx in order:
@@ -302,15 +280,10 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
             used_themes.append(plans[ctx]["theme"])
             continue
         plans[ctx] = _choose_theme(ctx, fits[ctx], tracks, intent, params, rng, vibe, used_themes)
-        if sd and ctx == sd["context"] and sd["family"] and sd["family"] not in (intent.get("avoid_families") or []):
-            plans[ctx]["theme"] = sd["family"]
-            plans[ctx]["seed"] = sd
         used_themes.append(plans[ctx]["theme"])
 
     # Incontournables
     must_report = _place_musts(catalog, pool, plans, fits, params)
-    if sd and sd["kind"] == "track" and sd["id"] in fits[sd["context"]]:
-        plans[sd["context"]]["pre"].insert(0, sd["id"])
     for ctx, ss in sounds.items():
         pre = plans[ctx]["pre"]
         for i, m in enumerate(m for m in ss["members"] if m["kind"] == "track" and m["id"] in fits[ctx]):
@@ -353,35 +326,16 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
     return results
 
 
-def seed_info(catalog, seed, contexts, energy_shift=0):
-    """Titre ou artiste de départ → {kind, id, label, context, family, tracks,
-    vec} : contexte du jour qui lui va le mieux (ou celui demandé), famille
-    (thème de la playlist) et empreinte sonore (classement par similarité)."""
-    if not seed or not contexts:
+def seed_info(catalog, seed, ctx):
+    """Titre de départ → {kind, id, label, context, family, tracks, vec,
+    artist} : famille (thème de la playlist) et empreinte sonore."""
+    t = catalog["tracks"].get(seed.get("id"))
+    if not t or not t.get("f"):
         return None
-    tracks = catalog["tracks"]
-    if seed.get("kind") == "track":
-        t = tracks.get(seed.get("id"))
-        ids = [t["id"]] if t and t.get("f") else []
-    else:
-        ids = [tid for tid, t in tracks.items() if t.get("f") and seed.get("id") in (t.get("artist_ids") or [])
-               and (t.get("liked") or t.get("heard"))]
-        if not ids:
-            ids = [tid for tid, t in tracks.items() if t.get("f") and seed.get("id") in (t.get("artist_ids") or [])]
-    if not ids:
-        return None
-    feats = [tracks[i]["f"] for i in ids]
-    ctx = seed.get("context")
-    if ctx not in contexts:
-        ctx = max(contexts, key=lambda c: sum(context_fit(f, c, energy_shift)[0] for f in feats))
-    fams = {}
-    for f in feats:
-        if f.get("family") and f["family"] != "other":
-            fams[f["family"]] = fams.get(f["family"], 0) + 1
-    vec = sound_mean([sound_vec(tracks[i]) for i in ids])
-    return {"kind": seed["kind"], "id": seed["id"], "label": seed.get("label") or "", "context": ctx,
-            "family": max(fams, key=fams.get) if fams else None, "tracks": ids, "vec": vec,
-            "artist": seed["id"] if seed["kind"] == "artist" else (tracks[ids[0]].get("artist_ids") or [None])[0]}
+    fam = t["f"].get("family")
+    return {"kind": "track", "id": t["id"], "label": seed.get("label") or "", "context": ctx,
+            "family": fam if fam and fam != "other" else None, "tracks": [t["id"]], "vec": sound_vec(t),
+            "artist": (t.get("artist_ids") or [None])[0]}
 
 
 def sound_seeds(catalog, intent, contexts) -> dict:
@@ -396,7 +350,7 @@ def sound_seeds(catalog, intent, contexts) -> dict:
         # son profil, la playlist puise dans les voisins de chacun
         members = []
         for tid in (s.get("ids") or [s["id"]]):
-            m = seed_info(catalog, {**s, "id": tid, "context": ctx}, [ctx])
+            m = seed_info(catalog, {**s, "id": tid}, ctx)
             if not m:
                 continue
             es = [tracks[i]["f"].get("energy") or 3 for i in m["tracks"]]
@@ -949,6 +903,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     songs = _Songs()
     art_n, wave_n, cat_n = {}, {}, {c: 0 for c in CATEGORIES}
     sub_n, lang_n = {}, {}
+    years = []
     sound_w = params.get("sound_weight", 0.55)
     dur = 0
     centroid = None
@@ -974,7 +929,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         lg = _lang(t)
         if lg:
             lang_n[lg] = lang_n.get(lg, 0) + 1
-        n = len(selected)
+        if _year(t):
+            years.append(_year(t))
         sel_vecs.append(t["_vec"])
         centroid = sound_mean(sel_vecs)
         static, fit, coh = cands.get(tid, (0, ctx_fits.get(tid, 0), theme_coherence(t["f"], theme)))
@@ -1013,6 +969,10 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             dom_lang = max(lang_n, key=lang_n.get) if lang_n else None
             if not dom_lang or n_lang < 4 or lang_n[dom_lang] / n_lang < 0.6:
                 dom_lang = None
+            # Époque (5.24) : un titre à plus de 8 ans de l'époque médiane de la
+            # playlist recule un peu (le rock de 2003 et celui de 2023 ne
+            # s'écoutent pas toujours ensemble)
+            era = sorted(years)[len(years) // 2] if len(years) >= 4 else None
             for tid, (static, fit, coh) in cands.items():
                 if tid in explain or (not relaxed and tid not in strict):
                     continue
@@ -1047,6 +1007,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                     u += w.get("subgenre", 0.35) * sub_n.get(sg, 0) / n
                 if dom_lang and _lang(t) == dom_lang:
                     u += w.get("language", 0.25)
+                if era and _year(t):
+                    u -= w.get("era", 0.3) * min(2.0, max(0, abs(_year(t) - era) - 8) / 10)
                 u -= params["artist"]["soft_penalty"] * a_n
                 u -= params["artist"]["day_penalty"] * max([day_artists.get(a, 0) for a in arts] or [0])
                 if tid in day_used:
@@ -1247,6 +1209,19 @@ def _jokers(n, ctx_fits, cands, tracks, explain, centroid, day_used, art_n, art_
 def _subgenre(f: dict):
     sg = (f.get("subgenre") or "").strip().lower()
     return sg if sg and sg != (f.get("family") or "") else None
+
+
+def _year(t: dict):
+    """Année de sortie (None si inconnue ou suspecte)."""
+    y = t.get("_y")
+    if y is None:
+        try:
+            y = int((t.get("release_date") or "")[:4])
+        except ValueError:
+            y = 0
+        y = y if 1900 < y < 2100 else 0
+        t["_y"] = y
+    return y or None
 
 
 def _lang(t: dict):

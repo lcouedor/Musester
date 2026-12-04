@@ -24,7 +24,6 @@ from datetime import datetime
 
 SESSION_GAP_S = 20 * 60     # au-delà : nouvelle session (pause, pas un skip)
 PARTIAL_RATIO = 0.5         # écouté moins de la moitié → écoute partielle
-STOP_REASONS = {"endplay", "logout", "unexpected-exit", "unexpected-exit-while-paused", "remote", "trackerror"}
 
 
 def _ts(p) -> float:

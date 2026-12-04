@@ -5,7 +5,7 @@ est calculé ici SANS aucune notion de priorité personnelle ; le moteur exclut
 tout morceau sous le seuil, quel que soit son statut.
 """
 import math
-from engine.vocab import FAMILIES, universe_affinity, family_similarity
+from engine.vocab import FAMILIES, family_similarity
 
 # Ambiances mal venues dans un contexte : pénalité retirée du fit (somme
 # plafonnée à 0,5 ; moitié moins pour un instrumental, où l'ambiance pèse
@@ -153,11 +153,6 @@ def vibe_score(f: dict, vibe: str) -> float:
 
 def universe_of(f: dict) -> str:
     return FAMILIES.get(f.get("family"), "songs")
-
-
-def universe2_of(f: dict):
-    fam2 = f.get("family2")
-    return FAMILIES.get(fam2) if fam2 and fam2 != "none" else None
 
 
 def theme_coherence(f: dict, theme: str) -> float:

@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.23.0'
+const VERSION = '5.24.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -392,8 +392,8 @@ async function loadQuestions() {
   try {
     S.questions = await api(`/api/today?day=${today()}&hour=${new Date().getHours()}`)
     const d = S.questions.defaults || {}
-    S.answers = { contexts: [], sounds: [], vibe: d.vibe || 'auto', discovery: d.discovery || 'balanced', universes: [...(d.universes || [])], free_text: '',
-      energy: d.energy || 'normal', time: d.time || 'medium', discovery_by_ctx: { ...(d.discovery_by_ctx || {}) }, avoid: [...(d.avoid || [])], seed: d.seed || null }
+    S.answers = { sounds: [], discovery: d.discovery || 'balanced', free_text: '',
+      energy: d.energy || 'normal', time: d.time || 'medium', avoid: [...(d.avoid || [])] }
     if (S.screen === 'today' && !S.inQuestions && !S.genJob) renderToday()
   } catch (e) { console.warn(e) }
 }
@@ -624,31 +624,14 @@ function renderQuestion() {
       <span class="t">${esc(x.label)}</span><span class="s">${esc((x.artists || [])[0] || '')}</span>${x.genre ? `<span class="g">${esc(x.genre)}</span>` : ''}</div>`
     body = `<div class="seed-grid">${[...extra, ...sug].map(x => card(x, sel.some(y => y.id === x.id))).join('')}</div>
       <button class="btn block" style="margin-top:14px" onclick="moreSuggestions()">${ic('refresh')}Autres titres <span class="muted small">(garde ceux cochés)</span></button>
-      <div class="search" style="margin-top:14px">${ic('search')}<input type="search" id="seed-q" placeholder="Un autre titre…" oninput="seedSearch(true)"></div>
+      <div class="search" style="margin-top:14px">${ic('search')}<input type="search" id="seed-q" placeholder="Un autre titre…" oninput="seedSearch()"></div>
       <div id="seed-res"></div>`
     setTimeout(() => loadPreviews([...extra, ...sug].map(x => x.id)), 0)
-  } else if (q.dimension === 'contexts') {
-    hint = 'Jusqu\'à 4 moments, une playlist chacun. Prérempli d\'après tes habitudes.'
-    body = `<div class="ctx-tiles">${q.options.map(o => `<button class="ctx-tile ${isOn(o.value) ? 'on' : ''}" style="${ctxVars(o.value)}" aria-pressed="${isOn(o.value)}" onclick="pick('contexts','${o.value}',true)">
-      <span class="sq">${isOn(o.value) ? ic('check') : ''}</span><span>${esc(o.label)}</span></button>`).join('')}</div>`
   } else if (q.dimension === 'avoid') {
     hint = 'Aucun = rien à éviter. Seulement pour aujourd\'hui.'
     body = `<div class="chips">${(S.questions.families || []).map(o => chip((cur || []).includes(o.value), `pick('avoid','${o.value}',true)`, o.label)).join('')}</div>`
-  } else if (q.dimension === 'seed') {
-    hint = 'Facultatif : la playlist qui lui va le mieux part de ce titre (ou de cet artiste), avec des morceaux qui lui ressemblent.'
-    const sd = S.answers.seed
-    body = `${sd ? `<div class="chips" style="margin-bottom:12px"><button class="chip on" onclick="S.answers.seed=null;renderQuestion()">${ic(sd.kind === 'artist' ? 'user' : 'note')}${esc(sd.label)} ${ic('x')}</button></div>` : ''}
-      <div class="search">${ic('search')}<input type="search" id="seed-q" placeholder="Un titre ou un artiste…" oninput="seedSearch()"></div>
-      <div id="seed-res"></div>`
-  } else if (q.dimension === 'discovery' && (S.answers.contexts || []).length > 1) {
-    hint = 'Moment par moment : la part de titres que tu ne connais pas encore.'
-    const byc = S.answers.discovery_by_ctx || {}
-    body = (S.answers.contexts || []).map(c => `<div class="qsub"><span class="mcover sw" style="${ctxVars(c)}"></span>${esc(CTX_FR[c] || c)}</div>
-      <div class="chips">${q.options.map(o => chip((byc[c] || S.answers.discovery) === o.value, `pickDisc('${c}','${o.value}')`, o.label)).join('')}</div>`).join('')
   } else {
     hint = {
-      universes: 'Aucun = laisse faire. Simple préférence : le moment passe avant.',
-      vibe: "L'humeur des morceaux : je favorise ceux qui y collent, dans chacune de tes playlists.",
       energy: "Je décale l'énergie de toutes tes playlists d'un cran, vers le calme ou vers la pêche.",
       time: 'La durée de tes playlists du jour.',
       discovery: 'La part de titres que tu ne connais pas encore.',
@@ -668,7 +651,6 @@ function pick(dim, val, multi) {
   if (multi) {
     const arr = S.answers[dim] || []
     S.answers[dim] = arr.includes(val) ? arr.filter(x => x !== val) : [...arr, val]
-    if (dim === 'contexts' && S.answers[dim].length > 4) { S.answers[dim].shift(); toast('4 playlists maximum') }
   } else S.answers[dim] = val
   S.qDir = 0
   const y = window.scrollY
@@ -706,13 +688,8 @@ function pickSound(x) {
   window.scrollTo(0, y)
 }
 
-function pickDisc(ctx, val) {
-  S.answers.discovery_by_ctx = { ...(S.answers.discovery_by_ctx || {}), [ctx]: val }
-  renderQuestion()
-}
-
 let _st
-function seedSearch(tracksOnly = false) {
+function seedSearch() {
   clearTimeout(_st)
   _st = setTimeout(async () => {
     const q = $('seed-q')?.value.trim() || ''
@@ -720,42 +697,35 @@ function seedSearch(tracksOnly = false) {
     if (!box) return
     if (q.length < 2) { box.innerHTML = ''; return }
     try {
-      const [tr, ar] = await Promise.all([api(`/api/search?kind=track&q=${encodeURIComponent(q)}`), tracksOnly ? [] : api(`/api/search?kind=artist&q=${encodeURIComponent(q)}`)])
-      S.seedRes = [...ar.slice(0, 3).map(a => ({ kind: 'artist', id: a.id, label: a.name, sub: 'Artiste', cover: a.image })),
-        ...tr.slice(0, 8).map(t => ({ kind: 'track', id: t.id, label: `${t.name} — ${(t.artists || [])[0] || ''}`, sub: t.album || '', cover: t.cover, name: t.name, artists: t.artists || [] }))]
+      const tr = await api(`/api/search?kind=track&q=${encodeURIComponent(q)}`)
+      S.seedRes = tr.slice(0, 8).map(t => ({ id: t.id, label: `${t.name} — ${(t.artists || [])[0] || ''}`, sub: t.album || '', cover: t.cover, name: t.name, artists: t.artists || [] }))
       if (!$('seed-res')) return
-      $('seed-res').innerHTML = S.seedRes.map((r, i) => `<div class="track" onclick="pickSeed(${i})">${cover(r.cover, r.kind === 'artist')}<div class="grow"><div class="tt">${esc(r.label)}</div><div class="ta">${esc(r.sub)}</div></div></div>`).join('') || '<p class="muted small">Rien trouvé dans ta bibliothèque.</p>'
+      $('seed-res').innerHTML = S.seedRes.map((r, i) => `<div class="track" onclick="pickSeed(${i})">${cover(r.cover)}<div class="grow"><div class="tt">${esc(r.label)}</div><div class="ta">${esc(r.sub)}</div></div></div>`).join('') || '<p class="muted small">Rien trouvé dans ta bibliothèque.</p>'
     } catch (e) { toast(e.message, true) }
   }, 250)
 }
 function pickSeed(i) {
   const r = S.seedRes[i]
-  if (S.questions.questions[S.qIndex]?.dimension === 'sounds') {
-    if (!(S.answers.sounds || []).some(y => y.id === r.id)) pickSound({ id: r.id, label: r.name || r.label, cover: r.cover || '', artists: r.artists || [], genre: '' })
-    return
-  }
-  S.answers.seed = { kind: r.kind, id: r.id, label: r.label }; renderQuestion()
+  if (!(S.answers.sounds || []).some(y => y.id === r.id)) pickSound({ id: r.id, label: r.name || r.label, cover: r.cover || '', artists: r.artists || [], genre: '' })
 }
 
 function nextQ() {
   stopPreview()
   const q = S.questions.questions[S.qIndex]
-  if (q.dimension === 'contexts' && !(S.answers.contexts || []).length) { toast('Choisis au moins un moment'); return }
   if (q.dimension === 'sounds' && !(S.answers.sounds || []).length) { toast('Choisis au moins un titre'); return }
   S.qIndex++; S.qDir = 1; renderQuestion(); window.scrollTo(0, 0)
 }
 
 // ── génération ───────────────────────────────────────────────────────────
-async function generate(mode, context = null, seed = null) {
+async function generate(mode, context = null) {
   try {
     const body = { day: today(), mode, context }
-    if (seed) body.seed = seed
     if (mode === 'guided') body.answers = S.answers
     const sumCtx = (S.status?.generation?.summary?.playlists || []).map(p => p.context)
     const sounds = mode === 'guided' ? (S.answers.sounds || []) : mode === 'auto' ? (S.questions?.suggestions || []).slice(0, 2) : []
     const sumPl = S.status?.generation?.summary?.playlists || []
-    S.genCtx = context ? [context] : sounds.length ? sounds.map((_, i) => 'sound' + (i + 1)) : mode === 'guided' ? [...(S.answers.contexts || [])] : sumCtx
-    S.genCovers = context ? [sumPl.find(p => p.context === context)?.cover || ''] : sounds.length ? sounds.map(x => x.cover || '') : seed ? [] : sumPl.map(p => p.cover || '')
+    S.genCtx = context ? [context] : sounds.length ? sounds.map((_, i) => 'sound' + (i + 1)) : sumCtx
+    S.genCovers = context ? [sumPl.find(p => p.context === context)?.cover || ''] : sounds.length ? sounds.map(x => x.cover || '') : sumPl.map(p => p.cover || '')
     let j
     // Un redémarrage du serveur (mise en ligne) tue la tâche : on la relance
     // une fois toute seule (la génération est reprenable)

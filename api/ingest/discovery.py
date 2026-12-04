@@ -19,12 +19,10 @@ karaoké…).
 import logging
 import random
 import re
-import time
 from concurrent.futures import ThreadPoolExecutor
 
 import config
 from db import fetchall, executemany, execute
-from engine.vocab import FAMILIES, FAMILY_LIST, FAMILY_FR, CONTEXTS
 from ingest.library import store_tracks
 from services import deezer, llm
 from services.spotify import Spotify, SpotifyError
@@ -457,56 +455,6 @@ def dedupe(user_id: str) -> int:
 
 
 # ------------------------------------------------------- découverte ciblée
-_THEMED_SYSTEM = """You are a music discovery guide building ONE playlist. Suggest songs the listener very likely does NOT know, that fit BOTH the requested style and the listening situation, and that sound close to the artists they already love in that style. Prefer lesser-known artists and deep cuts over the most famous hits; never suggest an artist from the known list. Give exact official studio titles (no live, remix, cover). For each song give a 4-8 word French reason naming the loved artist it relates to, e.g. "Dans la lignée de Ghost"."""
-
-_THEMED_SCHEMA = {
-    "type": "object",
-    "properties": {"songs": {"type": "array", "items": {
-        "type": "object",
-        "properties": {"artist": {"type": "string"}, "title": {"type": "string"}, "why": {"type": "string"}},
-        "required": ["artist", "title", "why"], "additionalProperties": False}}},
-    "required": ["songs"], "additionalProperties": False,
-}
-
-
-def themed(sp: Spotify, user_id: str, catalog: dict, family: str, ctx: str, n: int = 10,
-           extra: str = "") -> list:
-    """Découvertes à la demande pour UNE playlist (style + contexte du jour) :
-    le pool n'est plus une liste figée, il se complète là où il manque de quoi
-    découvrir. → ids ajoutés au pool (à classer ensuite)."""
-    pool = _Pool(user_id)
-    aff = catalog["artist_aff"]
-    loved = {}
-    for t in catalog["tracks"].values():
-        f = t.get("f") or {}
-        if t["liked"] and (f.get("family") == family or f.get("family2") == family):
-            for aid, name in zip(t["artist_ids"][:1], t["artist_names"][:1]):
-                loved[name] = max(loved.get(name, 0), aff.get(aid, 0) + 0.05)
-    seeds = sorted(loved, key=lambda k: -loved[k])[:12]
-    known = sorted({norm(name) for t in catalog["tracks"].values() if t["liked"] for name in t["artist_names"]})
-    user = (f"Style: {FAMILY_FR.get(family, family)} ({family})\n"
-            f"Situation: {CONTEXTS[ctx]['desc']}\n"
-            + (f"Extra wishes: {extra}\n" if extra else "")
-            + f"Loved artists in this style: {', '.join(seeds) or 'none yet'}\n"
-            f"Known artists (exclude): {', '.join(known[:300])}\n"
-            f"Suggest {n + 4} songs.")
-    out = llm.structured(config.MODEL_DISCOVERY, _THEMED_SYSTEM, user, _THEMED_SCHEMA, name="themed")
-    songs = [s for s in out.get("songs", []) if norm(s["artist"]) not in set(known)]
-
-    def check(s):
-        return s, verify_on_spotify(sp, s["artist"], s["title"])
-    with ThreadPoolExecutor(6) as ex:
-        found = list(ex.map(check, songs[: n + 4]))
-    added = []
-    for s, st in found:
-        if len(added) >= n:
-            break
-        if st and pool.add(st, "themed", s["why"][:80], family, 0.68):
-            added.append(st["id"])
-    pool.flush()
-    return added
-
-
 def neighbours(sp: Spotify, user_id: str, anchor: dict, avoid_ids=(), avoid_artists=(), n: int = 8) -> list:
     """Radio « de proche en proche » : les voisins de l'artiste du dernier titre
     gardé (radio d'artiste Deezer), sans passer par le pool de découvertes.
