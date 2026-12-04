@@ -14,7 +14,7 @@ Réglages :
 - discovery : « comfort » (tes titres), « balanced », « explore » ;
 - popularity : « any », « underground », « known » ;
 - energy : -1 / 0 / +1 par rapport au titre ;
-- vocals : « any », « fewer », « instrumental » ;
+- vocals : « any », « vocal », « fewer », « instrumental » ;
 - note : message libre (« rock doux », « pour coder la nuit »), interprété
   par l'IA ; les réglages explicites priment sur ce qu'elle en déduit.
 """
@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 DEFAULTS = {"minutes": 90, "scene": "near", "discovery": "balanced", "popularity": "any",
             "energy": 0, "vocals": "any", "note": ""}
 CHOICES = {"scene": ("strict", "near", "open"), "discovery": ("comfort", "balanced", "explore"),
-           "popularity": ("any", "underground", "known"), "vocals": ("any", "fewer", "instrumental")}
+           "popularity": ("any", "underground", "known"), "vocals": ("any", "vocal", "fewer", "instrumental")}
 
 
 def clean_settings(raw: dict) -> dict:
@@ -97,6 +97,10 @@ def _add_to_pool(user_id, tid):
             (user_id, tid, now_iso(), now_iso()))
 
 
+VOICE_ASK = {"instrumental": "sans paroles (instrumental)", "fewer": "peu de chant (voix discrètes ou rares)",
+             "vocal": "chanté"}
+
+
 def grow_scene(job, sp, user_id: str, tid: str, settings: dict) -> int:
     """Peu de titres connus dans la scène du titre : on en cherche tout de
     suite (plutôt qu'une playlist raccourcie en attendant la nuit).
@@ -108,18 +112,28 @@ def grow_scene(job, sp, user_id: str, tid: str, settings: dict) -> int:
     try:
         params = merged(settings_get(user_id).get("engine"))
         catalog = load_catalog(user_id, params)
+        voice = VOICE_ASK.get(settings["vocals"], "")
         if settings["scene"] == "open":
             alone = scene_fill.shortfall(catalog, tid, settings["minutes"], "near")
-            if not settings["note"] and alone < 10:
+            ask = ", ".join(x for x in (settings["note"], voice) if x)
+            if not ask and alone < 10:
                 return 0
-            artists = scene_fill.open_artists(catalog, tid, settings["note"], settings["popularity"])
+            artists = scene_fill.open_artists(catalog, tid, ask, settings["popularity"])
             got = scene_fill.widen(sp, user_id, catalog, tid, 24, settings["popularity"], job=job,
                                    artists=artists, source="open")
         else:
+            got = []
             short = scene_fill.shortfall(catalog, tid, settings["minutes"], settings["scene"])
-            if not short:
-                return 0
-            got = scene_fill.widen(sp, user_id, catalog, tid, min(45, short), settings["popularity"], job=job)
+            if short:
+                got = scene_fill.widen(sp, user_id, catalog, tid, min(45, short), settings["popularity"], job=job)
+            # Voix demandée (« sans paroles ») que la scène n'a pas assez :
+            # artistes de la scène qui y répondent (5.26)
+            vshort = scene_fill.voice_shortfall(load_catalog(user_id, params) if got else catalog, tid,
+                                                settings["minutes"], settings["scene"], settings["vocals"])
+            if vshort:
+                artists = scene_fill.scene_ask_artists(catalog, tid, voice, settings["popularity"])
+                got += scene_fill.widen(sp, user_id, catalog, tid, min(30, vshort), settings["popularity"],
+                                        job=job, artists=artists, source="scene")
         if got:
             from engine.data import invalidate
             invalidate(user_id)
@@ -206,6 +220,8 @@ def understood(intent_public: dict, settings: dict) -> list:
         out.append("sans paroles")
     elif note.get("vocals") == "fewer":
         out.append("peu de chant")
+    elif note.get("vocals") == "vocal":
+        out.append("chanté")
     out.append({"strict": "la scène du titre", "near": "sa scène et ses voisines", "open": "le son avant tout"}[settings["scene"]])
     out.append({"comfort": "surtout tes titres", "balanced": "tes titres et des découvertes",
                 "explore": "beaucoup de découvertes"}[settings["discovery"]])

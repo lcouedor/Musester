@@ -1157,8 +1157,16 @@ def _note_bonus(t, note) -> float:
         b -= 0.4 * max(0, e - 3)
     elif (note.get("energy_shift") or 0) > 0:
         b -= 0.4 * max(0, 3 - e)
-    if note.get("vocals") == "instrumental" and f.get("vocals") == "vocal":
-        b -= 0.8
+    # Voix (5.26) : instrumental = sans chant ; « peu de chant » = voix
+    # discrètes ou en retrait, un titre chanté passe si les paroles n'y sont
+    # pas au premier plan ; « chanté » = des voix, et des paroles qui comptent
+    v, lf = f.get("vocals"), f.get("lyrics_focus") or 0
+    if note.get("vocals") == "instrumental":
+        b += {"vocal": -1.6, "sparse": -0.3}.get(v, 0.3)
+    elif note.get("vocals") == "fewer":
+        b += {"vocal": -0.4 - 0.3 * lf, "sparse": 0.3}.get(v, 0.3)
+    elif note.get("vocals") == "vocal":
+        b += {"instrumental": -0.9, "sparse": -0.3}.get(v, 0.1 * lf)
     # « Underground » : la notoriété de l'artiste (popularité Spotify) freine
     # fort les stars (Eminem ~88 : −1,6 ; un artiste à 50 : rien)
     fame = t.get("fame")

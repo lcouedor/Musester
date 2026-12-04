@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.26.0'
+const VERSION = '5.27.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -1556,7 +1556,7 @@ const MINE_OPTS = {
   discovery: [['comfort', 'Mes titres'], ['balanced', 'Un peu des deux'], ['explore', 'Découvertes']],
   popularity: [['any', 'Peu importe'], ['underground', 'Peu connus'], ['known', 'Connus']],
   energy: [[-1, 'Plus calme'], [0, 'Comme le titre'], [1, 'Plus intense']],
-  vocals: [['any', 'Peu importe'], ['fewer', 'Peu de chant'], ['instrumental', 'Sans paroles']],
+  vocals: [['any', 'Peu importe'], ['vocal', 'Chanté'], ['fewer', 'Peu de chant'], ['instrumental', 'Sans paroles']],
 }
 const MINE_LABELS = { minutes: 'Durée', scene: 'Rester dans', discovery: 'Découvertes', popularity: 'Notoriété des artistes', energy: 'Énergie', vocals: 'Voix' }
 

@@ -61,7 +61,52 @@ _SCHEMA = {
 _OPEN_SYSTEM = """Tu es un digger musical. On te donne un titre de départ et ce que la personne veut entendre autour (« planant », « en fond pour bosser », « plus doux »…). Nomme des artistes dont la musique correspond à CETTE demande tout en gardant quelque chose du son, de l'humeur ou de la production du titre, même s'ils ne sont pas du même genre ni de la même scène (pour un titre indie rock et « planant » : dream pop, shoegaze doux, ambient pop, post-rock aérien…). Varie les genres voisins, évite les évidences et les têtes d'affiche si on demande des artistes peu connus. Pour chaque artiste, donne 2 titres qui répondent à la demande (titres officiels exacts, versions studio)."""
 
 
-def _ai_artists(seed: dict, popularity: str, k: int, note: str = "") -> list:
+_SCENE_ASK = """
+
+On te donne aussi une demande (« sans paroles », « peu de chant », « plus doux »…) : ne garde que des artistes de la scène dont la musique y répond, et donne des titres qui y répondent (pour « sans paroles » : des titres instrumentaux ; pour « peu de chant » : voix discrètes, en retrait ou rares)."""
+
+
+def voice_shortfall(catalog, seed_tid: str, minutes: int, mode: str, vocals: str) -> int:
+    """Combien de titres de la scène manquent qui respectent la voix
+    demandée (« sans paroles », « peu de chant »)."""
+    if vocals not in ("instrumental", "fewer"):
+        return 0
+    from engine.scene import scene_of
+    sc = scene_of(catalog, [seed_tid])
+    cut = CUTS.get(mode, 0.3)
+
+    def ok(f):
+        v = f.get("vocals")
+        return v == "instrumental" or (vocals == "fewer" and (v == "sparse" or (f.get("lyrics_focus") or 0) <= 0))
+    inside = sum(1 for tid, s in sc.items() if s >= cut and tid != seed_tid
+                 and ok((catalog["tracks"].get(tid) or {}).get("f") or {}))
+    return max(0, math.ceil(minutes * 60000 / AVG_MS * 1.2) - inside)
+
+
+def scene_ask_artists(catalog, seed_tid: str, ask: str, popularity: str = "any", k: int = 14) -> list:
+    """Artistes de la scène du titre qui répondent à une demande précise."""
+    t = catalog["tracks"].get(seed_tid) or {}
+    ai = _ai_artists(t, popularity, k, ask, in_scene=True)
+    _remember(t, ai)
+    return [{"name": a["artist"], "titles": a.get("tracks") or []} for a in ai]
+
+
+def _remember(t: dict, ai: list):
+    """Artistes de la scène nommés par l'IA : retenus comme proches (« ai: »)
+    pour que la scène les reconnaisse ensuite."""
+    a_ids = (t.get("artist_ids") or [])[:1]
+    if not a_ids or not ai:
+        return
+    rows = [(a_ids[0], "ai:" + norm(a["artist"]), a["artist"], norm(a["artist"]), 10 + i, None)
+            for i, a in enumerate(ai)]
+    try:
+        executemany("""INSERT INTO artist_related (artist_id, rel_dz, rel_name, rel_norm, rank, nb_fan)
+                       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""", rows)
+    except Exception as e:
+        logger.warning("store AI scene failed: %s", e)
+
+
+def _ai_artists(seed: dict, popularity: str, k: int, note: str = "", in_scene: bool = False) -> list:
     f = seed.get("f") or {}
     user = (f"Titre : {seed.get('name')} — {', '.join(seed.get('artist_names') or [])}\n"
             f"Sous-genre : {f.get('subgenre') or '?'} ; humeurs : {', '.join(f.get('moods') or []) or '?'}\n"
@@ -70,8 +115,9 @@ def _ai_artists(seed: dict, popularity: str, k: int, note: str = "") -> list:
             + {"underground": "Artistes peu connus de préférence.", "known": "Artistes connus de préférence."}
             .get(popularity, ""))
     try:
-        out = llm.structured(config.MODEL_DISCOVERY, _OPEN_SYSTEM if note else _SYSTEM, user, _SCHEMA,
-                             name="open_artists" if note else "scene_artists")
+        system = _SYSTEM + _SCENE_ASK if in_scene else _OPEN_SYSTEM if note else _SYSTEM
+        out = llm.structured(config.MODEL_DISCOVERY, system, user, _SCHEMA,
+                             name="scene_artists" if in_scene or not note else "open_artists")
     except Exception as e:
         logger.warning("scene artists AI failed: %s", e)
         return []
@@ -118,13 +164,7 @@ def scene_artists(catalog, seed_tid: str, popularity: str = "any", k: int = 14) 
         # Artiste inconnu des proches Deezer : l'IA nomme la scène, et on le
         # retient (proches « ai: ») pour les calculs de scène suivants
         ai = _ai_artists(t, popularity, k)
-        rows = [(a_ids[0], "ai:" + norm(a["artist"]), a["artist"], norm(a["artist"]), 10 + i, None)
-                for i, a in enumerate(ai)]
-        try:
-            executemany("""INSERT INTO artist_related (artist_id, rel_dz, rel_name, rel_norm, rank, nb_fan)
-                           VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""", rows)
-        except Exception as e:
-            logger.warning("store AI scene failed: %s", e)
+        _remember(t, ai)
         known = {norm(o["name"]) for o in out}
         out += [{"name": a["artist"], "titles": a.get("tracks") or []} for a in ai if norm(a["artist"]) not in known]
     return out[:k + 4]

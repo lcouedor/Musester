@@ -222,6 +222,8 @@ _KW = {
     "calm": r"\b(doux|douce|calmes?|tranquilles?|apais\w*|pos[ée]e?s?|relax\w*|s'endormir|dormir|zen)\b",
     "ambient": r"\b(planant\w*|ambiant\w*|d'ambiance|atmosph[ée]riques?|nappes?|en fond|fond sonore|aérien\w*)\b",
     "instrumental": r"(sans paroles?|sans voix|sans chant|instrumenta\w*)",
+    "fewer": r"(peu de (chant|voix|paroles?)|voix discrètes?|pas trop de (chant|voix|paroles?))",
+    "vocal": r"(\bchant[ée]e?s?\b|avec (des )?(paroles?|voix)|à texte|à chanter|paroles qui)",
     "energy": r"\b(énergiques?|p[êe]chus?|intenses?|patate|qui bouge|ça bouge|nerveu\w*)\b",
     "underground": r"(underground|(pas|peu) (trop |très |si )?connus?|confidentiel\w*|pas mainstream|méconnus?|obscurs?)",
     "known": r"\b(connus|classiques|tubes|hits|mainstream)\b",
@@ -244,8 +246,12 @@ def _keywords(text: str, out: dict) -> dict:
         out["energy_shift"] = 1
     if has["ambient"]:
         out["texture"] = "ambient"
-    if has["instrumental"]:
+    if has["fewer"]:
+        out["vocals"] = "fewer"
+    elif has["instrumental"]:
         out["vocals"] = "instrumental"
+    elif has["vocal"]:
+        out["vocals"] = "vocal"
     elif out.get("vocals") == "instrumental":
         # Pas écrit : un peu de chant ne gêne pas (« en fond pour bosser »)
         out["vocals"] = "fewer"
