@@ -31,7 +31,7 @@ from db import fetchall, fetchone, execute, executemany
 from engine.compose import compose_day, short_title
 from engine.data import load_catalog
 from engine.params import merged
-from engine.vocab import DISCOVERY_LEVELS
+from engine.vocab import DISCOVERY_LEVELS, FAMILY_FR
 from services.auth import get_valid_token
 from services.spotify import Spotify, SpotifyError
 from util import jdumps, jloads, now_iso, settings_get
@@ -126,12 +126,15 @@ def grow_scene(job, sp, user_id: str, tid: str, settings: dict) -> int:
             short = scene_fill.shortfall(catalog, tid, settings["minutes"], settings["scene"])
             if short:
                 got = scene_fill.widen(sp, user_id, catalog, tid, min(45, short), settings["popularity"], job=job)
-            # Voix demandée (« sans paroles ») que la scène n'a pas assez :
-            # artistes de la scène qui y répondent (5.26)
-            vshort = scene_fill.voice_shortfall(load_catalog(user_id, params) if got else catalog, tid,
-                                                settings["minutes"], settings["scene"], settings["vocals"])
+            # Ce que tu demandes (message, voix) que la scène n'a pas en
+            # assez de titres : artistes de la scène qui y répondent (5.27).
+            # Une scène bien fournie peut n'avoir presque rien de « planant »
+            note = note_of(settings)
+            ask = ", ".join(x for x in (settings["note"], voice) if x)
+            vshort = scene_fill.request_shortfall(load_catalog(user_id, params) if got else catalog, tid,
+                                                  settings["minutes"], settings["scene"], note) if ask else 0
             if vshort:
-                artists = scene_fill.scene_ask_artists(catalog, tid, voice, settings["popularity"])
+                artists = scene_fill.scene_ask_artists(catalog, tid, ask, settings["popularity"])
                 got += scene_fill.widen(sp, user_id, catalog, tid, min(30, vshort), settings["popularity"],
                                         job=job, artists=artists, source="scene")
         if got:
@@ -141,6 +144,29 @@ def grow_scene(job, sp, user_id: str, tid: str, settings: dict) -> int:
     except Exception as e:
         logger.warning("grow scene failed: %s", e)
         return 0
+
+
+def _interpret(s: dict) -> dict:
+    """Message + réglages explicites (qui priment) → ce qui est demandé."""
+    nt = dict(interpret_free_text(s["note"]) or {}) if s["note"] else {}
+    if s["popularity"] != "any":
+        nt["popularity"] = s["popularity"]
+    if s["vocals"] != "any":
+        nt["vocals"] = s["vocals"]
+    if s["energy"]:
+        nt["energy_shift"] = s["energy"]
+        nt["calm"] = s["energy"] < 0 or bool(nt.get("calm"))
+    return nt
+
+
+def note_of(s: dict) -> dict:
+    """La même demande, sous la forme qu'utilise le moteur (plan_note)."""
+    nt = _interpret(s)
+    return {"energy_shift": nt.get("energy_shift") or 0, "vocals": nt.get("vocals"), "calm": bool(nt.get("calm")),
+            "prefer_families": [f for f in nt.get("prefer_families") or [] if f in FAMILY_FR],
+            "avoid_families": [f for f in nt.get("avoid_families") or [] if f in FAMILY_FR],
+            "prefer_universes": nt.get("prefer_universes") or [],
+            "popularity": nt.get("popularity") or "any", "texture": nt.get("texture") or "any"}
 
 
 def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=None, rnd=None, previous=None,
@@ -154,15 +180,7 @@ def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=Non
     if not t or not t.get("f"):
         raise ValueError("Ce titre n'est pas encore classé : réessaie dans un instant")
     s = settings
-    nt = interpret_free_text(s["note"]) if s["note"] else {}
-    nt = dict(nt or {})
-    if s["popularity"] != "any":
-        nt["popularity"] = s["popularity"]
-    if s["vocals"] != "any":
-        nt["vocals"] = s["vocals"]
-    if s["energy"]:
-        nt["energy_shift"] = s["energy"]
-        nt["calm"] = s["energy"] < 0 or bool(nt.get("calm"))
+    nt = _interpret(s)
     sound = {"id": tid, "label": short_title(t["name"]), "solo": True,
              **({"note": s["note"]} if s["note"] else {}), **({"_note": nt} if nt else {})}
     rules = rules_mod.active(user_id)

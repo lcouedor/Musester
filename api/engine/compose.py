@@ -533,9 +533,10 @@ def note_fits(sfit, pool, note) -> dict:
     (le titre donne la couleur, le message le genre de musique)."""
     if not note or note.get("texture") != "ambient":
         return sfit
+    sung = note.get("vocals") == "vocal"
     for t in pool:
         f = t.get("f") or {}
-        if (f.get("energy") or 3) <= 2 and f.get("vocals") != "vocal" and (f.get("heaviness") or 2) <= 2:
+        if (f.get("energy") or 3) <= 2 and (sung or f.get("vocals") != "vocal") and (f.get("heaviness") or 2) <= 2:
             sfit[t["id"]] = max(sfit.get(t["id"], 0), 0.62)
     return sfit
 
@@ -1179,9 +1180,10 @@ def _note_bonus(t, note) -> float:
         # Un vrai profil, pas une nuance : voix au premier plan, refrains et
         # batterie qui cogne n'ont rien à faire dans un fond planant
         b += 0.8 if fams & AMBIENT_FAMS else 0
-        b += {"instrumental": 0.6, "sparse": 0.3}.get(f.get("vocals"), -1.2)
-        b -= 0.8 * max(0, (f.get("energy") or 3) - 2) + 0.5 * max(0, (f.get("heaviness") or 2) - 1) \
-            + 0.4 * (f.get("lyrics_focus") or 0)
+        # … sauf si tu as demandé du chant : planant ET chanté (dream pop)
+        if note.get("vocals") != "vocal":
+            b += {"instrumental": 0.6, "sparse": 0.3}.get(f.get("vocals"), -1.2) - 0.4 * (f.get("lyrics_focus") or 0)
+        b -= 0.8 * max(0, (f.get("energy") or 3) - 2) + 0.5 * max(0, (f.get("heaviness") or 2) - 1)
     return b
 
 

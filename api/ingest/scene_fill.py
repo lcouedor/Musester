@@ -66,21 +66,22 @@ _SCENE_ASK = """
 On te donne aussi une demande (« sans paroles », « peu de chant », « plus doux »…) : ne garde que des artistes de la scène dont la musique y répond, et donne des titres qui y répondent (pour « sans paroles » : des titres instrumentaux ; pour « peu de chant » : voix discrètes, en retrait ou rares)."""
 
 
-def voice_shortfall(catalog, seed_tid: str, minutes: int, mode: str, vocals: str) -> int:
-    """Combien de titres de la scène manquent qui respectent la voix
-    demandée (« sans paroles », « peu de chant »)."""
-    if vocals not in ("instrumental", "fewer"):
-        return 0
+def request_shortfall(catalog, seed_tid: str, minutes: int, mode: str, note: dict) -> int:
+    """Combien de titres de la scène manquent qui répondent à ce que tu
+    demandes (message, voix) : jugés comme dans la composition."""
+    from engine.compose import _note_bonus
     from engine.scene import scene_of
     sc = scene_of(catalog, [seed_tid])
     cut = CUTS.get(mode, 0.3)
-
-    def ok(f):
-        v = f.get("vocals")
-        return v == "instrumental" or (vocals == "fewer" and (v == "sparse" or (f.get("lyrics_focus") or 0) <= 0))
-    inside = sum(1 for tid, s in sc.items() if s >= cut and tid != seed_tid
-                 and ok((catalog["tracks"].get(tid) or {}).get("f") or {}))
-    return max(0, math.ceil(minutes * 60000 / AVG_MS * 1.2) - inside)
+    # « Répond » = un net plus quand on demande un son (planant, doux, un
+    # genre) ; pour la voix ou la notoriété seules, ne pas aller contre
+    th = 0.3 if note.get("texture") == "ambient" or note.get("calm") or note.get("prefer_families") else 0.0
+    inside = 0
+    for tid, s in sc.items():
+        t = catalog["tracks"].get(tid) or {}
+        if s >= cut and tid != seed_tid and t.get("f") and _note_bonus(t, note) >= th:
+            inside += 1
+    return max(0, math.ceil(minutes * 60000 / AVG_MS * 1.5) - inside)
 
 
 def scene_ask_artists(catalog, seed_tid: str, ask: str, popularity: str = "any", k: int = 14) -> list:

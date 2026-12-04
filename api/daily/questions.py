@@ -262,10 +262,22 @@ def _keywords(text: str, out: dict) -> dict:
     return out
 
 
+_FT_CACHE = {}
+
+
 def interpret_free_text(text: str) -> dict:
+    # Même message lu deux fois dans une création (recherche puis
+    # composition) : un seul appel
+    key = (text or "")[:500]
+    if key in _FT_CACHE:
+        return dict(_FT_CACHE[key])
     try:
-        out = llm.structured(config.MODEL_LIGHT, _FT_SYSTEM, text[:500], _FT_SCHEMA, name="adjust")
+        out = llm.structured(config.MODEL_LIGHT, _FT_SYSTEM, key, _FT_SCHEMA, name="adjust")
     except Exception as e:
         logger.warning("free text interpretation failed: %s", e)
-        out = {}
-    return _keywords(text, out)
+        return _keywords(text, {})
+    out = _keywords(text, out)
+    if len(_FT_CACHE) > 200:
+        _FT_CACHE.clear()
+    _FT_CACHE[key] = out
+    return dict(out)
