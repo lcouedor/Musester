@@ -311,6 +311,25 @@ def playlist_remove_track(uid, sid, tid):
     return ok(res)
 
 
+@bp.route("/api/playlists/<sid>/duel", methods=["GET", "POST"])
+@auth
+def playlist_duel(uid, sid):
+    """Duel « lequel va mieux ici ? » (5.22)."""
+    from daily import duels
+    try:
+        if request.method == "GET":
+            return ok(duels.next_duel(uid, sid))
+        b = request.get_json(silent=True) or {}
+        if b.get("choice") not in ("inside", "outside", "none") or not b.get("inside") or not b.get("outside"):
+            return err("Choix invalide")
+        res = duels.decide(uid, sid, b["inside"], b["outside"], b["choice"])
+    except LookupError as e:
+        return err(str(e), 404)
+    if res.get("replacement"):
+        res["track"] = _track_meta([res["replacement"]]).get(res["replacement"])
+    return ok(res)
+
+
 def _covers(tids, meta, n=4):
     out = []
     for t in tids:

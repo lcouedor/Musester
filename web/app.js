@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.21.0'
+const VERSION = '5.22.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -876,6 +876,7 @@ async function showPlaylist(id, scroll = 0) {
           <button class="btn icon" onclick="deleteMine('${p.spotify_id}')" aria-label="Supprimer">${ic('trash')}</button>`
         : `<button class="btn icon" onclick="closeSheet();regen('${p.context}')" aria-label="Refaire cette playlist">${ic('refresh')}</button>`}
         <button class="btn icon" onclick="$('pl-search').classList.toggle('hidden');$('pl-q').focus()" aria-label="Chercher dans la playlist">${ic('search')}</button>
+        <button class="btn pill-btn" onclick="openDuel('${p.spotify_id}')" aria-label="Affiner par duels">${ic('sparkle')}Affiner</button>
         <a class="btn play lg" href="https://open.spotify.com/playlist/${p.spotify_id}" target="_blank" rel="noopener" aria-label="Écouter sur Spotify">${ic('play')}</a>
       </div>
       ${p.understood?.length ? `<div class="understood">${ic('chat')}<span>J'ai compris : ${p.understood.map(u => `<b>${esc(u)}</b>`).join(' · ')}${p.kept ? ` <button class="linkish" onclick="closeSheet();setTimeout(()=>openCreate(null,'${p.spotify_id}',${JSON.stringify(p.settings || {}).replace(/"/g, '&quot;')}),250)">corriger</button>` : ''}</span></div>` : ''}
@@ -941,6 +942,46 @@ async function plRemove(tid, mode, btn) {
 }
 
 // ── fiche morceau ────────────────────────────────────────────────────────
+// ── duels « lequel va mieux ici ? » (5.22) ─────────────────────────────────
+async function openDuel(sid) {
+  stopPreview()
+  S.duel = { sid, n: S.duel?.sid === sid ? S.duel.n : 0 }
+  openSheet(`<h2>Lequel va mieux ici ?</h2><p class="small muted">Écoute les deux extraits, touche celui qui a sa place dans cette playlist.</p>${skeleton(2, 'card')}`)
+  let d
+  try { d = await api(`/api/playlists/${sid}/duel`) } catch (e) { openSheet(`<p class="err">${esc(e.message)}</p>`); return }
+  if (!d.pair) {
+    openSheet(`<h2>Rien de plus à comparer</h2><p class="small muted">Cette playlist est déjà affinée.</p>
+      <button class="btn primary block" style="margin-top:16px" onclick="showPlaylist('${sid}')">Revenir à la playlist</button>`)
+    return
+  }
+  S.duel.pair = d.pair
+  const card = (t, i) => `<button class="duel-card" onclick="pickDuel(${i})">${cover(t.cover)}
+      <span class="tt">${esc(t.name)}</span><span class="ta">${esc((t.artists || []).join(', '))}</span>
+      <span class="pvw" onclick="event.stopPropagation()">${pvButton(t.id, 'btn round pv')}</span></button>`
+  openSheet(`<h2>Lequel va mieux ici ?</h2>
+    <p class="small muted">Écoute les deux extraits, touche celui qui a sa place dans cette playlist. Le choix compte aussi pour les prochaines playlists autour du même titre.</p>
+    <div class="duel">${d.pair.map(card).join('<span class="duel-vs">ou</span>')}</div>
+    <div class="row" style="gap:10px;margin-top:16px">
+      <button class="btn grow" onclick="pickDuel(-1)">Aucun des deux</button>
+      <button class="btn grow" onclick="stopPreview();showPlaylist('${sid}')">J'ai fini</button></div>
+    ${S.duel.n ? `<p class="small faint" style="margin-top:12px"><span class="mono">${S.duel.n}</span> duel${S.duel.n > 1 ? 's' : ''} cette fois</p>` : ''}`)
+  loadPreviews(d.pair.map(t => t.id))
+}
+
+async function pickDuel(i) {
+  stopPreview()
+  const pair = S.duel.pair
+  const inside = pair.find(t => t.side === 'inside').id, outside = pair.find(t => t.side === 'outside').id
+  const choice = i < 0 ? 'none' : pair[i].side
+  try {
+    const r = await api(`/api/playlists/${S.duel.sid}/duel`, { method: 'POST', body: { inside, outside, choice } })
+    S.duel.n++
+    if (r.changed) toast(r.track ? `« ${r.track.name} » entre dans la playlist` : 'Retiré de la playlist')
+    if (S.screen === 'today' && $('today-playlists')) renderTodayPlaylists()
+    openDuel(S.duel.sid)
+  } catch (e) { toast(e.message, true) }
+}
+
 async function getVocab() { if (!S.vocab) S.vocab = await api('/api/vocab'); return S.vocab }
 
 // Caractéristiques en mots simples (valeurs internes → libellés humains)

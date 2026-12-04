@@ -43,6 +43,7 @@ from engine.compose import compose_day, pick_replacement, _prepare_pool
 from engine.data import cached_catalog
 from engine.fit import context_fit, sound_vec, sound_mean, sound_sim
 from engine.params import merged
+from engine.scene import scene_of
 from engine.vocab import CONTEXTS, FAMILY_FR, family_similarity
 from services.auth import get_valid_token, get_scopes
 from services.spotify import Spotify, SpotifyError
@@ -56,6 +57,7 @@ LEAD_MIN, LEAD_MAX = 2, 3
 SKIP_RATIO = 0.5
 TURN_AFTER = 2          # skips d'affilée avant de changer de direction
 START_TRACKS = 3
+RADIO_SCENE_W = 2.4     # la scène cadre la radio (5.22)
 # Tes titres, un peu des deux, ou que des découvertes
 MIXES = {"mine": 0.05, "mix": 0.4, "discover": 0.9}
 FRESH_LOW, FRESH_MAX_FETCH = 3, 40
@@ -136,6 +138,12 @@ def _pick(uid, st, catalog, params, n) -> list:
     if st.get("seed"):
         return _pick_similar(uid, st, catalog, params, n)
     tracks = catalog["tracks"]
+    # Radio d'un moment : dès que tu gardes un titre, elle s'y accroche et
+    # reste dans sa scène (avant, elle passait d'un genre à l'autre)
+    kept = [t for t in st.get("played", []) + [st.get("current")]
+            if t and t not in st.get("skipped", []) and t in tracks and tracks[t].get("f")]
+    if kept:
+        return _pick_similar(uid, {**st, "seed": kept[0]}, catalog, params, n)
     intent = _intent(uid, st)
     # Continuité : ce qui a été écouté, ce qui joue et ce qui est déjà prévu
     seq = st.get("played", []) + [st.get("current")] + st.get("reserve", []) + st.get("ahead", [])
@@ -167,6 +175,10 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
     pool = _prepare_pool(catalog, intent, params, st.get("discovery", 0.4))
     ew = (params.get("audio") or {}).get("emb_weight", 0.5)
     sv, sfam = sound_vec(seed), seed["f"].get("family")
+    # Cadre : la scène du titre de départ et des derniers titres gardés
+    anchors_ = [seed["id"]] + [t for t in st.get("played", []) + [st.get("current")]
+                               if t and t not in st.get("skipped", [])][-3:]
+    scene = scene_of(catalog, anchors_)
     skipped = st.get("skipped", [])
     seq = [t for t in st.get("played", []) + [st.get("current")] + st.get("reserve", []) + st.get("ahead", []) if t]
     kept = [t for t in seq if t not in skipped and t in tracks and tracks[t].get("f")][-5:]
@@ -192,7 +204,10 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
         lp = t.get("last_proposed_days")
         return not known(t) and not (t.get("plays_n") or 0) and not (lp is not None and lp < 1)
     out = []
-    for _ in range(n):
+    in_scene_only = True
+    guard = 0
+    while len(out) < n and guard < 3 * n + 2:
+        guard += 1
         last_arts = {a for t in (seq + out)[-3:] if t in tracks for a in (tracks[t].get("artist_ids") or [])}
         recent_new = [t for t in (seq + out)[-2:] if t in tracks and is_new(tracks[t])] \
             + [t for t in (seq + out)[-2:] if t in (st.get("fresh_all") or [])]
@@ -225,7 +240,11 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
             # (ou rien, en attendant les voisins trouvés sur Deezer)
             if want_new and s < NEW_FLOOR:
                 continue
+            sc = scene.get(tid, 0)
+            if in_scene_only and sc < (0.3 if want_new else 0.15):
+                continue  # hors de la scène : seulement s'il ne reste rien
             u = (3.0 * s + 0.8 * fam + 0.35 * t["_base"] + (0.3 * fit if ctx else 0)
+                 + RADIO_SCENE_W * (sc - 0.4)
                  - (R.penalty(t, ctx, rules) if ctx else 0)
                  - (1.5 + drift) * max(0.0, rep - 0.75) + rng.gauss(0, 0.05))
             best.append((u, tid))
@@ -236,6 +255,9 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
             if more:
                 out.append(more[0])
                 continue
+        if not best and in_scene_only:
+            in_scene_only = False  # la scène est épuisée : on s'en écarte, doucement
+            continue
         if not best:
             break
         best.sort(reverse=True)

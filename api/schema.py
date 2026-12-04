@@ -285,6 +285,17 @@ TABLES = [
         nb_fan     INTEGER,
         PRIMARY KEY (artist_id, rel_dz)
     )""",
+    # Duels « lequel va mieux ici ? » (5.22) : le gagnant et le perdant, pour
+    # une playlist partie de tel titre ; retenus pour les suivantes
+    """CREATE TABLE IF NOT EXISTS duels (
+        user_id     TEXT NOT NULL,
+        playlist_id TEXT NOT NULL,
+        seed_id     TEXT,
+        winner      TEXT NOT NULL,
+        loser       TEXT NOT NULL,
+        decided_at  TEXT NOT NULL,
+        PRIMARY KEY (user_id, playlist_id, winner, loser)
+    )""",
     """CREATE TABLE IF NOT EXISTS subgenre_scenes (
         subgenre   TEXT PRIMARY KEY,
         scene      TEXT NOT NULL,

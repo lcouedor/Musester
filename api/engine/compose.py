@@ -286,6 +286,7 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
             if not ss.get("auto"):
                 plans[ctx]["rules"] = R.waived_for([tracks[i] for i in ss["tracks"] if i in tracks], rules)
             plans[ctx]["seed"] = ss
+            plans[ctx]["duels"] = duel_memory(catalog, ss)
             if scenes.get(ctx):
                 plans[ctx]["scene"] = scenes[ctx]
                 plans[ctx]["scene_w"] = scene_weight(ss)
@@ -483,10 +484,37 @@ def _seed_for_moment(catalog, m, used, used_fams, rules=None):
 # librement, important mais plus ouvert pour les playlists du matin (on ne
 # part que de 9 propositions : il faut accepter d'autres musiques)
 SCENE_W = {"solo": 2.2, "group": 0.9}
+# Un titre n'apparaît pas dans plus de 2 playlists d'une même journée
+DAY_MAX_REPEAT = 2
 # Proximité de scène minimale pour entrer dans une playlist depuis un titre
 SCENE_CUT = {"strict": 0.5, "near": 0.3}
 # Réglage d'une playlist depuis un titre : même scène / scènes voisines / ouvert
 SCENE_MODES = {"strict": (3.2, 0.55, 0.7), "near": (2.2, 0.65, 0.85), "open": (0.9, 0.8, 1.0)}
+
+
+def duel_memory(catalog, sd):
+    """Ce que tes duels ont appris pour ce titre de départ (5.22)."""
+    seeds = set(sd.get("tracks") or []) | {sd.get("id")}
+    tracks = catalog["tracks"]
+    m = {"win": set(), "lose": set(), "win_art": {}, "lose_art": {}}
+    for s, w, l in catalog.get("duels") or []:
+        if s not in seeds:
+            continue
+        for tid, key in ((w, "win"), (l, "lose")):
+            if tid and tid in tracks:
+                m[key].add(tid)
+                for a in tracks[tid].get("artist_ids") or []:
+                    m[key + "_art"][a] = m[key + "_art"].get(a, 0) + 1
+    return m if (m["win"] or m["lose"]) else None
+
+
+def duel_term(t, m) -> float:
+    arts = t.get("artist_ids") or []
+    b = 0.6 if t["id"] in m["win"] else 0.0
+    b -= 1.0 if t["id"] in m["lose"] else 0.0
+    b += 0.2 * min(2, max([m["win_art"].get(a, 0) for a in arts] or [0]))
+    b -= 0.35 * min(2, max([m["lose_art"].get(a, 0) for a in arts] or [0]))
+    return b
 
 
 def scene_term(x: float, w: float) -> float:
@@ -687,6 +715,7 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
     if sfit is not None:
         scene, sfit = scene_fits(catalog, ss, sfit, pool)
     scene_w = scene_weight(ss or {})
+    duels = duel_memory(catalog, ss) if ss else None
     for t in pool:
         if t["id"] in skip:
             continue
@@ -714,12 +743,16 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
              - params["artist"]["soft_penalty"] * a_n)
         if scene:
             u += scene_term(scene.get(t["id"], 0), scene_w)
+        if duels:
+            u += duel_term(t, duels)
         u += _note_bonus(t, note)  # le message de la playlist vaut aussi pour ses remplaçants
         if gone:
             near = max(sound_sim(t["_vec"], x["_vec"], ew) for x in gone)
             u -= 2.0 * max(0.0, near - 0.55) + 0.8 * max([gone_art.get(a, 0) for a in arts] or [0])
         if day_used and t["id"] in day_used:
-            u -= params["duplicate_penalty"]
+            if day_used[t["id"]] >= DAY_MAX_REPEAT:
+                continue
+            u -= params["duplicate_penalty"] * day_used[t["id"]]
         if best is None or u > best[0]:
             best = (u, t, fit, coh)
     if not best:
@@ -892,6 +925,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                   + _note_bonus(t, plan.get("note")))
         if scene:
             static += scene_term(scene.get(tid, 0), plan.get("scene_w", 1.0))
+        if plan.get("duels"):
+            static += duel_term(t, plan["duels"])
         if sd:
             # Classés par ressemblance avec le titre (ou l'artiste) de départ
             static += w.get("seed", 1.4) * max(sound_sim(t["_vec"], m["vec"], ew) for m in sd.get("members") or [sd])
@@ -970,7 +1005,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                     continue
                 # Jamais deux fois le même titre dans les playlists du jour,
                 # sauf pour compléter une playlist trop courte
-                if tid in day_used and not relaxed:
+                if tid in day_used and (not relaxed or day_used[tid] >= DAY_MAX_REPEAT):
                     continue
                 t = tracks[tid]
                 # Une seule version d'un même morceau (live, orchestre, reprise…)
@@ -1002,7 +1037,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                 u -= params["artist"]["soft_penalty"] * a_n
                 u -= params["artist"]["day_penalty"] * max([day_artists.get(a, 0) for a in arts] or [0])
                 if tid in day_used:
-                    u -= params["duplicate_penalty"] * (0.35 + 0.65 * (1 - familiarity))
+                    u -= params["duplicate_penalty"] * (0.35 + 0.65 * (1 - familiarity)) * day_used[tid]
                 wid = t.get("_wave_id")
                 if wid and wave_n.get(wid, 0) >= params["wave_soft_cap"]:
                     u -= 0.3 * (wave_n[wid] - params["wave_soft_cap"] + 1)

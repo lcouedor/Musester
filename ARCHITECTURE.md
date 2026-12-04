@@ -74,6 +74,11 @@ web/             front mobile-first, vanilla JS
 - *Données réparées* (`ingest/repair.py`, une fois chacune au démarrage) : corrections « pas ici » sur les emplacements sound* effacées (et les fiches marquées vérifiées à tort) ; réponses danse recomparées à la nouvelle conversion ; doublons du pool de découvertes (autre édition d'un titre liké ou écouté, deux éditions d'un même titre dans le pool : on garde la plus simple).
 - *Conversions corrigées* : danse entendue par quantiles (`DANCE_CUTS`, calés sur la répartition de l'IA : avant, 58 % des titres « Carrément ») ; énergie en désaccord net sur un titre que l'IA connaît = moyenne des deux (juste à un cran sur 17/17 réponses). Les écoutes « depuis une playlist Musester » d'un titre qu'elle n'a jamais proposé (autoplay Spotify après la fin) ne comptent plus comme des succès.
 
+**Radio cadrée, duels, répétitions (5.22)** :
+- *Radio* : cadrée par la scène du titre de départ et des 3 derniers titres gardés (poids 2,4) ; les titres hors scène (< 0,15, ou < 0,3 pour une découverte) n'entrent que si la scène est épuisée. Une radio lancée depuis un moment s'accroche au premier titre que tu gardes (avant : saut d'un genre voisin à l'autre au moindre skip).
+- *Duels* (`daily/duels.py`, bouton « Affiner » d'une playlist) : le titre de la playlist qui y colle le moins contre le meilleur candidat absent, présentés dans un ordre aléatoire avec leurs extraits. Candidat choisi → il remplace l'autre aussitôt ; titre gardé → le candidat n'est plus reproposé ici ; « aucun des deux » → le titre sort. Retenus (`duels`) : autour du même titre de départ, gagnants +0,6 (leurs artistes +0,2), perdants −1 (leurs artistes −0,35), en composition comme en remplacement. Plus simple à juger que « un peu / moyennement dansant ».
+- *Répétitions dans la journée* : un titre apparaît dans 2 playlists du jour au plus ; la pénalité de doublon croît à chaque reprise (remplacements compris).
+
 **Redémarrages (5.12)** : au démarrage du process, les tâches restées « running » sont marquées interrompues (`jobs.mark_orphans`, un seul process gunicorn) ; l'app relance une fois d'elle-même une génération interrompue.
 
 **Rôle de l'IA** (jamais décisionnaire sur la composition) :

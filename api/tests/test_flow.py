@@ -854,3 +854,26 @@ def test_my_playlist_from_a_track_is_kept_with_its_settings(env, monkeypatch):
     assert r2["spotify_id"] == r["spotify_id"] and len(FakeSpotify.playlists[r["spotify_id"]]["items"]) > len(ids)
     ft.delete("u1", r["spotify_id"])
     assert r["spotify_id"] in FakeSpotify.deleted
+
+
+def test_duels_swap_and_are_remembered(env, monkeypatch, client):
+    from daily import duels, edit
+    monkeypatch.setattr(duels, "Spotify", FakeSpotify)
+    monkeypatch.setattr(duels, "get_valid_token", lambda uid: "tok")
+    monkeypatch.setattr(edit, "Spotify", FakeSpotify)
+    monkeypatch.setattr(edit, "get_valid_token", lambda uid: "tok")
+    s = env.run(FakeJob(), "u1", "2026-12-01", "guided",
+                {"sounds": [{"id": "rock3", "label": "rock3"}], "discovery": "balanced"})
+    sid = s["playlists"][0]["spotify_id"]
+    d = client.get(f"/api/playlists/{sid}/duel").get_json()["data"]
+    pair = {x["side"]: x["id"] for x in d["pair"]}
+    assert pair["inside"] in FakeSpotify.playlists[sid]["items"] and pair["outside"] not in FakeSpotify.playlists[sid]["items"]
+    r = client.post(f"/api/playlists/{sid}/duel", json={**pair, "choice": "outside"}).get_json()["data"]
+    assert r["changed"] and pair["outside"] in FakeSpotify.playlists[sid]["items"]
+    assert pair["inside"] not in FakeSpotify.playlists[sid]["items"]
+    # Retenu : un nouveau duel ne repropose pas la même paire
+    d2 = client.get(f"/api/playlists/{sid}/duel").get_json()["data"]
+    assert {x["id"] for x in d2["pair"]} != set(pair.values())
+    from engine.data import load_catalog
+    from engine.params import merged
+    assert ("rock3", pair["outside"], pair["inside"]) in load_catalog("u1", merged())["duels"]

@@ -102,7 +102,10 @@ def _remove(user_id: str, sid: str, tid: str, mode: str, sp=None) -> dict:
     refresh_track(catalog, user_id, tid, params)
     others = fetchall("""SELECT track_ids FROM managed_playlists WHERE user_id = ? AND day = ? AND status = 'active'
                          AND spotify_id != ?""", (user_id, day, sid))
-    day_used = {t for o in others for t in jloads(o["track_ids"], [])}
+    day_used = {}
+    for o in others:
+        for t in jloads(o["track_ids"], []):
+            day_used[t] = day_used.get(t, 0) + 1
     removed_ever = set(ex.get("removed") or [])
     rest = [t for t in ids if t != tid]
     new_id, new_ex = pick_replacement(catalog, intent, params, ctx, ex.get("theme") or "pop", rest,

@@ -58,6 +58,15 @@ def resolve_features(ai: dict, overrides: dict, params: dict, audio: dict = None
     return f, meta
 
 
+def _duels(user_id) -> list:
+    """Duels passés (5.22) : [(titre de départ, gagnant, perdant)]."""
+    try:
+        return [(r["seed_id"], r["winner"], r["loser"]) for r in fetchall(
+            "SELECT seed_id, winner, loser FROM duels WHERE user_id = ?", (user_id,))]
+    except Exception:
+        return []
+
+
 def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
     now = datetime.now(timezone.utc)
     lib = {r["track_id"]: r["added_at"] for r in fetchall(
@@ -284,6 +293,7 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
     waves, track_wave = detect([(t, a) for t, a in lib.items()], params, now)
     return {
         "tracks": tracks, "artist_aff": artist_aff, "known_artists": known, "priorities": prios,
+        "duels": _duels(user_id),
         "labels": labels, "waves": waves, "track_wave": track_wave,
         "wave_weight": {w["id"]: w["weight"] for w in waves}, "meta": metas,
         "ctx_moments": SIG.ctx_moments(learned), "calib": calib,
