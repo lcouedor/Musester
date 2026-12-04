@@ -777,3 +777,31 @@ def test_crawled_candidates_join_the_discovery_pool(env, monkeypatch):
     st = {x["dz_id"]: x["status"] for x in db.fetchall("SELECT dz_id, status FROM crawl_candidates")}
     assert st == {"d1": "added", "d2": "skip", "d3": "skip"}  # déjà écouté / introuvable
     assert discovery.resolve_crawl(None, "u1") == {"resolved": 0}
+
+
+# ------------------------------------------------------------------ 5.19
+def test_playlist_from_a_track_is_always_new_with_its_message(env, monkeypatch):
+    gen = env
+    monkeypatch.setattr(gen, "interpret_free_text", lambda text: {
+        "energy_shift": -1, "vocals": "any", "calm": True, "prefer_families": ["rock"], "avoid_families": [],
+        "prefer_universes": [], "summary": text})
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided",
+                {"sounds": [{"id": "rock3", "label": "rock3"}, {"id": "rock8", "label": "rock8"}],
+                 "discovery": "balanced"})
+    assert [p["context"] for p in s["playlists"]] == ["sound1"]  # les deux vont ensemble
+    s2 = gen.run(FakeJob(), "u1", "2026-12-01", "seed", None, None,
+                 {"kind": "track", "id": "rock5", "label": "rock5", "note": "rock doux"})
+    assert [p["context"] for p in s2["playlists"]] == ["sound2"]  # pas fusionné avec rock3/rock8
+    pid = s2["playlists"][0]["spotify_id"]
+    assert FakeSpotify.playlists[pid]["items"][0] == "rock5" and FakeSpotify.created == 2
+    ex = jloads(db.fetchone("SELECT explain FROM managed_playlists WHERE spotify_id = ?", (pid,))["explain"])
+    assert ex["from"]["note"] == "rock doux" and ex["intent"]["notes"]["sound2"]["calm"] is True
+
+
+def test_refresh_morning_suggestions(client):
+    first = client.get("/api/today?day=2026-12-01&hour=9").get_json()["data"]["suggestions"]
+    keep = first[0]["id"]
+    seen = ",".join(x["id"] for x in first)
+    more = client.get(f"/api/today/suggestions?n=8&round=1&exclude={seen}&keep={keep}").get_json()["data"]
+    assert more and len(more) <= 8
+    assert not {x["id"] for x in more} & {x["id"] for x in first}

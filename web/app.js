@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.18.0'
+const VERSION = '5.19.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -115,12 +115,18 @@ function toast(msg, err = false, undo = null) {
 }
 
 // Confirmation : une feuille (icône, question, conséquence) au lieu de confirm()
-function ask(title, text = '', { ok = 'Confirmer', danger = false, icon = null } = {}) {
+// input : { placeholder } → un champ de texte facultatif ; la promesse rend
+// alors le texte saisi (éventuellement vide) si on confirme, null sinon
+function ask(title, text = '', { ok = 'Confirmer', danger = false, icon = null, input = null } = {}) {
   return new Promise(resolve => {
     const sh = $('confirm'), bd = $('confirm-backdrop')
-    const done = (v) => { sh.classList.add('closing'); bd.classList.add('closing'); setTimeout(() => { sh.className = 'sheet confirm-sheet hidden'; bd.className = 'sheet-backdrop hidden' }, 220); resolve(v) }
+    const done = (v) => {
+      const val = input ? (v ? ($('ask-input')?.value || '').trim() : null) : v
+      sh.classList.add('closing'); bd.classList.add('closing'); setTimeout(() => { sh.className = 'sheet confirm-sheet hidden'; bd.className = 'sheet-backdrop hidden' }, 220); resolve(val)
+    }
     sh.innerHTML = `<div class="sheet-grip"></div><div class="confirm-ic ${danger ? 'danger' : ''}">${ic(icon || (danger ? 'trash' : 'info'))}</div>
       <h2>${esc(title)}</h2>${text ? `<p>${esc(text)}</p>` : ''}
+      ${input ? `<textarea id="ask-input" class="ask-input" rows="2" maxlength="200" placeholder="${esc(input.placeholder || '')}"></textarea>` : ''}
       <button class="btn block ${danger ? 'danger-fill' : 'primary'}" data-v="1">${esc(ok)}</button>
       <button class="btn block" data-v="0">Annuler</button>`
     sh.querySelectorAll('button').forEach(b => b.onclick = () => done(b.dataset.v === '1'))
@@ -617,6 +623,7 @@ function renderQuestion() {
         <span class="pvw" onclick="event.stopPropagation()">${pvButton(x.id, 'btn round pv')}</span></span>
       <span class="t">${esc(x.label)}</span><span class="s">${esc((x.artists || [])[0] || '')}</span>${x.genre ? `<span class="g">${esc(x.genre)}</span>` : ''}</div>`
     body = `<div class="seed-grid">${[...extra, ...sug].map(x => card(x, sel.some(y => y.id === x.id))).join('')}</div>
+      <button class="btn block" style="margin-top:14px" onclick="moreSuggestions()">${ic('refresh')}Autres titres <span class="muted small">(garde ceux cochés)</span></button>
       <div class="search" style="margin-top:14px">${ic('search')}<input type="search" id="seed-q" placeholder="Un autre titre…" oninput="seedSearch(true)"></div>
       <div id="seed-res"></div>`
     setTimeout(() => loadPreviews([...extra, ...sug].map(x => x.id)), 0)
@@ -667,6 +674,22 @@ function pick(dim, val, multi) {
   const y = window.scrollY
   renderQuestion()
   window.scrollTo(0, y)
+}
+
+// Renouveler les titres proposés non cochés (ceux déjà montrés ne reviennent pas)
+async function moreSuggestions() {
+  const sel = S.answers.sounds || []
+  const sug = S.questions.suggestions || []
+  S.sugSeen = [...new Set([...(S.sugSeen || []), ...sug.map(x => x.id)])]
+  S.sugRound = (S.sugRound || 0) + 1
+  const kept = sug.filter(x => sel.some(y => y.id === x.id))
+  try {
+    const fresh = await api(`/api/today/suggestions?n=${Math.max(1, 9 - kept.length)}&round=${S.sugRound}&exclude=${S.sugSeen.join(',')}&keep=${sel.map(x => x.id).join(',')}`)
+    if (!fresh.length) { toast('Plus d\'autre titre à proposer'); return }
+    S.questions.suggestions = [...kept, ...fresh]
+    S.qDir = 0
+    renderQuestion()
+  } catch (e) { toast(e.message, true) }
 }
 
 function pickSound(x) {
@@ -807,6 +830,7 @@ async function renderTodayPlaylists() {
   box.innerHTML = pls.map((p, i) => {
     const nRem = (p.rules?.removed || []).length
     const lines = [
+      p.from?.note ? `<div>${ic('chat')}<span>« ${esc(p.from.note)} »</span></div>` : '',
       p.from ? `<div>${ic('wand')}<span>${p.moment_label ? esc(p.moment_label) + ' · ' : ''}${/^sound/.test(p.context) ? (p.moment_label ? 'autour de ' : 'Autour de ') + (p.from.labels || [p.from.label]).map(l => `« ${esc(l)} »`).join(' et ') : `À partir de « ${esc(p.from.label)} »`}</span></div>` : '',
       p.rules?.rules ? `<div><span class="ok">${ic('shield')}</span><span>Règles respectées${nRem ? ` · ${nRem} titre${nRem > 1 ? 's' : ''} remplacé${nRem > 1 ? 's' : ''}` : ''}</span></div>` : '',
       (p.musts || []).length ? `<div><span class="star">${ic('starFill')}</span><span>${p.musts.map(m => esc(m.label)).join(', ')}</span></div>` : '',
@@ -1130,14 +1154,12 @@ function cycleCtx(id, ctx) {
 // refaite en partant de lui (ou la journée démarre, si rien n'est encore généré)
 async function seedPlaylist(id, label) {
   const sum = S.status?.generation?.summary
-  const legacy = sum && !sum.intent?.seeds  // journée composée avec les anciens « moments »
   const full = (sum?.playlists || []).length >= 4
-  const msg = legacy ? `La playlist du jour qui lui va le mieux est refaite en partant de « ${label} ».`
-    : sum ? (full ? `Ta dernière playlist du jour est remplacée par une playlist autour de « ${label} ».` : `Une playlist de plus aujourd'hui, autour de « ${label} » : des titres qui sonnent comme lui. Les autres ne bougent pas.`)
-    : `Une playlist autour de « ${label} » : des titres qui sonnent comme lui.`
-  if (!await ask(sum ? 'Partir de ce titre ?' : 'Générer à partir de ce titre ?', msg, { ok: legacy ? 'Refaire la playlist' : 'Créer la playlist', icon: 'wand' })) return
+  const msg = `Une nouvelle playlist autour de « ${label} »${full ? ' (elle remplace ta dernière playlist du jour)' : ', les autres ne bougent pas'}. Tu peux préciser ce que tu veux en entendre :`
+  const note = await ask('Partir de ce titre ?', msg, { ok: 'Créer la playlist', icon: 'wand', input: { placeholder: 'Facultatif. Ex. « rock doux », « plus énergique », « sans paroles »…' } })
+  if (note === null) return
   closeSheet()
-  generate('seed', null, { kind: 'track', id, label })
+  generate('seed', null, { kind: 'track', id, label, ...(note ? { note } : {}) })
 }
 
 function moodInfo(m) {

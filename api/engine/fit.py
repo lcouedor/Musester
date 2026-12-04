@@ -246,7 +246,7 @@ def sound_profile(seed_f: dict, vec: tuple, energy_shift: float = 0, moment: dic
         hi = min(hi, moment["energy_max"]) if moment["energy_max"] >= lo else moment["energy_max"]
     lo, hi = max(1, min(lo, hi)), min(5, max(lo, hi))
     return {"vec": vec, "energy": (lo, hi), "vocals": VOCAL_PREFS.get(moment.get("vocals")),
-            "calm": bool(moment.get("calm"))}
+            "calm": bool(moment.get("calm")), "strict": bool(moment.get("strict"))}
 
 
 def sound_fits(pool, prof: dict, emb_weight: float = EMB_WEIGHT, keep: int = 120) -> dict:
@@ -282,5 +282,6 @@ def sound_fits(pool, prof: dict, emb_weight: float = EMB_WEIGHT, keep: int = 120
         if prof.get("calm"):
             parts.append(_range_score(f.get("heaviness"), 1, 2))
         closeness = 0.5 + 0.5 * min(1.0, (sim - cut) / (hi - cut))
-        out[tid] = round(closeness * (0.75 + 0.25 * sum(parts) / len(parts)), 3)
+        pw = 0.5 if prof.get("strict") else 0.25  # demande explicite : le profil pèse plus
+        out[tid] = round(closeness * (1 - pw + pw * sum(parts) / len(parts)), 3)
     return out

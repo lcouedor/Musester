@@ -215,6 +215,18 @@ def today(uid):
     return ok(build_questions(uid, day, hour))
 
 
+@bp.route("/api/today/suggestions")
+@auth
+def today_suggestions(uid):
+    """Renouveler les titres proposés le matin : n nouveaux, différents de
+    ceux déjà montrés et de ceux déjà cochés (5.19)."""
+    from daily.seeds import suggest
+    ids = lambda k: [x for x in (request.args.get(k) or "").split(",") if x.isalnum()][:200]
+    n = max(1, min(9, int(request.args.get("n", 9) or 9)))
+    return ok(suggest(uid, _day(), n=n, exclude=ids("exclude"), keep=ids("keep"),
+                      round_=int(request.args.get("round", 1) or 1)))
+
+
 @bp.route("/api/generate", methods=["POST"])
 @auth
 def generate(uid):
@@ -228,6 +240,9 @@ def generate(uid):
     seed = body.get("seed")
     if seed is not None and not (isinstance(seed, dict) and seed.get("kind") in ("track", "artist") and seed.get("id")):
         return err("Point de départ invalide")
+    if seed is not None:
+        seed = {k: seed.get(k) for k in ("kind", "id", "label")} | (
+            {"note": str(seed["note"])[:200]} if str(seed.get("note") or "").strip() else {})
     job_id = jobs.start("generate", uid, gen.run, uid, day, mode, answers, ctx, seed)
     return ok({"job_id": job_id})
 

@@ -64,8 +64,22 @@ def build_intent(answers: dict, params: dict, catalog: dict = None, rules: list 
         intent["discovery_by_ctx"] = byc
     if sounds:
         intent["seeds"] = {c: {"kind": "track", "id": g[0]["id"], "label": g[0].get("label") or "",
-                               "ids": [s["id"] for s in g], "labels": [s.get("label") or "" for s in g]}
+                               "ids": [s["id"] for s in g], "labels": [s.get("label") or "" for s in g],
+                               **({"note": g[0]["note"]} if g[0].get("note") else {})}
                            for c, g in zip(contexts, groups)}
+        # Message propre à une playlist : ajuste SON son seulement
+        notes = {}
+        for c, g in zip(contexts, groups):
+            nt = g[0].get("_note") or {}
+            if nt:
+                notes[c] = {"energy_shift": nt.get("energy_shift") or 0,
+                            "vocals": nt.get("vocals"), "calm": bool(nt.get("calm")),
+                            "prefer_families": [f for f in nt.get("prefer_families") or [] if f in FAMILY_FR],
+                            "avoid_families": [f for f in nt.get("avoid_families") or [] if f in FAMILY_FR],
+                            "prefer_universes": nt.get("prefer_universes") or [],
+                            "summary": nt.get("summary") or ""}
+        if notes:
+            intent["notes"] = notes
     seed = answers.get("seed")
     if not sounds and isinstance(seed, dict) and seed.get("kind") in ("track", "artist") and seed.get("id"):
         intent["seed"] = {k: seed.get(k) for k in ("kind", "id", "label", "context")}
@@ -160,7 +174,10 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
         sounds = [s for s in sound_answers(answers) if s["id"] != seed_pick["id"]]
         if len(sounds) >= params["max_playlists"]:
             sounds = sounds[:params["max_playlists"] - 1]
-        sounds.append({"id": seed_pick["id"], "label": seed_pick.get("label") or ""})
+        # Toujours une playlist à lui (jamais fusionné avec un autre titre),
+        # avec son petit message éventuel (« rock doux »)
+        sounds.append({"id": seed_pick["id"], "label": seed_pick.get("label") or "", "solo": True,
+                       **({"note": seed_pick["note"]} if seed_pick.get("note") else {})})
         answers["sounds"] = sounds
         answers.pop("contexts", None)
         sound_pick = SOUND_CONTEXTS[len(sounds) - 1]
@@ -173,6 +190,10 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
     if answers.get("free_text") and "_free" not in answers:
         job.update("Je lis ta demande…", force=True)
         answers["_free"] = interpret_free_text(answers["free_text"])
+    for s_ in sound_answers(answers):
+        if s_.get("note") and "_note" not in s_:
+            job.update("Je lis ton message…", force=True)
+            s_["_note"] = interpret_free_text(s_["note"])
 
     intent = build_intent(answers, params)
     if not intent["contexts"]:

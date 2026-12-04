@@ -33,13 +33,16 @@ def _recent_seeds(user_id: str, day: str) -> set:
     return out
 
 
-def suggest(user_id: str, day: str, n: int = 9) -> list:
+def suggest(user_id: str, day: str, n: int = 9, exclude=(), keep=(), round_: int = 0) -> list:
+    """exclude : titres déjà montrés (renouvellement) ; keep : titres déjà
+    cochés, pris en compte pour la diversité mais pas renvoyés."""
     params = merged(settings_get(user_id).get("engine"))
     catalog = cached_catalog(user_id, params)
     tracks, prios = catalog["tracks"], catalog["priorities"]
     wave_w = catalog["wave_weight"]
     recent = _recent_seeds(user_id, day)
-    rng = random.Random(f"{user_id}-{day}-seeds")
+    rng = random.Random(f"{user_id}-{day}-seeds-{round_}")
+    exclude, keep = set(exclude), [k for k in keep if k in tracks]
     # (repli : bibliothèque pas encore analysée → tous les titres)
     need_emb = sum(1 for t in tracks.values() if t.get("emb") and t.get("liked")) >= 30
     cands = []
@@ -47,7 +50,7 @@ def suggest(user_id: str, day: str, n: int = 9) -> list:
         # Seulement des titres dont on a pu écouter l'extrait (analysés par
         # Essentia) : tu peux le réécouter avant de choisir
         if not t.get("f") or (need_emb and not t.get("emb")) or not (t.get("liked") or t.get("heard")) \
-                or t["id"] in recent:
+                or t["id"] in recent or t["id"] in exclude or t["id"] in keep:
             continue
         status = resolve_priority(t, prios)[0]
         if status == "avoid":
@@ -65,10 +68,14 @@ def suggest(user_id: str, day: str, n: int = 9) -> list:
     cands.sort(key=lambda x: -x[0])
     cands = cands[:250]
     vec = {t["id"]: sound_vec(t) for _, t in cands}
+    vec.update({k: sound_vec(tracks[k]) for k in keep})
     # Diversité : chaque nouveau titre doit sonner autrement que les
     # précédents (et de préférence venir d'un autre genre)
-    picked, fams, artists = [], {}, set()
-    while cands and len(picked) < n:
+    picked, fams, artists = [tracks[k] for k in keep], {}, set()
+    for t in picked:
+        fams[t["f"].get("family")] = fams.get(t["f"].get("family"), 0) + 1
+        artists.add((t.get("artist_ids") or [None])[0])
+    while cands and len(picked) < n + len(keep):
         def gain(x):
             s, t = x
             near = max([sound_sim(vec[t["id"]], vec[p["id"]]) for p in picked] or [0])
@@ -83,4 +90,4 @@ def suggest(user_id: str, day: str, n: int = 9) -> list:
         artists.add((t.get("artist_ids") or [None])[0])
     return [{"id": t["id"], "label": short_title(t["name"]), "name": t["name"],
              "artists": t.get("artist_names") or [], "cover": t.get("cover_url"),
-             "genre": FAMILY_FR.get(t["f"].get("family"), "")} for t in picked]
+             "genre": FAMILY_FR.get(t["f"].get("family"), "")} for t in picked[len(keep):]]

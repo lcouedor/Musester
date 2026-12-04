@@ -260,6 +260,12 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
             if ss["family"]:
                 plans[ctx]["theme"] = ss["family"]
             plans[ctx]["themes"] = ss["families"] or [plans[ctx]["theme"]]
+            note = (intent.get("notes") or {}).get(ctx) or (intent.get("moments") or {}).get(ctx)
+            if note:
+                note = {"prefer_families": [], "avoid_families": [], **note}
+                # Message (« rock doux ») : genres voulus acceptés et favorisés
+                plans[ctx]["note"] = note
+                plans[ctx]["themes"] = list(dict.fromkeys(plans[ctx]["themes"] + note["prefer_families"]))
             # Seul un titre que TU as choisi suspend une règle qu'il contredit
             if not ss.get("auto"):
                 plans[ctx]["rules"] = R.waived_for([tracks[i] for i in ss["tracks"] if i in tracks], rules)
@@ -366,10 +372,11 @@ def sound_seeds(catalog, intent, contexts) -> dict:
                 continue
             es = [tracks[i]["f"].get("energy") or 3 for i in m["tracks"]]
             f0 = {"energy": round(sum(es) / len(es))}
-            mom = (intent.get("moments") or {}).get(ctx)
+            mom = (intent.get("moments") or {}).get(ctx) or (intent.get("notes") or {}).get(ctx)
             if mom:  # moment propre à cette playlist (texte libre à plusieurs moments)
                 m["profile"] = sound_profile(f0, m["vec"], intent.get("energy_shift", 0) + mom.get("energy_shift", 0),
-                                             {k: mom.get(k) for k in ("vocals", "calm") if mom.get(k) not in (None, "any")})
+                                             {**{k: mom.get(k) for k in ("vocals", "calm") if mom.get(k) not in (None, "any")},
+                                              "strict": True})
             else:
                 m["profile"] = sound_profile(f0, m["vec"], intent.get("energy_shift", 0), intent.get("moment"))
             if m["kind"] == "track":
@@ -383,6 +390,8 @@ def sound_seeds(catalog, intent, contexts) -> dict:
         sd["labels"] = [m["label"] for m in members]
         sd["families"] = list(dict.fromkeys(m["family"] for m in members if m["family"]))
         sd["auto"] = bool(s.get("auto"))
+        if s.get("note"):
+            sd["note"] = s["note"]
         out[ctx] = sd
     return out
 
@@ -490,8 +499,13 @@ def group_sounds(catalog, sounds, params) -> list:
 
     groups = []
     for s in sounds:
+        if s.get("solo"):  # choisi depuis un titre : toujours sa propre playlist
+            groups.append([s])
+            continue
         best, best_v = None, 1.0
         for g in groups:
+            if g[0].get("solo"):
+                continue
             v = min(score(s["id"], m["id"]) for m in g)
             if v >= best_v:
                 best, best_v = g, v
@@ -761,7 +775,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             strict.add(tid)
         static = (_ctx_utility(t, fit, w, vibe, ctx, rules) + rng.gauss(0, w["noise"])
                   - w.get("length", 0.5) * length_penalty(t, ctx, params)
-                  - (R.EXCLUDE_WEIGHT if tid in plan.get("soft", ()) else 0))
+                  - (R.EXCLUDE_WEIGHT if tid in plan.get("soft", ()) else 0)
+                  + _note_bonus(t, plan.get("note")))
         if sd:
             # Classés par ressemblance avec le titre (ou l'artiste) de départ
             static += w.get("seed", 1.4) * max(sound_sim(t["_vec"], m["vec"], ew) for m in sd.get("members") or [sd])
@@ -929,7 +944,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             {k: round(v, 2) for k, v in targets.items()}, "theme_masses": plan["masses"],
             "pool_size": len(cands),
             **({"seed": {**{k: sd[k] for k in ("kind", "id", "label")}, **({"auto": True} if sd.get("auto") else {}),
-                         **({"labels": sd["labels"], "ids": [m["id"] for m in sd["members"]]} if sd.get("members") else {})}}
+                         **({"labels": sd["labels"], "ids": [m["id"] for m in sd["members"]]} if sd.get("members") else {}),
+               **({"note": sd["note"]} if sd.get("note") else {})}}
                if sd else {})}
 
 
@@ -958,6 +974,33 @@ class _Songs:
             if o == nt or (min(len(o), len(nt)) >= 4 and (o in nt or nt in o)):
                 return True
         return False
+
+
+def _note_bonus(t, note) -> float:
+    if not note:
+        return 0.0
+    f = t["f"]
+    fams = {f.get("family"), f.get("family2")}
+    b = 0.0
+    if fams & set(note.get("prefer_families") or []):
+        b += 0.8
+    elif note.get("prefer_families"):
+        b -= 0.3
+    if fams & set(note.get("avoid_families") or []):
+        b -= 1.2
+    if universe_of(f) in (note.get("prefer_universes") or []):
+        b += 0.3
+    # Ce que tu as demandé en mots compte vraiment (« doux », « plus énergique »)
+    e, h = f.get("energy") or 3, f.get("heaviness") or 2
+    if note.get("calm"):
+        b -= 0.7 * max(0, e - 3) + 0.6 * max(0, h - 2)
+    if (note.get("energy_shift") or 0) < 0:
+        b -= 0.4 * max(0, e - 3)
+    elif (note.get("energy_shift") or 0) > 0:
+        b -= 0.4 * max(0, 3 - e)
+    if note.get("vocals") == "instrumental" and f.get("vocals") == "vocal":
+        b -= 0.8
+    return b
 
 
 def _jokers(n, ctx_fits, cands, tracks, explain, centroid, day_used, art_n, art_cap, params, rng, fam_n, add,
@@ -1178,7 +1221,12 @@ def _name_all(results, tracks, vibe):
             r["moments"] = [r["moment_hint"]] if r.get("moment_hint") in MOMENT_PHRASE \
                 else guess_moments(r["tracks"], tracks)
             q = _qualifier(r, tracks, "auto")
-            name = f"{q[:1].upper()}{q[1:]} {MOMENT_PHRASE[r['moments'][0]]}"
+            note = (r["seed"].get("note") or "").strip().rstrip(".")
+            if 2 < len(note) <= 32:
+                # Ton message (« rock doux ») est le meilleur nom possible
+                name = note[:1].upper() + note[1:]
+            else:
+                name = f"{q[:1].upper()}{q[1:]} {MOMENT_PHRASE[r['moments'][0]]}"
             if name in seen:
                 name = f"{q[:1].upper()}{q[1:]} autour de {r['seed']['label']}"
             seen.add(name)
