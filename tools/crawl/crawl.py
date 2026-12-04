@@ -27,7 +27,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "api"))
-from db import fetchall, executemany  # noqa: E402
+from db import fetchall, executemany, execute  # noqa: E402
 from schema import init_schema  # noqa: E402
 
 POOL_CAP = 2500          # au-delà, on arrête d'explorer pour cet utilisateur
@@ -35,8 +35,9 @@ ANCHOR_REST_DAYS = 10    # un ancrage déjà exploré se repose
 
 
 def norm(s):
-    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]+", " ", s).strip()
+    s = unicodedata.normalize("NFKD", s or "")
+    s = "".join(c for c in s if not unicodedata.combining(c)).casefold()
+    return re.sub(r"[\W_]+", " ", s).strip()
 
 
 def norm_title(s):
@@ -166,13 +167,37 @@ def crawl_user(uid, per_user, n_anchors, rng):
     return {"added": len(rows), "anchors": len({r[6] for r in rows}), "pool": active}
 
 
+def fill_fans(limit):
+    """Nombre de fans Deezer de chaque artiste (5.20) : la notoriété que
+    Spotify donne par titre est trop bancale (Stairway to Heaven à 2). Sert
+    aux demandes « underground ». (fetched_at appartient à la synchro Spotify :
+    on n'y touche pas.)"""
+    rows = fetchall("SELECT id, name, deezer_id FROM artists WHERE nb_fan IS NULL LIMIT ?", (limit,))
+    done = 0
+    for r in rows:
+        aid = r["deezer_id"] or dz_artist_id(r["name"])
+        d = dz(f"/artist/{aid}") if aid else None
+        fans = (d or {}).get("nb_fan")
+        # Introuvable : -1, pour ne pas le redemander chaque nuit
+        execute("UPDATE artists SET deezer_id = ?, nb_fan = ? WHERE id = ?",
+                (str(aid) if aid else None, fans if fans is not None else -1, r["id"]))
+        done += 1
+        time.sleep(0.15)
+    return done
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--per-user", type=int, default=80)
     ap.add_argument("--anchors", type=int, default=8)
+    ap.add_argument("--fans", type=int, default=1500)
     args = ap.parse_args()
     init_schema()
     rng = random.Random()
+    try:
+        print("fans:", fill_fans(args.fans), flush=True)
+    except Exception as e:
+        print("fans: erreur", e, flush=True)
     users = [r["user_id"] for r in fetchall("SELECT DISTINCT user_id FROM library")]
     for uid in users:
         try:

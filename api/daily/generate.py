@@ -77,7 +77,15 @@ def build_intent(answers: dict, params: dict, catalog: dict = None, rules: list 
                             "prefer_families": [f for f in nt.get("prefer_families") or [] if f in FAMILY_FR],
                             "avoid_families": [f for f in nt.get("avoid_families") or [] if f in FAMILY_FR],
                             "prefer_universes": nt.get("prefer_universes") or [],
+                            "popularity": nt.get("popularity") or "any", "texture": nt.get("texture") or "any",
                             "summary": nt.get("summary") or ""}
+        # « Underground », « planant » dits en fin de questions : valent pour
+        # toutes les playlists qui n'ont pas leur propre message
+        glob = {k: (answers.get("_free") or {}).get(k) for k in ("popularity", "texture")}
+        glob = {k: v for k, v in glob.items() if v and v != "any"}
+        if glob:
+            for c in contexts:
+                notes.setdefault(c, {"prefer_families": [], "avoid_families": [], **glob})
         if notes:
             intent["notes"] = notes
     seed = answers.get("seed")

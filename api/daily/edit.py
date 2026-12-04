@@ -9,11 +9,13 @@ Retirer un titre d'une playlist du jour (trois intentions différentes) :
 Dans tous les cas le titre est remplacé par le meilleur candidat suivant,
 sans recomposer la playlist (cf. engine.compose.pick_replacement).
 """
+import threading
 import logging
 
 from daily import rules as rules_mod
 from db import fetchone, fetchall, execute, executemany
 from engine.compose import pick_replacement, family_mix, CATEGORIES
+from engine.vocab import is_sound
 from engine.data import cached_catalog, refresh_track
 from engine.params import merged
 from services.auth import get_valid_token
@@ -49,9 +51,21 @@ def mark_reviewed(user_id: str, tid: str):
             (user_id, tid, now_iso()))
 
 
+_LOCKS, _LOCKS_GUARD = {}, threading.Lock()
+
+
 def remove_from_playlist(user_id: str, sid: str, tid: str, mode: str, sp=None) -> dict:
+    """Une seule correction à la fois par playlist : deux « pas ici » rapides
+    prenaient sinon le même remplaçant (et le second effaçait le premier)."""
     if mode not in MODES:
         raise ValueError("Choix inconnu")
+    with _LOCKS_GUARD:
+        lock = _LOCKS.setdefault(sid, threading.Lock())
+    with lock:
+        return _remove(user_id, sid, tid, mode, sp)
+
+
+def _remove(user_id: str, sid: str, tid: str, mode: str, sp=None) -> dict:
     row = fetchone("SELECT * FROM managed_playlists WHERE spotify_id = ? AND user_id = ? AND status = 'active'",
                    (sid, user_id))
     if not row:
@@ -63,7 +77,13 @@ def remove_from_playlist(user_id: str, sid: str, tid: str, mode: str, sp=None) -
     params = merged(settings_get(user_id).get("engine"))
 
     # 1. Ce que la correction apprend (ou pas)
-    if mode in ("here_possible", "here_excluded"):
+    if mode in ("here_possible", "here_excluded") and is_sound(ctx):
+        # Playlist autour d'un titre : son emplacement (sound1…) change de
+        # titre de départ chaque jour, une correction « ce contexte » n'y
+        # voudrait rien dire. Le retrait suffit : le titre et ses proches
+        # voisins sont écartés des remplaçants de cette playlist.
+        pass
+    elif mode in ("here_possible", "here_excluded"):
         _override(user_id, tid, "ctx:" + ctx, 1 if mode == "here_possible" else 0, params["confidence"]["human"])
         mark_reviewed(user_id, tid)
     elif mode == "never":
@@ -87,7 +107,8 @@ def remove_from_playlist(user_id: str, sid: str, tid: str, mode: str, sp=None) -
     rest = [t for t in ids if t != tid]
     new_id, new_ex = pick_replacement(catalog, intent, params, ctx, ex.get("theme") or "pop", rest,
                                       excluded=skipped_today(user_id, day) | removed_ever | {tid},
-                                      day_used=day_used, seed=len(removed_ever) + 1)
+                                      day_used=day_used, seed=len(removed_ever) + 1,
+                                      removed=removed_ever | {tid})
     new_ids = [new_id if t == tid else t for t in ids] if new_id else rest
 
     # 3. Spotify puis base

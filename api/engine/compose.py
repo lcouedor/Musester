@@ -212,8 +212,8 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
         if is_sound(ctx) and ctx not in sounds:
             continue
         ban = banned.get(ctx, set()) | banned.get("*", set())
-        sfit = group_fits(pool, sounds[ctx], ew, params.get("sound_neighbours", 120)) \
-            if is_sound(ctx) else None
+        sfit = note_fits(group_fits(pool, sounds[ctx], ew, neighbours(params, plan_note(intent, ctx))),
+                         pool, plan_note(intent, ctx)) if is_sound(ctx) else None
         for t in pool:
             if t["id"] in ban:
                 continue
@@ -260,12 +260,11 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
             if ss["family"]:
                 plans[ctx]["theme"] = ss["family"]
             plans[ctx]["themes"] = ss["families"] or [plans[ctx]["theme"]]
-            note = (intent.get("notes") or {}).get(ctx) or (intent.get("moments") or {}).get(ctx)
+            note = plan_note(intent, ctx)
             if note:
-                note = {"prefer_families": [], "avoid_families": [], **note}
                 # Message (« rock doux ») : genres voulus acceptés et favorisés
                 plans[ctx]["note"] = note
-                plans[ctx]["themes"] = list(dict.fromkeys(plans[ctx]["themes"] + note["prefer_families"]))
+                plans[ctx]["themes"] = list(dict.fromkeys(plans[ctx]["themes"] + note_families(note)))
             # Seul un titre que TU as choisi suspend une règle qu'il contredit
             if not ss.get("auto"):
                 plans[ctx]["rules"] = R.waived_for([tracks[i] for i in ss["tracks"] if i in tracks], rules)
@@ -458,6 +457,30 @@ def _seed_for_moment(catalog, m, used, used_fams, rules=None):
     return best
 
 
+def neighbours(params, note) -> int:
+    """Combien de voisins du titre de départ entrent en lice. Un message qui
+    demande autre chose que le son du titre (« planant » autour d'un titre
+    indé, un genre précis) élargit le cercle : sinon le message n'a rien
+    parmi quoi choisir."""
+    keep = params.get("sound_neighbours", 120)
+    if note and (note.get("texture") not in (None, "any") or note.get("prefer_families")):
+        return int(keep * 2.5)
+    return keep
+
+
+def note_fits(sfit, pool, note) -> dict:
+    """« Planant » demandé : les titres calmes et sans chant de toute ta
+    bibliothèque entrent en lice, même loin du son du titre de départ
+    (le titre donne la couleur, le message le genre de musique)."""
+    if not note or note.get("texture") != "ambient":
+        return sfit
+    for t in pool:
+        f = t.get("f") or {}
+        if (f.get("energy") or 3) <= 2 and f.get("vocals") != "vocal" and (f.get("heaviness") or 2) <= 2:
+            sfit[t["id"]] = max(sfit.get(t["id"], 0), 0.62)
+    return sfit
+
+
 def group_fits(pool, sd, ew, keep=120) -> dict:
     """Voisins en son de chacun des titres de départ d'une playlist."""
     out = {}
@@ -556,7 +579,7 @@ def moment_penalty(t: dict, ctx_moments: dict) -> dict:
             for ctx, shares in ctx_moments.items()}
 
 
-def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), day_used=None, seed=0):
+def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), day_used=None, seed=0, removed=()):
     """Meilleur titre pour remplacer un titre retiré d'une playlist, sans
     tout recomposer : mêmes filtres (contexte, règles, cohérence avec le
     thème, plafond par artiste) et même calcul que le remplissage, compte
@@ -587,7 +610,17 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
     ss = sound_seeds(catalog, intent, [ctx]).get(ctx) if is_sound(ctx) else None
     if ss and not ss.get("auto"):
         rules = R.waived_for([tracks[i] for i in ss["tracks"] if i in tracks], rules)
-    sfit = group_fits(pool, ss, ew, params.get("sound_neighbours", 120)) if ss else None
+    note = plan_note(intent, ctx) if is_sound(ctx) else None
+    # Ce que tu viens de retirer de cette playlist : ses sosies et ses
+    # artistes reculent aussi (trois rap FR retirés → pas un quatrième)
+    gone = [tracks[x] for x in removed if x in tracks and tracks[x].get("f")]
+    for x in gone:
+        x.setdefault("_vec", sound_vec(x))
+    gone_art = {}
+    for x in gone:
+        for a in x.get("artist_ids") or []:
+            gone_art[a] = gone_art.get(a, 0) + 1
+    sfit = note_fits(group_fits(pool, ss, ew, neighbours(params, note)), pool, note) if ss else None
     for t in pool:
         if t["id"] in skip:
             continue
@@ -597,7 +630,8 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
             fit, _ = context_fit(t["f"], ctx, intent.get("energy_shift", 0))
         if fit < params["fit_threshold"]:
             continue
-        coh = max(theme_coherence(t["f"], th) for th in ([theme] + ((ss or {}).get("families") or [])))
+        coh = max(theme_coherence(t["f"], th) for th in ([theme] + ((ss or {}).get("families") or [])
+                                                          + note_families(note)))
         if coh < params.get("coherence_relaxed", params["coherence_floor"]):
             continue
         arts = t.get("artist_ids") or []
@@ -610,6 +644,10 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
              - w.get("length", 0.5) * length_penalty(t, ctx, params)
              + w["coherence"] * ((1 - sw) * coh + sw * sim)
              - params["artist"]["soft_penalty"] * a_n)
+        u += _note_bonus(t, note)  # le message de la playlist vaut aussi pour ses remplaçants
+        if gone:
+            near = max(sound_sim(t["_vec"], x["_vec"], ew) for x in gone)
+            u -= 2.0 * max(0.0, near - 0.55) + 0.8 * max([gone_art.get(a, 0) for a in arts] or [0])
         if day_used and t["id"] in day_used:
             u -= params["duplicate_penalty"]
         if best is None or u > best[0]:
@@ -976,6 +1014,23 @@ class _Songs:
         return False
 
 
+def plan_note(intent, ctx):
+    """Le message propre à une playlist (« rock doux », « underground ») ou
+    son moment, sous une forme commune ; None sinon."""
+    note = (intent.get("notes") or {}).get(ctx) or (intent.get("moments") or {}).get(ctx)
+    return {"prefer_families": [], "avoid_families": [], **note} if note else None
+
+
+AMBIENT_FAMS = {"ambient", "electronic", "film score", "video game music", "neoclassical/piano", "lo-fi/chill beats", "synthwave", "classical"}
+
+
+def note_families(note) -> list:
+    """Genres qu'un message fait accepter en plus de ceux du titre."""
+    if not note:
+        return []
+    return list(note.get("prefer_families") or []) + (sorted(AMBIENT_FAMS) if note.get("texture") == "ambient" else [])
+
+
 def _note_bonus(t, note) -> float:
     if not note:
         return 0.0
@@ -1000,6 +1055,21 @@ def _note_bonus(t, note) -> float:
         b -= 0.4 * max(0, 3 - e)
     if note.get("vocals") == "instrumental" and f.get("vocals") == "vocal":
         b -= 0.8
+    # « Underground » : la notoriété de l'artiste (popularité Spotify) freine
+    # fort les stars (Eminem ~88 : −1,6 ; un artiste à 50 : rien)
+    fame = t.get("fame")
+    if fame is not None and note.get("popularity") == "underground":
+        b -= 0.05 * max(0, fame - 52)
+    elif fame is not None and note.get("popularity") == "known":
+        b -= 0.03 * max(0, 55 - fame)
+    # « Planant / ambiance » : nappes, peu de chant, rien de frontal
+    if note.get("texture") == "ambient":
+        # Un vrai profil, pas une nuance : voix au premier plan, refrains et
+        # batterie qui cogne n'ont rien à faire dans un fond planant
+        b += 0.8 if fams & AMBIENT_FAMS else 0
+        b += {"instrumental": 0.6, "sparse": 0.3}.get(f.get("vocals"), -1.2)
+        b -= 0.8 * max(0, (f.get("energy") or 3) - 2) + 0.5 * max(0, (f.get("heaviness") or 2) - 1) \
+            + 0.4 * (f.get("lyrics_focus") or 0)
     return b
 
 

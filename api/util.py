@@ -54,9 +54,13 @@ _DASH = re.compile(r"\s+-\s+.*$")
 
 
 def norm(s: str) -> str:
-    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
+    # Accents retirés mais lettres non latines gardées (cyrillique, japonais…) :
+    # en ASCII strict, « Под одним солнцем » devenait '' et tous les titres
+    # non latins d'un artiste passaient pour la même chanson
+    s = unicodedata.normalize("NFKD", s or "")
+    s = "".join(c for c in s if not unicodedata.combining(c)).casefold()
     s = s.replace("&", " and ")
-    s = re.sub(r"[^a-z0-9]+", " ", s)
+    s = re.sub(r"[\W_]+", " ", s)
     return re.sub(r"\s+", " ", s).strip()
 
 

@@ -57,6 +57,15 @@ web/             front mobile-first, vanilla JS
 
 **Playlist à partir d'un titre, toujours nouvelle (5.19)** : « Playlist à partir de ce titre » crée toujours sa propre playlist (le titre est `solo` : jamais regroupé avec les titres du matin) et accepte un petit message optionnel (« rock doux »). Le message est interprété comme le texte libre (énergie, calme, voix, familles à privilégier / éviter) mais pour cette playlist seule : il règle le profil de son (qui pèse alors deux fois plus), donne un bonus aux familles demandées, pénalise ce qui est trop énergique ou lourd si tu demandes du calme, et devient le nom de la playlist. Le matin, « Autres titres » remplace les propositions non cochées en gardant celles cochées (et la diversité tient compte de ces dernières).
 
+**Messages qui comptent vraiment, notoriété, remplacements (5.20)** :
+- *Notoriété* : chaque titre porte la notoriété de son artiste (`fame`, 0–100). Elle vient des fans Deezer (`artists.nb_fan`, remplis chaque nuit par `tools/crawl/crawl.py`, Deezer refusant Render : ≈ 20·log10(fans) − 45), sinon de la plus haute popularité Spotify de ses titres (par titre, elle est trop bancale : 0 sur 13 % des titres, Stairway à 2).
+- *Message « underground »* (`popularity: underground`) : pénalité de 0,05 par point de notoriété au-delà de 52 (Eminem ≈ −2,4). « Connu » fait l'inverse.
+- *Message « planant / ambiance »* (`texture: ambient`) : vrai profil (familles ambient / film / néo-classique / électro acceptées et favorisées, chant au premier plan −1,2, énergie et lourdeur pénalisées), et les titres calmes sans chant de toute la bibliothèque entrent en lice même loin du titre de départ. Un message qui demande un autre genre que celui du titre élargit le cercle de voisins (×2,5).
+- Dits en fin de questions, « underground » et « planant » valent pour toutes les playlists du jour sans message propre.
+- *Remplacements* (« pas ici ») : le message de la playlist s'applique aussi au remplaçant ; les sosies en son et les artistes des titres retirés reculent ; une correction par playlist à la fois (verrou par playlist : deux « pas ici » rapides donnaient le même remplaçant). Sur une playlist « Autour de », plus de correction de contexte (l'emplacement sound1… change de titre chaque jour) ni de fiche marquée « vérifiée ».
+- *Validation* : une caractéristique où tes réponses ont nettement tranché (≥ 15 réponses, écart ≥ 30 points) n'est plus demandée ; la danse n'a plus que 3 choix.
+- `norm` garde les lettres non latines (les titres cyrilliques devenaient tous '' et passaient pour la même chanson).
+
 **Redémarrages (5.12)** : au démarrage du process, les tâches restées « running » sont marquées interrompues (`jobs.mark_orphans`, un seul process gunicorn) ; l'app relance une fois d'elle-même une génération interrompue.
 
 **Rôle de l'IA** (jamais décisionnaire sur la composition) :

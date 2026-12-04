@@ -588,7 +588,7 @@ input[type=file] { font: var(--t-small); color: var(--text-2); }
 .skel.card { height: 230px; margin: 12px 0; }
 
 /* ====================================================================== mes goûts */
-.tabs { display: flex; gap: 22px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line); margin: 16px 0 14px; position: sticky; top: calc(54px + env(safe-area-inset-top)); z-index: 5; background: var(--bg); }
+.tabs { display: flex; gap: 22px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; touch-action: pan-x; scrollbar-width: none; border-bottom: 1px solid var(--line); margin: 16px 0 14px; position: sticky; top: calc(54px + env(safe-area-inset-top)); z-index: 5; background: var(--bg); }
 .tabs::-webkit-scrollbar { display: none; }
 .tabs button { flex: none; height: 42px; color: var(--text-3); font: 700 16px var(--font); letter-spacing: -0.01em; position: relative; white-space: nowrap; }
 .tabs button.on { color: var(--text); }
@@ -722,3 +722,6 @@ details.card summary .n { margin-left: auto; color: var(--text-2); font: 500 13p
 .seed-card .s { font-size: 12.5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .seed-card .g { font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ask-input { width: 100%; margin: 4px 0 14px; min-height: 64px; resize: none; }
+
+.calib-row { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; }
+.calib-row > span:first-child { font-weight: 600; }

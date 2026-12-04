@@ -68,7 +68,7 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
 
     rows = fetchall("""
         SELECT t.id, t.name, t.artist_ids, t.artist_names, t.album_id, t.album_name, t.duration_ms,
-               t.release_date, t.cover_url, a.data AS ai, e.rank AS dz_rank, e.bpm AS bpm, e.language AS lang
+               t.release_date, t.cover_url, t.popularity, a.data AS ai, e.rank AS dz_rank, e.bpm AS bpm, e.language AS lang
         FROM tracks t
         LEFT JOIN track_ai a ON a.track_id = t.id
         LEFT JOIN track_enrich e ON e.track_id = t.id
@@ -218,6 +218,7 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
             "plays_decay": p_decay.get(tid, 0), "last_play_days": p_last.get(tid), "played_36h": tid in p_36,
             "top_track": top_t.get(tid, 0), "proposals_decay": prop_decay.get(tid, 0),
             "last_proposed_days": prop_last.get(tid), "ever_proposed": tid in ever,
+            "pop": r["popularity"] or None,
             "bpm": r["bpm"], "dz_rank": r["dz_rank"], "lang": r["lang"], "reviewed": tid in reviewed,
             "plays_n": p_n.get(tid, 0), "plays_14d": p_14.get(tid, 0), "top_short": top_short.get(tid, 0),
             "heard": not liked and p_n.get(tid, 0) >= HEARD_MIN_PLAYS,
@@ -250,6 +251,22 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
         tracks[tid] = t
         if with_meta and meta:
             metas[tid] = meta
+
+    # Notoriété (5.20) : popularité Spotify au niveau de l'artiste (la plus
+    # haute de ses titres connus ; par titre, elle varie trop d'une version à
+    # l'autre). Sert aux demandes « underground » / « connu ».
+    a_pop = {}
+    for t in tracks.values():
+        if t.get("pop"):
+            for a in t["artist_ids"][:1]:
+                a_pop[a] = max(a_pop.get(a, 0), t["pop"])
+    # Fans Deezer (remplis la nuit) : plus fiables, ils priment quand on les a
+    # (≈ 20·log10(fans) − 45 : 19 M fans → 100, 100 k → 55, 5 k → 29)
+    for r in fetchall("SELECT id, nb_fan FROM artists WHERE nb_fan IS NOT NULL AND nb_fan > 0"):
+        a_pop[r["id"]] = max(0, min(100, round(20 * math.log10(r["nb_fan"]) - 45)))
+    for t in tracks.values():
+        vals = [a_pop[a] for a in t["artist_ids"] if a in a_pop]
+        t["fame"] = max(vals) if vals else t.get("pop")
 
     artist_aff = {}
     for a in set(artist_plays) | set(top_a) | set(artist_likes):

@@ -805,3 +805,26 @@ def test_refresh_morning_suggestions(client):
     more = client.get(f"/api/today/suggestions?n=8&round=1&exclude={seen}&keep={keep}").get_json()["data"]
     assert more and len(more) <= 8
     assert not {x["id"] for x in more} & {x["id"] for x in first}
+
+
+def test_norm_keeps_non_latin_titles():
+    from util import norm, norm_title
+    assert norm("Под одним солнцем") == "под одним солнцем"
+    assert norm_title("Под одним солнцем") != norm_title("РАТАТАТАТА")
+    assert norm("Beyoncé & JAY-Z") == "beyonce and jay z"
+
+
+def test_underground_note_holds_back_famous_artists():
+    from engine.compose import _note_bonus
+    star = {"f": {"family": "hip-hop/rap", "energy": 4}, "fame": 88}
+    small = {"f": {"family": "hip-hop/rap", "energy": 4}, "fame": 40}
+    note = {"popularity": "underground", "prefer_families": [], "avoid_families": []}
+    assert _note_bonus(star, note) < _note_bonus(small, note) - 1
+
+
+def test_ambient_note_prefers_calm_instrumentals():
+    from engine.compose import _note_bonus
+    note = {"texture": "ambient", "prefer_families": [], "avoid_families": []}
+    pad = {"f": {"family": "ambient", "energy": 1, "vocals": "instrumental", "heaviness": 1, "lyrics_focus": 0}}
+    song = {"f": {"family": "pop", "energy": 3, "vocals": "vocal", "heaviness": 2, "lyrics_focus": 1}}
+    assert _note_bonus(pad, note) > _note_bonus(song, note) + 2

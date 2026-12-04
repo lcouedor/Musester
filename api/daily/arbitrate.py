@@ -21,16 +21,28 @@ from util import jdumps, jloads, now_iso
 
 LABELS = {
     "energy": ("Énergie", {1: "Très calme", 2: "Calme", 3: "Modérée", 4: "Énergique", 5: "À fond"}),
-    "danceability": ("Ça danse ?", {1: "Pas du tout", 2: "Un peu", 3: "Moyennement", 4: "Oui", 5: "Carrément"}),
+    # 3 choix seulement : « un peu » contre « moyennement », personne ne sait
+    # trancher (et la calibration compte juste à un cran près)
+    "danceability": ("Ça danse ?", {2: "Pas vraiment", 3: "Un peu", 4: "Oui, ça danse"}),
     "vocals": ("Voix", {"instrumental": "Instrumental", "sparse": "Quelques voix", "vocal": "Chanté"}),
 }
 HUMAN = ("human", "consolidated")
+SETTLED_N, SETTLED_GAP = 15, 0.3
+
+
+def settled(calib: dict) -> set:
+    """Caractéristiques où tes réponses ont déjà tranché nettement entre l'IA
+    et l'écoute : la fusion suit le gagnant, inutile de te redemander."""
+    return {k for k, s in ((calib or {}).get("features") or {}).items()
+            if s.get("n", 0) >= SETTLED_N and abs(s.get("ai", 0) - s.get("audio", 0)) >= SETTLED_GAP}
 
 
 def pending(user_id: str, catalog: dict, params: dict, limit: int = 30) -> dict:
     meta = catalog.get("meta") or {}
     done = {(r["track_id"], r["feature"]) for r in fetchall(
         "SELECT track_id, feature FROM arbitrations WHERE user_id = ?", (user_id,))}
+    calib = AU.calibration(user_id, params)
+    skip = settled(calib)
     items = []
     for tid, t in catalog["tracks"].items():
         a = t.get("audio")
@@ -40,7 +52,7 @@ def pending(user_id: str, catalog: dict, params: dict, limit: int = 30) -> dict:
         ai = {k: (m.get(k) or {}).get("ai_value") for k in AU.ARBITRATED}
         feats = []
         for k, v_ai, v_au, force in AU.disagreements(ai, a):
-            if (tid, k) in done or (m.get(k) or {}).get("source") in HUMAN:
+            if k in skip or (tid, k) in done or (m.get(k) or {}).get("source") in HUMAN:
                 continue
             feats.append({"feature": k, "label": LABELS[k][0], "ai": v_ai, "audio": v_au, "force": round(force, 2),
                           "options": [{"value": v, "label": lab} for v, lab in LABELS[k][1].items()],
@@ -58,7 +70,7 @@ def pending(user_id: str, catalog: dict, params: dict, limit: int = 30) -> dict:
                       "ai_known": (m.get("known") or {}).get("value", True) is not False,
                       "impact": round(impact, 3), "features": feats})
     items.sort(key=lambda x: -x["impact"])
-    return {"total": len(items), "items": items[:limit], "calibration": AU.calibration(user_id, params),
+    return {"total": len(items), "items": items[:limit], "calibration": {**calib, "settled": sorted(skip)},
             "analyzed": sum(1 for t in catalog["tracks"].values() if t.get("audio")),
             "tracks": sum(1 for t in catalog["tracks"].values() if t.get("f"))}
 

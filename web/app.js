@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.19.0'
+const VERSION = '5.20.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -1406,7 +1406,7 @@ async function renderJudge(box) {
   const c = d.calibration || { total: 0, min: 50, features: {} }
   const calib = c.active
     ? `<div class="card calib"><b>${ic('check')} Calibré sur tes ${c.total} réponses</b>${Object.entries(c.features).map(([k, s]) => `
-        <div class="row between small"><span>${FEAT_FR[k] || k}</span><span class="muted">IA juste ${Math.round(s.ai * 100)} % · écoute ${Math.round(s.audio * 100)} %${s.winner ? ` → <b>${s.winner === 'audio' ? "l'écoute" : "l'IA"} l'emporte</b>` : ''}</span></div>`).join('')}</div>`
+        <div class="calib-row small"><span>${FEAT_FR[k] || k}</span><span class="muted">IA juste ${Math.round(s.ai * 100)} % · écoute ${Math.round(s.audio * 100)} %${s.winner ? ` → <b>${s.winner === 'audio' ? "l'écoute" : "l'IA"} l'emporte</b>` : ''}${(c.settled || []).includes(k) ? ' · <b>tranché, plus de questions</b>' : ''}</span></div>`).join('')}</div>`
     : `<div class="calib-bar"><div class="row between small"><span>Calibration</span><span class="mono faint">${c.total} / ${c.min} réponses</span></div><div class="progress" style="--p:${Math.min(100, c.total / c.min * 100)}%"><i></i></div></div>`
   box.innerHTML = `<div class="info" style="margin-top:0">${ic('headphones')}<span>Pour ces titres, l'IA et l'écoute d'un extrait de 30 s se contredisent nettement. Écoute, puis touche la bonne valeur : ta réponse corrige le titre et m'apprend à qui faire confiance. Ceux qui tournent le plus d'abord.</span></div>
     ${calib}
