@@ -234,6 +234,15 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
             cut = SCENE_CUT.get(mode)
             if cut:
                 inside = {t: f for t, f in fits[ctx].items() if scenes[ctx].get(t, 0) >= cut}
+                # Trop peu pour la durée demandée : plutôt que raccourcir, on
+                # élargit d'abord à la scène voisine (5.23), en commençant par
+                # les plus proches ; les découvertes y sont bienvenues
+                want = round((intent.get("durations", {}).get(ctx) or 60) * 60000 / 215000 * 1.6)
+                if len(inside) < want:
+                    near = sorted((t for t in fits[ctx] if t not in inside
+                                   and scenes[ctx].get(t, 0) >= SCENE_CUT_NEAR[mode]),
+                                  key=lambda t: -scenes[ctx].get(t, 0))
+                    inside.update({t: fits[ctx][t] for t in near[:want - len(inside)]})
                 floor = params.get("min_tracks_floor", 15)
                 if len(inside) < floor:
                     rest = sorted((t for t in fits[ctx] if t not in inside),
@@ -488,6 +497,8 @@ SCENE_W = {"solo": 2.2, "group": 0.9}
 DAY_MAX_REPEAT = 2
 # Proximité de scène minimale pour entrer dans une playlist depuis un titre
 SCENE_CUT = {"strict": 0.5, "near": 0.3}
+# Quand la scène ne suffit pas à tenir la durée : jusqu'où on élargit
+SCENE_CUT_NEAR = {"strict": 0.3, "near": 0.18}
 # Réglage d'une playlist depuis un titre : même scène / scènes voisines / ouvert
 SCENE_MODES = {"strict": (3.2, 0.55, 0.7), "near": (2.2, 0.65, 0.85), "open": (0.9, 0.8, 1.0)}
 
@@ -990,6 +1001,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
 
     capped = set()
     explore_cap = params.get("deepen_per_day", 3)
+    if plan.get("scene") and (sd or {}).get("solo"):
+        explore_cap = 99  # depuis un titre : découvrir la scène est le but
 
     def fill_until(limit, relaxed=False):
         # Durée visée ET nombre minimal de titres (sans dépasser 1,6 × la durée)
@@ -1081,7 +1094,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     warnings = []
     if dur < target_ms * 0.8 and plan.get("scene") and (sd or {}).get("solo"):
         warnings.append(f"{len(selected)} titres ({round(dur / 60000)} min) : c'est tout ce que j'ai dans cette "
-                        "scène pour l'instant. L'exploration de cette nuit part de ce titre pour en trouver d'autres.")
+                        "scène, même en allant chercher ses artistes proches. L'exploration de cette nuit part de ce titre "
+                        "pour en trouver d'autres.")
     elif dur < min_ms or len(selected) < min_tracks * 0.66:
         warnings.append(f"Seulement {len(selected)} titres ({round(dur / 60000)} min) : {diag['fit_ok']} titres "
                         f"{'ressemblent à ton titre de départ' if is_sound(ctx) else 'conviennent à ce moment'}, "

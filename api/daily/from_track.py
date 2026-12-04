@@ -96,6 +96,28 @@ def _add_to_pool(user_id, tid):
             (user_id, tid, now_iso(), now_iso()))
 
 
+def grow_scene(job, sp, user_id: str, tid: str, settings: dict) -> int:
+    """Peu de titres connus dans la scène du titre : on en cherche tout de
+    suite (plutôt qu'une playlist raccourcie en attendant la nuit)."""
+    if settings["scene"] == "open":
+        return 0
+    from ingest import scene_fill
+    try:
+        params = merged(settings_get(user_id).get("engine"))
+        catalog = load_catalog(user_id, params)
+        short = scene_fill.shortfall(catalog, tid, settings["minutes"], settings["scene"])
+        if not short:
+            return 0
+        got = scene_fill.widen(sp, user_id, catalog, tid, min(45, short), settings["popularity"], job=job)
+        if got:
+            from engine.data import invalidate
+            invalidate(user_id)
+        return len(got)
+    except Exception as e:
+        logger.warning("grow scene failed: %s", e)
+        return 0
+
+
 def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=None, rnd=None):
     """→ (plan, intent public, settings) sans rien écrire."""
     params = params or merged(settings_get(user_id).get("engine"))
@@ -180,6 +202,7 @@ def create(job, user_id: str, tid: str, raw_settings: dict) -> dict:
     sp = Spotify(get_valid_token(user_id))
     job.update("Préparation du titre…", force=True)
     ensure_track(sp, user_id, tid)
+    grow_scene(job, sp, user_id, tid, settings)
     job.update("Composition autour du titre…", force=True)
     plan, ip = compose_one(user_id, tid, settings)
     job.update("Création sur Spotify…", force=True)
@@ -205,9 +228,10 @@ def refresh(job, user_id: str, sid: str, raw_settings: dict = None) -> dict:
     ex = jloads(row["explain"], {}) or {}
     settings = clean_settings({**(ex.get("settings") or {}), **(raw_settings or {})})
     tid = ex.get("seed_id")
+    sp = Spotify(get_valid_token(user_id))
+    grow_scene(job, sp, user_id, tid, settings)
     job.update("Composition autour du titre…", force=True)
     plan, ip = compose_one(user_id, tid, settings)
-    sp = Spotify(get_valid_token(user_id))
     name = plan["label"]
     try:
         sp.update_details(sid, name=name, description=_description(plan))

@@ -617,6 +617,13 @@ def around(sp: Spotify, user_id: str, catalog: dict, seed_tid: str, n: int = 10)
     anchor = {"artist": (t.get("artist_names") or [""])[0], "artist_id": (t.get("artist_ids") or [None])[0]}
     if not anchor["artist"]:
         return []
+    # D'abord la scène connue en base (marche depuis le serveur, où Deezer
+    # est refusé), la radio Deezer en complément quand elle répond (5.23)
+    from ingest.scene_fill import widen
+    got_scene = widen(sp, user_id, catalog, seed_tid, n, analyse_now=False)
+    if len(got_scene) >= n or not deezer.available():
+        return got_scene
+    n -= len(got_scene)
     pool = _Pool(user_id)
     got = neighbours(sp, user_id, anchor, avoid_ids=pool.existing, n=n)
     for g in list(got[:2]):
@@ -630,7 +637,7 @@ def around(sp: Spotify, user_id: str, catalog: dict, seed_tid: str, n: int = 10)
         if pool.add(st, "around", g["why"][:80], anchor["artist"], 0.7):
             added.append(g["id"])
     pool.flush()
-    return added
+    return got_scene + added
 
 
 def resolve_crawl(sp: Spotify, user_id: str, limit: int = 40) -> dict:
