@@ -172,7 +172,17 @@ def radio_start(uid):
     b = request.get_json(silent=True) or {}
     try:
         return ok(radio.start(uid, b.get("context") or (None if b.get("seed") else "chill"), b.get("seed"),
-                            mix=b.get("mix") or "mix"))
+                            mix=b.get("mix") or "mix", settings=b.get("settings")))
+    except radio.RadioError as e:
+        return err(str(e), 409)
+
+
+@bp.route("/api/radio/settings", methods=["POST"])
+@auth
+def radio_settings(uid):
+    from daily import radio
+    try:
+        return ok(radio.update_settings(uid, request.get_json(silent=True) or {}))
     except radio.RadioError as e:
         return err(str(e), 409)
 

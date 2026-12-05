@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.29.0'
+const VERSION = '5.30.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -530,6 +530,23 @@ async function openRadio(seed = null) {
   drawRadio()
 }
 
+// Réglages de la radio (5.29) : comme pour une playlist depuis un titre ;
+// modifiables pendant l'écoute (valent dès les titres suivants)
+const RADIO_SET_DEFAULTS = { scene: 'near', energy: 0, vocals: 'any' }
+function radioSetRows(cur, withScene, live) {
+  const keys = (withScene ? ['scene'] : []).concat(['energy', 'vocals'])
+  return keys.map(k => `<div class="label" style="margin:16px 0 8px">${MINE_LABELS[k]}</div><div class="chips">${MINE_OPTS[k].map(([v, l]) =>
+    `<button class="chip ${cur[k] === v ? 'on' : ''}" aria-pressed="${cur[k] === v}" onclick="radioSet('${k}', ${JSON.stringify(v).replace(/"/g, "'")}, ${live})">${esc(l)}</button>`).join('')}</div>`).join('')
+}
+async function radioSet(k, v, live) {
+  if (!live) { S.radioSet = { ...RADIO_SET_DEFAULTS, ...(S.radioSet || {}), [k]: v }; drawRadio(); return }
+  try {
+    S.radio = await api('/api/radio/settings', { method: 'POST', body: { [k]: v } })
+    drawRadio()
+    toast('Pris en compte pour les prochains titres')
+  } catch (e) { toast(e.message, true) }
+}
+
 function drawRadio() {
   const r = S.radio || {}
   if (!S.radioOpen) return
@@ -551,6 +568,7 @@ function drawRadio() {
       <div class="label" style="margin:18px 0 0">Quels titres ?</div>
       <div class="seg">${RADIO_MIX.map(([k, l]) => `<button class="${(S.radioMix || 'mix') === k ? 'on' : ''}" aria-pressed="${(S.radioMix || 'mix') === k}" onclick="S.radioMix='${k}';drawRadio()">${l}</button>`).join('')}</div>
       <p class="small muted" style="margin-top:8px">${{ mine: 'Seulement des titres que tu as likés ou déjà écoutés.', mix: 'Surtout tes titres, avec une découverte de temps en temps (environ un titre sur trois).', discover: sd ? "Que des titres que tu ne connais pas. Je cherche ceux qui sonnent comme le titre de départ : les premiers arrivent au bout d'une minute environ." : 'Que des titres que tu ne connais pas.' }[S.radioMix || 'mix']}</p>
+      ${radioSetRows({ ...RADIO_SET_DEFAULTS, ...(S.radioSet || {}) }, !!sd, false)}
       ${sd && ctx && ex.includes(ctx) ? `<div class="warn">« ${esc(sd.label)} » est exclu de « ${esc(CTX_FR[ctx])} » : la radio ne pourra pas rester dans son style. Choisis plutôt « D'après le titre ».</div>` : ''}
       <p class="small muted" style="margin-top:14px">Spotify doit être ouvert sur un de tes appareils (Premium).</p>
       <button class="btn primary block" style="margin-top:12px" id="radio-go" onclick="radioStart()">${ic('play')}Démarrer la radio</button>`
@@ -561,6 +579,12 @@ function drawRadio() {
       <div class="day-label">À suivre · <span class="mono">${(r.ahead || []).length}</span></div>${(r.ahead || []).map(tr).join('') || '<p class="muted small">Je choisis la suite…</p>'}
       ${(r.turns || []).length ? `<div class="info">${ic('shuffle')}<span>Changements de direction : ${r.turns.map(t => esc(t.to)).join(', ')}</span></div>` : ''}
       ${r.streak ? `<p class="small muted">${r.streak} titre passé : encore un et je change de direction.</p>` : ''}
+      <details class="radio-set" ${S.radioSetOpen ? 'open' : ''} ontoggle="S.radioSetOpen=this.open"><summary class="label" style="margin-top:16px;cursor:pointer">Réglages</summary>
+        <div class="label" style="margin:16px 0 8px">Quels titres ?</div>
+        <div class="seg">${RADIO_MIX.map(([k, l]) => `<button class="${r.mix === k ? 'on' : ''}" aria-pressed="${r.mix === k}" onclick="radioSet('mix', '${k}', true)">${l}</button>`).join('')}</div>
+        ${radioSetRows({ ...RADIO_SET_DEFAULTS, ...(r.settings || {}) }, !!r.seed, true)}
+        <p class="small muted" style="margin-top:8px">Les 2-3 titres déjà dans la file Spotify y restent ; la suite suit tes réglages.</p>
+      </details>
       <div class="row" style="margin-top:16px;gap:10px"><a class="btn grow primary" href="https://open.spotify.com/playlist/${r.playlist}" target="_blank" rel="noopener">${ic('play')}Spotify</a><button class="btn grow outline" onclick="radioStop()">Arrêter</button></div>
       <p class="small muted" style="margin-top:12px">Garde l'app ouverte (même en arrière-plan quelques minutes) : c'est elle qui me réveille pour choisir la suite. Arrêter la radio ne coupe pas la musique.</p>`
   }
@@ -576,7 +600,7 @@ function drawRadio() {
 async function radioStart() {
   const go = $('radio-go'); if (go) { go.disabled = true; go.innerHTML = '<span class="spinner"></span>Je lance…' }
   try {
-    S.radio = await api('/api/radio/start', { method: 'POST', body: { context: S.radioCtx || null, seed: S.radioSeed?.id, mix: S.radioMix || 'mix' } })
+    S.radio = await api('/api/radio/start', { method: 'POST', body: { context: S.radioCtx || null, seed: S.radioSeed?.id, mix: S.radioMix || 'mix', settings: { ...RADIO_SET_DEFAULTS, ...(S.radioSet || {}) } } })
     S.radioSeed = null
     radioLoop(); updateRadioPill(); drawRadio()
     if (S.screen === 'today' && !S.inQuestions && !S.genJob) renderToday()

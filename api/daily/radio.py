@@ -39,7 +39,7 @@ from daily import rules as rules_mod
 from daily.edit import skipped_today
 from db import fetchone, fetchall, execute, executemany
 from engine import rules as R
-from engine.compose import compose_day, pick_replacement, _prepare_pool
+from engine.compose import compose_day, pick_replacement, _prepare_pool, _note_bonus
 from engine.data import cached_catalog
 from engine.fit import context_fit, sound_vec, sound_mean, sound_sim
 from engine.params import merged
@@ -62,6 +62,36 @@ RADIO_SCENE_W = 2.4     # la scène cadre la radio (5.22)
 MIXES = {"mine": 0.05, "mix": 0.4, "discover": 0.9}
 FRESH_LOW, FRESH_MAX_FETCH = 3, 40
 NEW_FLOOR = 0.6   # ressemblance sonore minimale d'un titre inconnu au point de départ
+# Réglages (5.29), comme pour une playlist depuis un titre ; modifiables
+# pendant l'écoute, ils valent pour les titres suivants
+SETTINGS = {"scene": ("strict", "near", "open"), "energy": (-1, 0, 1),
+            "vocals": ("any", "vocal", "fewer", "instrumental")}
+DEFAULTS = {"scene": "near", "energy": 0, "vocals": "any"}
+# Scène : seuil d'un inconnu, seuil d'un de tes titres, poids de la scène
+SCENE_CFG = {"strict": (0.5, 0.35, 3.4), "near": (0.3, 0.15, RADIO_SCENE_W), "open": (0.0, 0.0, 0.8)}
+
+
+def clean_settings(raw: dict = None) -> dict:
+    s = dict(DEFAULTS)
+    for k, opts in SETTINGS.items():
+        v = (raw or {}).get(k)
+        if k == "energy":
+            try:
+                v = int(v)
+            except (TypeError, ValueError):
+                v = None
+        if v in opts:
+            s[k] = v
+    return s
+
+
+def _note(st) -> dict:
+    """Les réglages sous la forme qu'utilise le moteur (énergie, voix)."""
+    s = st.get("settings") or DEFAULTS
+    if s["energy"] == 0 and s["vocals"] == "any":
+        return None
+    return {"prefer_families": [], "avoid_families": [], "energy_shift": s["energy"], "calm": s["energy"] < 0,
+            "vocals": None if s["vocals"] == "any" else s["vocals"]}
 _locks = {}
 _locks_guard = threading.Lock()
 
@@ -122,6 +152,7 @@ def public(uid, st=None) -> dict:
         "current": meta.get(st.get("current")), "ahead": [meta[x] for x in st.get("ahead", []) if x in meta],
         "played": len(st.get("played", [])), "skipped": len(st.get("skipped", [])),
         "turns": st.get("turns", []), "idle": st.get("idle", False), "playlist": st.get("playlist"),
+        "settings": st.get("settings") or DEFAULTS,
     })
     return out
 
@@ -203,8 +234,11 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
     def is_new(t):
         lp = t.get("last_proposed_days")
         return not known(t) and not (t.get("plays_n") or 0) and not (lp is not None and lp < 1)
+    cfg = st.get("settings") or DEFAULTS
+    new_th, known_th, scene_w = SCENE_CFG[cfg["scene"]]
+    note = _note(st)
     out = []
-    in_scene_only = True
+    in_scene_only = cfg["scene"] != "open"
     guard = 0
     while len(out) < n and guard < 3 * n + 2:
         guard += 1
@@ -241,10 +275,10 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
             if want_new and s < NEW_FLOOR:
                 continue
             sc = scene.get(tid, 0)
-            if in_scene_only and sc < (0.3 if want_new else 0.15):
+            if in_scene_only and sc < (new_th if want_new else known_th):
                 continue  # hors de la scène : seulement s'il ne reste rien
             u = (3.0 * s + 0.8 * fam + 0.35 * t["_base"] + (0.3 * fit if ctx else 0)
-                 + RADIO_SCENE_W * (sc - 0.4)
+                 + scene_w * (sc - 0.4) + (2.2 * _note_bonus(t, note) if note else 0)
                  - (R.penalty(t, ctx, rules) if ctx else 0)
                  - (1.5 + drift) * max(0.0, rep - 0.75) + rng.gauss(0, 0.05))
             best.append((u, tid))
@@ -335,8 +369,9 @@ def _slot(uid, sp) -> str:
     return pl["id"]
 
 
-def start(uid: str, context: str, seed_track: str = None, sp=None, mix: str = "mix") -> dict:
+def start(uid: str, context: str, seed_track: str = None, sp=None, mix: str = "mix", settings: dict = None) -> dict:
     context = context or None
+    settings = clean_settings(settings)
     mix = mix if mix in MIXES else "mix"
     if context and context not in CONTEXTS:
         raise RadioError("Contexte inconnu")
@@ -353,7 +388,7 @@ def start(uid: str, context: str, seed_track: str = None, sp=None, mix: str = "m
         if seed and seed.get("f"):
             # À partir d'un titre : lui d'abord, puis ceux qui sonnent comme lui
             st0 = {"seed": seed["id"], "context": context, "current": seed["id"], "played": [], "ahead": [],
-                   "reserve": [], "skipped": [], "mix": mix}
+                   "reserve": [], "skipped": [], "mix": mix, "settings": settings, "energy_shift": settings["energy"]}
             first = [seed["id"]] + _pick_similar(uid, st0, catalog, params, START_TRACKS - 1)
             theme = seed["f"].get("family") or "pop"
         else:
@@ -365,7 +400,8 @@ def start(uid: str, context: str, seed_track: str = None, sp=None, mix: str = "m
             if not plan["tracks"]:
                 raise RadioError("Aucun titre ne convient à ce moment pour l'instant.")
             first, theme = plan["tracks"][:START_TRACKS], plan["theme"]
-        st = {"on": True, "context": context, "theme": theme, "energy_shift": 0, "discovery": MIXES[mix],
+        st = {"on": True, "context": context, "theme": theme, "energy_shift": settings["energy"],
+              "settings": settings, "discovery": MIXES[mix],
               "mix": mix, "fresh": [], "fresh_all": [], "fresh_meta": {}, "fresh_fetches": 0,
               "seed": seed["id"] if seed and seed.get("f") else None, "seed_label": seed["name"] if seed else None,
               "drift": 0,
@@ -387,6 +423,26 @@ def start(uid: str, context: str, seed_track: str = None, sp=None, mix: str = "m
         # La file passe avant la suite de la playlist : 3 titres d'avance
         _queue(uid, st, sp, _pick(uid, st, catalog, params, LEAD_MAX), day)
         _maybe_fetch_fresh(uid, st, sp)
+        _save(uid, st)
+    return public(uid, st)
+
+
+def update_settings(uid: str, raw: dict) -> dict:
+    """Changer les réglages pendant l'écoute : valent dès les titres suivants
+    (les 2-3 déjà dans la file Spotify y restent : on ne peut pas les retirer)."""
+    with _lock(uid):
+        st = _state(uid)
+        if not st.get("on"):
+            raise RadioError("La radio n'est pas allumée")
+        cur = st.get("settings") or DEFAULTS
+        new = clean_settings({**cur, **(raw or {})})
+        mix = (raw or {}).get("mix")
+        if mix in MIXES and mix != st.get("mix"):
+            st["mix"], st["discovery"] = mix, MIXES[mix]
+            st["fresh"] = []
+        if new["energy"] != cur.get("energy"):
+            st["energy_shift"] = new["energy"]
+        st["settings"] = new
         _save(uid, st)
     return public(uid, st)
 
