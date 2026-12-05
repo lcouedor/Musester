@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.32.0'
+const VERSION = '5.33.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -1222,7 +1222,7 @@ function drawTrack(keepScroll = true) {
   }
   openSheet(`${S.sheetBack ? `<button class="back-pill" onclick="dismissSheet()">${ic('back')}La playlist</button>` : ''}
     <div class="th">${t.cover ? `<img class="cover" src="${esc(t.cover)}" alt="">` : `<div class="cover">${ic('note')}</div>`}
-      <div class="grow"><h1>${esc(t.name)}</h1><div class="by"><b>${esc(t.artists.join(', '))}</b>${t.album ? ' · ' + esc(t.album) : ''}</div><div class="origin">${origin}</div></div></div>
+      <div class="grow"><h1>${esc(t.name)}</h1><div class="by"><b>${esc(t.artists.join(', '))}</b>${t.album ? ' · ' + esc(t.album) : ''}</div><div class="origin">${origin}</div>${t.others_reviewed ? `<div class="others">${ic('badge')}Déjà vérifiée par ${t.others_reviewed > 1 ? t.others_reviewed + ' autres personnes' : 'une autre personne'}</div>` : ''}</div></div>
     <div class="t-actions">
       <a class="btn spotify" href="https://open.spotify.com/track/${id}" target="_blank" rel="noopener">${ic('play')}Écouter sur Spotify</a>
       ${t.liked || t.discovery ? `<button class="btn round outline ${t.reviewed ? 'on' : ''}" onclick="setReviewed('${id}',${!t.reviewed})" aria-pressed="${!!t.reviewed}" aria-label="${t.reviewed ? 'Fiche vérifiée (retirer)' : 'Marquer la fiche comme vérifiée'}">${ic('badge')}</button>` : ''}
@@ -1443,9 +1443,9 @@ async function browse(reset) {
 
 // Pas d'icône à droite : le statut s'écrit en couleur dans la sous-ligne (s'il
 // n'est pas « Normal »), suivi de « vérifiée »
-const statusText = (st, reviewed) => `${st && st !== 'normal' ? ` · <span class="st st-${st}">${STATUS_WORD[st]}</span>` : ''}${reviewed ? ' · <span class="vf">vérifiée</span>' : ''}`
+const statusText = (st, reviewed, others) => `${st && st !== 'normal' ? ` · <span class="st st-${st}">${STATUS_WORD[st]}</span>` : ''}${reviewed ? ' · <span class="vf">vérifiée</span>' : ''}${others && !reviewed ? ' · <span class="vo">vérifiée par d\'autres</span>' : ''}`
 const libTrackRow = (i) => `<div class="track" onclick="showTrack('${i.id}')">${cover(i.cover)}
-  <div class="grow"><div class="tt">${esc(i.name)}</div><div class="ta">${esc(i.sub)}${statusText(i.status, i.reviewed)}</div></div></div>`
+  <div class="grow"><div class="tt">${esc(i.name)}</div><div class="ta">${esc(i.sub)}${statusText(i.status, i.reviewed, i.others)}</div></div></div>`
 
 function drawLibList() {
   const box = $('lib-list')

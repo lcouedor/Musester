@@ -877,3 +877,14 @@ def test_cleanup_removes_only_dated_and_orphan_data(env):
 def test_stats_endpoint(client):
     r = client.get("/api/stats?days=180").get_json()["data"]
     assert r["days"] == 180 and {"top_tracks", "top_artists", "discovered_tracks", "liked_thanks"} <= set(r)
+
+
+def test_track_reviewed_by_others_is_shown(client):
+    from db import execute
+    t = client.get("/api/track/score1").get_json()["data"]
+    assert t["others_reviewed"] == 0
+    execute("INSERT INTO track_reviews (user_id, track_id, reviewed_at) VALUES ('someone-else', 'score1', '2026-01-01')")
+    t = client.get("/api/track/score1").get_json()["data"]
+    assert t["others_reviewed"] == 1
+    items = client.get("/api/browse?kind=track&q=score").get_json()["data"]["items"]
+    assert any(i["id"] == "score1" and i["others"] for i in items)

@@ -491,6 +491,12 @@ def track_detail(uid, tid):
                             "human": ("ctx:" + c) in (out["features"] or {})}
                            for c, r in ex["contexts"].items() if c not in CONTEXT_MERGE]
         out["reviewed"] = bool(t.get("reviewed"))
+        # Fiche déjà vérifiée ou corrigée par d'autres personnes (chacun garde ses corrections)
+        others = fetchone("""SELECT COUNT(DISTINCT user_id) AS n FROM (
+                                 SELECT user_id FROM track_reviews WHERE track_id = ? AND user_id <> ?
+                                 UNION SELECT user_id FROM feature_overrides
+                                 WHERE track_id = ? AND user_id <> ? AND source = 'human') x""", (tid, uid, tid, uid))
+        out["others_reviewed"] = others["n"] if others else 0
         from engine.signals import PHASE_FR, MOMENT_FR
         out["listening"] = {"phase": PHASE_FR.get(t.get("phase") or "", ""), "loops": t.get("loops", 0),
                             "musester": t.get("musester_plays", 0), "skips_21d": t.get("skips_21d", 0),
@@ -856,6 +862,9 @@ def browse(uid):
     by_artist, by_album = request.args.get("artist"), request.args.get("album")
     if kind == "track":
         reviewed = {r["track_id"] for r in fetchall("SELECT track_id FROM track_reviews WHERE user_id = ?", (uid,))}
+        others = {r["track_id"] for r in fetchall("""SELECT track_id FROM track_reviews WHERE user_id <> ?
+                                                     UNION SELECT track_id FROM feature_overrides
+                                                     WHERE user_id <> ? AND source = 'human'""", (uid, uid))}
         items = []
         for r in rows:
             names = jloads(r["artist_names"], [])
@@ -869,7 +878,8 @@ def browse(uid):
             if (filt == "reviewed" and not rv) or (filt == "todo" and rv):
                 continue
             items.append({"id": r["id"], "name": r["name"], "sub": ", ".join(names), "cover": r["cover_url"],
-                          "status": prios.get(("track", r["id"]), "normal"), "reviewed": rv})
+                          "status": prios.get(("track", r["id"]), "normal"), "reviewed": rv,
+                          "others": r["id"] in others})
     elif kind == "album":
         agg = {}
         for r in rows:
