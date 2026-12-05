@@ -51,6 +51,10 @@ class FakeSpotify:
 def env(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "SQLITE_PATH", str(tmp_path / "t.db"))
     if db.DATABASE_URL:  # exécution contre un Postgres de test jetable
+        # Garde-fou : jamais sur une base qui n'est pas explicitement de test
+        # (un DATABASE_URL de prod resté dans le shell l'a effacée le 05/12/2026)
+        if os.getenv("MUSESTER_TEST_PG") != "1":
+            pytest.exit("DATABASE_URL défini : tests refusés (MUSESTER_TEST_PG=1 pour un Postgres jetable)", 2)
         with db.db_conn() as c:
             c.execute("DROP SCHEMA public CASCADE")
             c.execute("CREATE SCHEMA public")

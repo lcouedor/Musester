@@ -31,7 +31,18 @@ def _recent_seeds(user_id: str, day: str) -> set:
     return out
 
 
-def suggest(user_id: str, day: str, n: int = 9, exclude=(), keep=(), round_: int = 0) -> list:
+def _shown_before(user_id: str, day: str) -> set:
+    """Titres proposés les deux matins d'avant (5.34) : 5 sur 9 revenaient
+    chaque jour, seuls les titres déjà cochés étaient écartés."""
+    from datetime import date, timedelta
+    out = set()
+    for k in (1, 2):
+        d = (date.fromisoformat(day) - timedelta(days=k)).isoformat()
+        out |= {x["id"] for x in suggest(user_id, d, _rotate=False)}
+    return out
+
+
+def suggest(user_id: str, day: str, n: int = 9, exclude=(), keep=(), round_: int = 0, _rotate: bool = True) -> list:
     """exclude : titres déjà montrés (renouvellement) ; keep : titres déjà
     cochés, pris en compte pour la diversité mais pas renvoyés."""
     params = merged(settings_get(user_id).get("engine"))
@@ -39,6 +50,7 @@ def suggest(user_id: str, day: str, n: int = 9, exclude=(), keep=(), round_: int
     tracks, prios = catalog["tracks"], catalog["priorities"]
     wave_w = catalog["wave_weight"]
     recent = _recent_seeds(user_id, day)
+    shown = _shown_before(user_id, day) if _rotate and not round_ else set()
     rng = random.Random(f"{user_id}-{day}-seeds-{round_}")
     exclude, keep = set(exclude), [k for k in keep if k in tracks]
     # (repli : bibliothèque pas encore analysée → tous les titres)
@@ -61,6 +73,7 @@ def suggest(user_id: str, day: str, n: int = 9, exclude=(), keep=(), round_: int
              + 0.4 * max(0.0, t.get("momentum", 0))
              + {"must": 0.5, "favorite": 0.4}.get(status, 0)
              - 0.8 * t.get("fatigue", 0)
+             - (1.2 if t["id"] in shown else 0)
              + rng.uniform(0, 1.1))
         cands.append((s, t))
     cands.sort(key=lambda x: -x[0])

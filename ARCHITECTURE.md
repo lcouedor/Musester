@@ -87,7 +87,14 @@ Le schéma est créé au démarrage (`schema.py`) ; une colonne ajoutée plus ta
 
 Poids : écrasant pour une playlist depuis un titre (`SCENE_MODES` stricte / proche / ouverte / tous styles — le genre ne compte plus, ce que tu demandes prime), modéré pour les playlists du matin. En stricte et proche, un titre hors scène n'entre pas ; si la scène ne suffit pas à tenir la durée, on élargit d'abord à la scène voisine (`SCENE_CUT_NEAR`, découvertes bienvenues) avant de raccourcir, avec un plancher de 15 titres.
 
-**Score d'un titre** (poids dans `params.py`) : affinité (écoutes, tops, artiste), vague de likes, statut, fraîcheur, répétition récente, fatigue, momentum, retour en grâce, préférences horaires, compatibilité au son de départ, message de la playlist (genres voulus ou refusés, underground / connu, planant, calme, voix ; les mots clés « doux », « planant », « sans paroles », « peu connus »… valent toujours la même chose quoi qu'en pense l'IA, « sans paroles » seulement s'il est écrit, et pour cette playlist seulement), scène, duels passés, règles, et un peu de bruit (plus fort quand peu de titres collent). « Refaire » (une playlist du jour repartant des mêmes titres, ou une de Mes playlists) fait nettement reculer les titres de la version précédente (`redo`) : elle ne revient identique que si la scène n'a vraiment rien d'autre.
+**Score d'un titre** (poids dans `params.py`) : affinité (écoutes, tops, artiste), vague de likes, statut, fraîcheur, répétition récente, fatigue, momentum, retour en grâce, préférences horaires, compatibilité au son de départ, message de la playlist (genres voulus ou refusés, underground / connu, planant, calme, voix ; les mots clés « doux », « planant », « sans paroles », « peu connus »… valent toujours la même chose quoi qu'en pense l'IA, « sans paroles » seulement s'il est écrit, et pour cette playlist seulement), scène, duels passés, règles, et un peu de bruit (plus fort quand peu de titres collent). « Refaire » (une playlist du jour repartant des mêmes titres, ou une de Mes playlists) fait nettement reculer les titres des deux versions précédentes (`redo`, `explain.earlier`), et prévient quand plus de 60 % reviennent faute d'autres titres. Depuis 5.34 :
+- Les réponses du matin (énergie, texte libre) passent par la même demande que le message d'une playlist (`plan_note`).
+- L'énergie demandée se mesure à partir du titre de départ (`seed_energy`).
+- Humeurs (`moods`), ambiance (`vibe`) et « pour danser » (`dance`) choisissent les titres. Les négations sont lues (« pas trop doux »).
+- Une demande explicite (sans paroles, notoriété, énergie, danse) écarte les titres qui la contredisent dès qu'il en reste assez, sinon un avertissement le dit.
+- La scène compte les titres qui répondent à la demande avant d'élargir.
+- Courbe d'énergie en arche pour danser, descendante pour une demande douce.
+- Le matin, deux titres à plus d'un cran d'énergie d'écart ne partagent pas une playlist.
 
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
@@ -156,7 +163,7 @@ Au rythme de l'exploration (100 à 170 nouveaux titres par jour), 2 à 4 $ par m
 | Sujet | Défaut | Où |
 |---|---|---|
 | Playlists du matin | 4 au plus, 5 emplacements | `max_playlists`, `slots` |
-| Longueur | 45 min et 30 titres minimum (dans la limite de 1,6 × la durée) ; plancher 15 | `min_minutes`, `min_tracks` |
+| Longueur | La durée demandée est l'objectif (plus de nombre minimal de titres) ; plancher de 15 titres au plus, proportionnel à la durée, seulement si trop peu de titres collent ; avertissement sous 90 % de la durée | `min_minutes`, `min_tracks_floor` |
 | Mes playlists | 90 min, scène proche, découverte équilibrée | `daily/from_track.py` |
 | Plafond par artiste | 3 par heure | `artist.per_hour` |
 | Vagues de likes | trou 3 j, étendue 21 j, demi-vie 45 j | `waves` |

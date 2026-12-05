@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.33.0'
+const VERSION = '5.34.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -1677,7 +1677,10 @@ function showMineJob() {
 }
 
 function openCreate(seed = null, sid = null, settings = null) {
-  S.create = { seed, sid, settings: { ...MINE_DEFAULTS, ...(settings || {}) }, results: [] }
+  // Nouvelle playlist : on repart des derniers réglages choisis (sauf le message)
+  let last = {}
+  if (!sid && !settings) { try { last = JSON.parse(localStorage.getItem('mineLast') || '{}') } catch {} }
+  S.create = { seed, sid, settings: { ...MINE_DEFAULTS, ...last, note: '', ...(settings || {}) }, results: [] }
   drawCreate()
 }
 
@@ -1747,7 +1750,7 @@ async function submitCreate() {
   try {
     const { job_id } = c.sid
       ? await api(`/api/mine/${c.sid}`, { method: 'POST', body: { settings: c.settings } })
-      : await api('/api/mine', { method: 'POST', body: { id: c.seed.id, settings: c.settings } })
+      : await api('/api/mine', { method: 'POST', body: { id: c.seed.id, settings: (() => { try { const { note, ...keep } = c.settings; localStorage.setItem('mineLast', JSON.stringify(keep)) } catch {} return c.settings })() } })
     jid = job_id
     S.mineJobs = { ...(S.mineJobs || {}), [job_id]: { message: "C'est parti…" } }
     showMineJob()

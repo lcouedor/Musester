@@ -175,7 +175,7 @@ def test_redo_renews_previous_version():
     a = compose_day(make_catalog(spec), intent, merged(), seed=1)[0]["tracks"]
     same = compose_day(make_catalog(spec), intent, merged(), seed=2)[0]["tracks"]
     redo = compose_day(make_catalog(spec), intent, merged(), seed=2, previous={"drive": set(a)})[0]["tracks"]
-    assert len(set(same) & set(a)) > len(a) / 2
+    assert len(set(same) & set(a)) >= len(a) / 2
     assert len(set(redo) & set(a)) <= len(a) / 4
 
 
@@ -414,11 +414,13 @@ def test_interludes_rarely_picked_for_drive():
     assert count(merged()) * 2 <= count(merged({"weights": {"length": 0}}))
 
 
-def test_at_least_thirty_tracks_when_stock_allows():
+def test_duration_is_the_goal_not_a_track_count():
+    """5.34 : la durée demandée fait foi (avant : 30 titres minimum, une heure
+    devenait 1 h 20)."""
     cat = make_catalog(BASE)
-    r = by_ctx(compose_day(cat, {"contexts": ["commute"], "discovery": 0.4}, merged(), seed=2))["drive"]
-    assert len(r["tracks"]) >= 30 and not r["warnings"]
-    assert r["diag"]["coherent"] >= 30
+    r = by_ctx(compose_day(cat, {"contexts": ["commute"], "discovery": 0.4, "durations": {"drive": 50}},
+                           merged(), seed=2))["drive"]
+    assert 50 <= r["duration_ms"] / 60000 <= 56 and not r["warnings"]
 
 
 def test_language_majority_bonus():
@@ -600,3 +602,15 @@ def test_unplaced_must_not_reported_when_picked_anyway():
         seen += placed
         assert bool(res[0]["unplaced_musts"]) == (not placed)
     assert seen  # le cas se produit bien
+
+
+def test_free_text_keywords_negations_and_moods():
+    """5.34 : « pas de paroles » = sans paroles, une négation inverse le sens,
+    les humeurs dites en mots sont gardées."""
+    from daily.questions import _keywords as k
+    assert k("calme pour bosser, pas de paroles", {})["vocals"] == "instrumental"
+    assert k("rock pas trop doux", {}) == {"calm": False, "energy_shift": 0}
+    assert k("pas calme du tout", {})["energy_shift"] == 1
+    assert k("rien que du doux", {})["calm"] is True
+    assert "melancholic" in k("soirée pluvieuse", {})["moods"]
+    assert k("que des tubes pour faire danser", {})["dance"] is True

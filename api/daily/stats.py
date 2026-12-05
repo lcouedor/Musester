@@ -72,7 +72,7 @@ def compute(user_id: str, days: int) -> dict:
             first_prop[r["track_id"]] = r["proposed_at"]
             first_cat[r["track_id"]] = r["category"]
     liked_at = {r["track_id"]: r["added_at"] for r in fetchall(
-        "SELECT track_id, added_at FROM library WHERE user_id = ?", (user_id,))}
+        "SELECT track_id, added_at FROM library WHERE user_id = ? AND removed_at IS NULL", (user_id,))}
 
     def unknown_when_proposed(tid):
         fp = first_prop.get(tid)

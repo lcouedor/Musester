@@ -15,7 +15,7 @@ from datetime import date
 
 import config
 from db import fetchall, fetchone, execute
-from engine.vocab import BASE_CONTEXTS, VIBES, DISCOVERY_LEVELS, UNIVERSES, FAMILY_FR
+from engine.vocab import BASE_CONTEXTS, VIBES, DISCOVERY_LEVELS, UNIVERSES, FAMILY_FR, MOODS
 from services import llm
 from util import jloads, jdumps
 
@@ -25,7 +25,7 @@ WEEKDAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanc
 
 DIMENSIONS = {
     "discovery": {"multi": False, "options": {
-        "comfort": "Valeurs sûres", "balanced": "Un peu des deux",
+        "comfort": "Mes titres", "balanced": "Un peu des deux",
         "explore": "Envie de nouveautés", "adventure": "Surprends-moi"}},
     "energy": {"multi": False, "options": {"low": "Plutôt calme", "normal": "Normale", "high": "Pleine forme"}},
     "time": {"multi": False, "options": {"short": "Moins d'une heure", "medium": "1 à 2 h",
@@ -192,6 +192,8 @@ _FT_SCHEMA = {
         "avoid_families": {"type": "array", "items": {"type": "string", "enum": list(FAMILY_FR)}},
         "popularity": {"type": "string", "enum": ["any", "underground", "known"]},
         "texture": {"type": "string", "enum": ["any", "ambient"]},
+        "moods": {"type": "array", "items": {"type": "string", "enum": MOODS}},
+        "dance": {"type": "boolean"},
         "moments": {"type": "array", "items": {
             "type": "object",
             "properties": {
@@ -208,53 +210,109 @@ _FT_SCHEMA = {
     },
     "required": ["vibe", "discovery", "prefer_universes",
                  "avoid_universes", "energy_shift", "durations", "vocals", "calm", "prefer_families",
-                 "avoid_families", "popularity", "texture", "moments", "summary"],
+                 "avoid_families", "popularity", "texture", "moods", "dance", "moments", "summary"],
     "additionalProperties": False,
 }
 
 _FT_SYSTEM = """Traduis la demande libre d'un utilisateur (en français) en ajustements structurés pour un générateur de playlists. Contextes: """ + \
     ", ".join(f"{k}={v['desc']}" for k, v in BASE_CONTEXTS.items()) + \
     ". Univers: " + ", ".join(f"{k}={v}" for k, v in UNIVERSES.items()) + \
-    """. vibe='auto' si rien n'est dit sur l'ambiance. vocals : 'instrumental' si la musique doit rester sans paroles (concentration, lecture…), 'fewer' si peu de chant gênerait moins (en fond pendant une partie, une discussion…), 'vocal' si on veut chanter, 'any' sinon. calm : true seulement si le moment demande une musique douce et sans agressivité (s'endormir, lire, dîner calme…). energy_shift : -1 si le moment appelle plus calme, +1 si plus d'énergie, 0 sinon. moments : seulement si la demande décrit PLUSIEURS moments d'écoute distincts dans la journée (ex. « focus la journée et sport le soir » → 2 éléments) ; un élément par moment, avec label (2 à 4 mots, français, ex. « Sport du soir »), context (situation la plus proche), ses propres energy_shift / vocals / calm, minutes (0 si non précisé). Liste vide s'il n'y a qu'un moment ou aucun : les champs globaux suffisent alors. prefer_families / avoid_families : genres précis demandés ou refusés (« rock doux » → rock, pop rock), vides sinon. popularity : 'underground' si on demande des artistes peu connus / confidentiels / pas mainstream, 'known' si on veut des titres connus / des classiques, 'any' sinon. texture : 'ambient' si on demande une musique d'ambiance, planante, atmosphérique, en nappes, pour le fond, 'any' sinon. N'invente rien qui n'est pas demandé. durations seulement si une durée est explicitement mentionnée. summary: reformulation en 8 mots max."""
+    """. vibe='auto' si rien n'est dit sur l'ambiance. vocals : 'instrumental' si la musique doit rester sans paroles (concentration, lecture…), 'fewer' si peu de chant gênerait moins (en fond pendant une partie, une discussion…), 'vocal' si on veut chanter, 'any' sinon. calm : true seulement si le moment demande une musique douce et sans agressivité (s'endormir, lire, dîner calme…). energy_shift : -1 si le moment appelle plus calme, +1 si plus d'énergie, 0 sinon. moments : seulement si la demande décrit PLUSIEURS moments d'écoute distincts dans la journée (ex. « focus la journée et sport le soir » → 2 éléments) ; un élément par moment, avec label (2 à 4 mots, français, ex. « Sport du soir »), context (situation la plus proche), ses propres energy_shift / vocals / calm, minutes (0 si non précisé). Liste vide s'il n'y a qu'un moment ou aucun : les champs globaux suffisent alors. prefer_families / avoid_families : genres précis demandés ou refusés (« rock doux » → rock, pop rock), vides sinon. popularity : 'underground' si on demande des artistes peu connus / confidentiels / pas mainstream, 'known' si on veut des titres connus / des classiques, 'any' sinon. moods : 0 à 3 humeurs demandées (« mélancolique », « soirée pluvieuse » → melancholic, introspective), vide si aucune. dance : true seulement si on veut danser ou faire danser. texture : 'ambient' si on demande une musique d'ambiance, planante, atmosphérique, en nappes, pour le fond, 'any' sinon. N'invente rien qui n'est pas demandé. durations seulement si une durée est explicitement mentionnée. summary: reformulation en 8 mots max."""
 
 
 _KW = {
-    "calm": r"\b(doux|douce|calmes?|tranquilles?|apais\w*|pos[ée]e?s?|relax\w*|s'endormir|dormir|zen)\b",
+    "calm": r"\b(doux|douce|calmes?|tranquilles?|apais\w*|pos[ée]e?s?|relax\w*|s'endormir|dormir|zen|chill)\b",
     "ambient": r"\b(planant\w*|ambiant\w*|d'ambiance|atmosph[ée]riques?|nappes?|en fond|fond sonore|aérien\w*)\b",
-    "instrumental": r"(sans paroles?|sans voix|sans chant|instrumenta\w*)",
-    "fewer": r"(peu de (chant|voix|paroles?)|voix discrètes?|pas trop de (chant|voix|paroles?))",
+    "instrumental": r"(sans (aucune? )?(paroles?|voix|chant|chanteur\w*)|pas de (paroles?|voix|chant)|aucune? (paroles?|voix|chant)|"
+                    r"instrumenta\w*|zéro (paroles?|voix|chant))",
+    "fewer": r"(peu de (chant|voix|paroles?)|voix discrètes?|pas trop de (chant|voix|paroles?)|un peu de (chant|voix))",
     "vocal": r"(\bchant[ée]e?s?\b|avec (des )?(paroles?|voix)|à texte|à chanter|paroles qui)",
-    "energy": r"\b(énergiques?|p[êe]chus?|intenses?|patate|qui bouge|ça bouge|nerveu\w*)\b",
-    "underground": r"(underground|(pas|peu) (trop |très |si )?connus?|confidentiel\w*|pas mainstream|méconnus?|obscurs?)",
-    "known": r"\b(connus|classiques|tubes|hits|mainstream)\b",
+    "energy": r"\b(énergiques?|p[êe]chus?|intenses?|patate|qui bouge|ça bouge|nerveu\w*|bourrin\w*|à fond|qui envoie)\b",
+    "dance": r"\b(dans(e|er|ant|ante|ants|antes|able)|danse|dancefloor|club|faire danser|bouger)\b",
+    "underground": r"(underground|(pas|peu) (trop |très |si )?connus?|confidentiel\w*|pas mainstream|méconnus?|obscurs?|pépites?)",
+    "known": r"\b(connus|classiques|tubes|hits|mainstream|incontournables)\b",
 }
+# Humeurs dites en mots → humeurs des fiches (5.34) : « mélancolique »,
+# « soirée pluvieuse »… choisissent vraiment des titres de cette humeur
+_MOOD_KW = [
+    (r"\b(mélancoli\w*|triste\w*|tristesse|spleen|cafard|pluvieu\w*|pluie|grisaille|automne)\b",
+     ["melancholic", "introspective", "nostalgic"]),
+    (r"\b(nostalgi\w*|souvenirs?)\b", ["nostalgic", "melancholic"]),
+    (r"\b(rêveu\w*|rêve\w*|onirique\w*|cotonneu\w*)\b", ["dreamy", "peaceful"]),
+    (r"\b(sombres?|noirs?|dark|glauques?|inquiétant\w*)\b", ["dark", "tense", "mysterious"]),
+    (r"\b(joyeu\w*|heureu\w*|positi\w*|ensoleill\w*|soleil|été|lumineu\w*|feel ?good|bonne humeur)\b",
+     ["uplifting", "playful", "warm"]),
+    (r"\b(épiques?|grandioses?|puissant\w*|héroïques?)\b", ["epic", "triumphant"]),
+    (r"\b(romanti\w*|amoureu\w*|love|tendres?|câlin\w*)\b", ["romantic", "warm"]),
+    (r"\b(fête|festi\w*|party|apéro)\b", ["festive", "euphoric", "groovy"]),
+    (r"\b(groov\w*|funky|funk)\b", ["groovy"]),
+    (r"\b(rageu\w*|colère|vénère|énervé\w*|agressi\w*)\b", ["aggressive"]),
+    (r"\b(introspecti\w*|pensi\w*|réfléchi\w*|contemplati\w*)\b", ["introspective", "dreamy"]),
+]
+_NEG = re.compile(r"\b(pas|rien|jamais|sans|aucun\w*|ni)\b(\s+[\w']+){0,2}\s*$")
+
+
+def _find(rx: str, t: str) -> tuple:
+    """→ (dit, nié) : « calme » / « pas calme du tout », « rien de doux »,
+    « pas trop doux ». « Rien que du doux » n'est pas une négation."""
+    pos = neg = False
+    for m in re.finditer(rx, t):
+        before = t[max(0, m.start() - 25):m.start()]
+        if _NEG.search(before) and not re.search(r"\b(pas|rien)\s+(que|qu')", before):
+            neg = True
+        else:
+            pos = True
+    return pos, neg
+
+
+def _hit(rx: str, t: str) -> bool:
+    return _find(rx, t)[0]
 
 
 def _keywords(text: str, out: dict) -> dict:
     """Les mots clés d'un message valent toujours la même chose, quoi qu'en
     pense l'IA (5.25) : « doux » = calme, « planant » = ambiance, « sans
-    paroles » seulement si c'est écrit. Pour la playlist (ou la journée)
-    concernée uniquement, jamais une règle permanente."""
-    t = (text or "").lower()
+    paroles » seulement si c'est écrit. Une négation inverse le sens (5.34) :
+    « pas calme du tout » = de l'énergie, « rock pas trop doux » = ni doux ni
+    bourrin. Pour la playlist (ou la journée) concernée uniquement, jamais une
+    règle permanente."""
+    t = (text or "").lower().replace("’", "'")
     out = dict(out or {})
-    has = {k: bool(re.search(rx, t)) for k, rx in _KW.items()}
-    if has["calm"]:
-        out["calm"] = True
-        out["energy_shift"] = -1
-    elif has["energy"]:
+    # Les expressions de voix contiennent déjà leur négation (« pas de paroles »)
+    has = {k: bool(re.search(rx, t)) for k, rx in _KW.items() if k in ("instrumental", "fewer", "vocal", "underground")}
+    calm, calm_neg = _find(_KW["calm"], t)
+    energy, energy_neg = _find(_KW["energy"], t)
+    has["ambient"], has["dance"], has["known"] = _hit(_KW["ambient"], t), _hit(_KW["dance"], t), _hit(_KW["known"], t)
+    if calm:
+        out["calm"], out["energy_shift"] = True, -1
+    elif energy:
+        out["calm"], out["energy_shift"] = False, 1
+    elif calm_neg:
+        # « pas calme » = de l'énergie ; « pas trop doux » = juste pas mou
         out["calm"] = False
-        out["energy_shift"] = 1
+        out["energy_shift"] = 0 if re.search(r"pas (trop|très|si)\b", t) else 1
+    elif energy_neg:
+        out["calm"] = False
+        out["energy_shift"] = -1
     if has["ambient"]:
         out["texture"] = "ambient"
-    if has["fewer"]:
-        out["vocals"] = "fewer"
-    elif has["instrumental"]:
+    if has["instrumental"]:
         out["vocals"] = "instrumental"
+    elif has["fewer"]:
+        out["vocals"] = "fewer"
     elif has["vocal"]:
         out["vocals"] = "vocal"
     elif out.get("vocals") == "instrumental":
         # Pas écrit : un peu de chant ne gêne pas (« en fond pour bosser »)
         out["vocals"] = "fewer"
+    if has["dance"]:
+        out["dance"] = True
+    moods = list(out.get("moods") or [])
+    for rx, ms in _MOOD_KW:
+        if _hit(rx, t):
+            moods += ms
+    if moods:
+        out["moods"] = list(dict.fromkeys(m for m in moods if m in MOODS))[:4]
     if has["underground"] and "pas underground" not in t:
         out["popularity"] = "underground"
     elif has["known"]:

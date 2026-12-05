@@ -38,6 +38,12 @@ from util import jdumps, jloads, now_iso, settings_get
 
 logger = logging.getLogger(__name__)
 
+MOOD_FR = {"epic": "épique", "melancholic": "mélancolique", "euphoric": "euphorique", "nostalgic": "nostalgique",
+           "aggressive": "rageuse", "peaceful": "paisible", "romantic": "romantique", "dreamy": "rêveuse",
+           "dark": "sombre", "uplifting": "lumineuse", "playful": "enjouée", "tense": "tendue", "groovy": "groovy",
+           "triumphant": "triomphante", "introspective": "introspective", "festive": "festive", "warm": "chaleureuse",
+           "mysterious": "mystérieuse"}
+
 DEFAULTS = {"minutes": 90, "scene": "near", "discovery": "balanced", "popularity": "any",
             "energy": 0, "vocals": "any", "note": ""}
 CHOICES = {"scene": ("strict", "near", "open", "any"), "discovery": ("comfort", "balanced", "explore"),
@@ -162,7 +168,8 @@ def note_of(s: dict) -> dict:
             "prefer_families": [f for f in nt.get("prefer_families") or [] if f in FAMILY_FR],
             "avoid_families": [f for f in nt.get("avoid_families") or [] if f in FAMILY_FR],
             "prefer_universes": nt.get("prefer_universes") or [],
-            "popularity": nt.get("popularity") or "any", "texture": nt.get("texture") or "any"}
+            "popularity": nt.get("popularity") or "any", "texture": nt.get("texture") or "any",
+            "vibe": nt.get("vibe") or "auto", "moods": nt.get("moods") or [], "dance": bool(nt.get("dance"))}
 
 
 def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=None, rnd=None, previous=None,
@@ -170,8 +177,8 @@ def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=Non
     """→ (plan, intent public, settings) sans rien écrire."""
     params = params or merged(settings_get(user_id).get("engine"))
     catalog = catalog or load_catalog(user_id, params)
-    # La durée que tu demandes fait foi (sinon : 30 titres minimum, toujours)
-    params = {**params, "min_tracks": 15, "min_minutes": min(params["min_minutes"], settings["minutes"])}
+    # La durée que tu demandes fait foi
+    params = {**params, "min_minutes": min(params["min_minutes"], settings["minutes"])}
     t = catalog["tracks"].get(tid)
     if not t or not t.get("f"):
         raise ValueError("Ce titre n'est pas encore classé : réessaie dans un instant")
@@ -230,6 +237,14 @@ def understood(intent_public: dict, settings: dict) -> list:
         out.append("doux")
     elif (note.get("energy_shift") or 0) > 0:
         out.append("plus d'énergie")
+    if note.get("dance"):
+        out.append("pour danser")
+    from engine.vocab import VIBES
+    if note.get("vibe") not in (None, "auto") and note["vibe"] in VIBES:
+        out.append(VIBES[note["vibe"]].lower())
+    moods = [MOOD_FR[m] for m in note.get("moods") or [] if m in MOOD_FR]
+    if moods:
+        out.append("humeur " + ", ".join(dict.fromkeys(moods)))
     if note.get("vocals") == "instrumental":
         out.append("sans paroles")
     elif note.get("vocals") == "fewer":
@@ -238,8 +253,8 @@ def understood(intent_public: dict, settings: dict) -> list:
         out.append("chanté")
     out.append({"strict": "la scène du titre", "near": "sa scène et ses voisines", "open": "le son avant tout",
                 "any": "tous styles"}[settings["scene"]])
-    out.append({"comfort": "surtout tes titres", "balanced": "tes titres et des découvertes",
-                "explore": "beaucoup de découvertes"}[settings["discovery"]])
+    out.append({"comfort": "mes titres", "balanced": "un peu des deux",
+                "explore": "découvertes"}[settings["discovery"]])
     return out
 
 
@@ -279,7 +294,10 @@ def refresh(job, user_id: str, sid: str, raw_settings: dict = None) -> dict:
     job.update("Composition autour du titre…", force=True)
     # « Pas ici » : retirés de cette playlist, ils n'y reviennent pas
     removed = (jloads(row["explain"], {}) or {}).get("removed") or []
-    plan, ip = compose_one(user_id, tid, settings, previous=jloads(row["track_ids"], []), name=True, removed=removed)
+    # Les deux versions d'avant reculent (5.34) : sinon la 3e revenait à la 1re
+    earlier = [jloads(row["track_ids"], [])] + list(ex.get("earlier") or [])[:1]
+    plan, ip = compose_one(user_id, tid, settings, previous=[t for v in earlier for t in v], name=True,
+                           removed=removed)
     name = plan["label"]
     try:
         sp.update_details(sid, name=name, description=_description(plan))
@@ -289,16 +307,17 @@ def refresh(job, user_id: str, sid: str, raw_settings: dict = None) -> dict:
             execute("UPDATE managed_playlists SET status = 'gone', deleted_at = ? WHERE spotify_id = ?", (now_iso(), sid))
             raise LookupError("Cette playlist a été supprimée dans Spotify")
         raise
-    _store(user_id, sid, plan, ip, settings, tid, name, removed)
+    _store(user_id, sid, plan, ip, settings, tid, name, removed, earlier)
     return {"spotify_id": sid, "name": name, "tracks": len(plan["tracks"])}
 
 
-def _store(user_id, sid, plan, ip, settings, tid, name, removed=()):
+def _store(user_id, sid, plan, ip, settings, tid, name, removed=(), earlier=()):
     day = date.today().isoformat()
     execute("""UPDATE managed_playlists SET name = ?, context = ?, duration_ms = ?, track_ids = ?, explain = ?,
                sync_status = 'ok', updated_at = ? WHERE spotify_id = ?""",
             (name, plan["context"], plan["duration_ms"], jdumps(plan["tracks"]),
-             jdumps({**_explain(plan, ip, settings, tid), "removed": sorted(removed)}), now_iso(), sid))
+             jdumps({**_explain(plan, ip, settings, tid), "removed": sorted(removed), "earlier": list(earlier)}),
+             now_iso(), sid))
     execute("DELETE FROM proposals WHERE user_id = ? AND playlist_id = ? AND day = ?", (user_id, sid, day))
     executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category, position, context)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",

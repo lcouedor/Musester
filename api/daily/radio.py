@@ -92,7 +92,7 @@ def _note(st) -> dict:
     if s["energy"] == 0 and s["vocals"] == "any":
         return None
     return {"prefer_families": [], "avoid_families": [], "energy_shift": s["energy"], "calm": s["energy"] < 0,
-            "vocals": None if s["vocals"] == "any" else s["vocals"]}
+            "vocals": None if s["vocals"] == "any" else s["vocals"], "seed_energy": st.get("seed_energy")}
 _locks = {}
 _locks_guard = threading.Lock()
 
@@ -203,7 +203,10 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
         return []
     ctx = st.get("context")
     intent = _intent(uid, st)
-    rules = intent.get("rules") or []
+    # Tes règles valent aussi pour la radio partie d'un titre (5.34), sauf
+    # celles que ce titre contredit (comme pour une playlist)
+    rules = R.waived_for([seed], intent.get("rules") or []) if not ctx else (intent.get("rules") or [])
+    st["seed_energy"] = seed["f"].get("energy") or 3
     pool = _prepare_pool(catalog, intent, params, st.get("discovery", 0.4))
     ew = (params.get("audio") or {}).get("emb_weight", 0.5)
     sv, sfam = sound_vec(seed), seed["f"].get("family")
@@ -216,6 +219,9 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
     kept = [t for t in seq if t not in skipped and t in tracks and tracks[t].get("f")][-5:]
     rec = sound_mean([sound_vec(tracks[t]) for t in kept]) if kept else None
     sk_vecs = [sound_vec(tracks[t]) for t in skipped[-4:] if t in tracks and tracks[t].get("f")]
+    # Énergie des derniers titres passés : plusieurs passés au même niveau,
+    # ce niveau recule (5.34)
+    sk_en = [tracks[t]["f"].get("energy") or 3 for t in skipped[-4:] if t in tracks and tracks[t].get("f")]
     # Le titre de départ pèse de moins en moins : la radio suit ce que tu gardes
     w_seed = max(0.35, 0.8 - 0.05 * len(st.get("played", [])))
     drift = st.get("drift", 0)
@@ -245,12 +251,20 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
     while len(out) < n and guard < 3 * n + 2:
         guard += 1
         last_arts = {a for t in (seq + out)[-3:] if t in tracks for a in (tracks[t].get("artist_ids") or [])}
+        # Pas plus de 2 titres d'un artiste sur 10 (5.34 : 2 artistes faisaient 40 % de la radio)
+        win = {}
+        for t in (seq + out)[-9:]:
+            for a in (tracks[t].get("artist_ids") or []) if t in tracks else []:
+                win[a] = win.get(a, 0) + 1
+        last_arts |= {a for a, k in win.items() if k >= 2}
         recent_new = [t for t in (seq + out)[-2:] if t in tracks and is_new(tracks[t])] \
             + [t for t in (seq + out)[-2:] if t in (st.get("fresh_all") or [])]
         # Découvertes : toujours ; un peu des deux : environ un titre sur trois
         want_new = mix == "discover" or (mix == "mix" and not recent_new)
         if want_new:
-            fresh = [t for t in st.get("fresh", []) if t not in excluded and t not in out]
+            fresh = [t for t in st.get("fresh", []) if t not in excluded and t not in out
+                     and not (t in tracks and (R.penalty(tracks[t], ctx or "radio", rules)
+                                               or any(a in last_arts for a in tracks[t].get("artist_ids") or [])))]
             if fresh:
                 out.append(fresh[0])
                 st["fresh"] = [t for t in st.get("fresh", []) if t != fresh[0]]
@@ -281,7 +295,8 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
                 continue  # hors de la scène : seulement s'il ne reste rien
             u = (3.0 * s + 0.8 * fam + 0.35 * t["_base"] + (0.3 * fit if ctx else 0)
                  + scene_w * (sc - 0.4) + (2.2 * _note_bonus(t, note) if note else 0)
-                 - (R.penalty(t, ctx, rules) if ctx else 0)
+                 - R.penalty(t, ctx or "radio", rules)
+                 - 0.35 * sum(1 for e in sk_en if abs(e - (t["f"].get("energy") or 3)) < 0.5)
                  - (1.5 + drift) * max(0.0, rep - 0.75) + rng.gauss(0, 0.05))
             best.append((u, tid))
         if not best and mix == "mix" and want_new:
@@ -347,8 +362,10 @@ def _record(uid, st, tids, day):
     """Propositions (mémoire de répétition), comme une playlist du jour."""
     pos0 = len(st.get("played", [])) + len(st.get("ahead", []))
     executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category, position, context)
-                   VALUES (?, ?, ?, ?, ?, 'radio', ?, ?) ON CONFLICT DO NOTHING""",
-                [(uid, st.get("playlist") or "radio", t, day, now_iso(), pos0 + i, st.get("context") or "radio")
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",
+                # Le titre de départ, tu l'as choisi : pas une découverte (statistiques)
+                [(uid, st.get("playlist") or "radio", t, day, now_iso(), "seed" if t == st.get("seed") else "radio",
+                  pos0 + i, st.get("context") or "radio")
                  for i, t in enumerate(tids)])
 
 
