@@ -38,6 +38,9 @@ from util import jdumps, jloads, now_iso, settings_get
 
 logger = logging.getLogger(__name__)
 
+LANG_FR = {"fr": "français", "en": "anglais", "es": "espagnol", "de": "allemand", "it": "italien", "pt": "portugais",
+           "ja": "japonais", "ko": "coréen", "ru": "russe", "ar": "arabe"}
+
 MOOD_FR = {"epic": "épique", "melancholic": "mélancolique", "euphoric": "euphorique", "nostalgic": "nostalgique",
            "aggressive": "rageuse", "peaceful": "paisible", "romantic": "romantique", "dreamy": "rêveuse",
            "dark": "sombre", "uplifting": "lumineuse", "playful": "enjouée", "tense": "tendue", "groovy": "groovy",
@@ -46,7 +49,7 @@ MOOD_FR = {"epic": "épique", "melancholic": "mélancolique", "euphoric": "eupho
 
 DEFAULTS = {"minutes": 90, "scene": "near", "discovery": "balanced", "popularity": "any",
             "energy": 0, "vocals": "any", "note": ""}
-CHOICES = {"scene": ("strict", "near", "open", "any"), "discovery": ("comfort", "balanced", "explore"),
+CHOICES = {"scene": ("strict", "near", "open", "any"), "discovery": ("comfort", "balanced", "explore", "adventure"),
            "popularity": ("any", "underground", "known"), "vocals": ("any", "vocal", "fewer", "instrumental")}
 
 
@@ -114,6 +117,12 @@ def grow_scene(job, sp, user_id: str, tid: str, settings: dict) -> int:
     try:
         params = merged(settings_get(user_id).get("engine"))
         catalog = load_catalog(user_id, params)
+        # Un thème (« Noël ») : ses titres, cherchés sur Spotify (5.36)
+        note0 = note_of(settings) if settings["note"] else {}
+        if note0.get("theme"):
+            from daily import theme
+            if theme.find_tracks(sp, user_id, note0, job):
+                catalog = load_catalog(user_id, params)
         voice = scene_fill.VOICE_ASK.get(settings["vocals"], "")
         if settings["scene"] in ("open", "any"):
             alone = scene_fill.shortfall(catalog, tid, settings["minutes"], "near")
@@ -163,17 +172,12 @@ def _interpret(s: dict) -> dict:
 
 def note_of(s: dict) -> dict:
     """La même demande, sous la forme qu'utilise le moteur (plan_note)."""
-    nt = _interpret(s)
-    return {"energy_shift": nt.get("energy_shift") or 0, "vocals": nt.get("vocals"), "calm": bool(nt.get("calm")),
-            "prefer_families": [f for f in nt.get("prefer_families") or [] if f in FAMILY_FR],
-            "avoid_families": [f for f in nt.get("avoid_families") or [] if f in FAMILY_FR],
-            "prefer_universes": nt.get("prefer_universes") or [],
-            "popularity": nt.get("popularity") or "any", "texture": nt.get("texture") or "any",
-            "vibe": nt.get("vibe") or "auto", "moods": nt.get("moods") or [], "dance": bool(nt.get("dance"))}
+    from engine.compose import clean_note
+    return clean_note(_interpret(s))
 
 
 def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=None, rnd=None, previous=None,
-                name: bool = False, removed=None):
+                name: bool = False, removed=None, score_theme: bool = True):
     """→ (plan, intent public, settings) sans rien écrire."""
     params = params or merged(settings_get(user_id).get("engine"))
     catalog = catalog or load_catalog(user_id, params)
@@ -200,15 +204,35 @@ def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=Non
                       (user_id, date.today().isoformat(), date.today().isoformat())):
         for x in jloads(r["track_ids"], []):
             today_used[x] = today_used.get(x, 0) + 1
-    plans = compose_day(catalog, intent, params, seed=rnd if rnd is not None else random.randrange(1 << 30),
-                        today_used=today_used, today_artists=today_artists,
-                        previous={ctx: set(previous or ())}, banned={ctx: set(removed or ())})
+    seed_n = rnd if rnd is not None else random.randrange(1 << 30)
+    nt_ctx = (intent.get("notes") or {}).get(ctx) or {}
+    if nt_ctx.get("theme"):
+        from daily import theme
+        nt_ctx["theme_ids"] = [x for x in theme.known_ids(user_id, nt_ctx["theme"]) if x in catalog["tracks"]]
+
+    def run():
+        return compose_day(catalog, intent, params, seed=seed_n, today_used=dict(today_used),
+                           today_artists=dict(today_artists),
+                           previous={ctx: set(previous or ())}, banned={ctx: set(removed or ())})
+    plans = run()
     plan = next((p for p in plans if p["context"] == ctx), None)
+    if plan and nt_ctx.get("theme") and score_theme:
+        # Thème : l'IA note les candidats, puis on recompose avec ces notes
+        # (un titre n'est remplacé que par mieux, jamais pour remplacer)
+        from daily import theme
+        sc = theme.score(catalog["tracks"], plan["tracks"] + plan.get("candidates", []), nt_ctx["theme"], s["note"])
+        if sc:
+            nt_ctx["theme_scores"] = sc
+            plans = run()
+            plan = next((p for p in plans if p["context"] == ctx), None)
     if not plan or not plan["tracks"]:
         raise ValueError("Pas assez de titres autour de celui-ci pour l'instant")
     if name:
         name_plans([plan], catalog["tracks"])
-    return plan, {k: v for k, v in intent.items() if k != "rules"}
+    public = {k: v for k, v in intent.items() if k != "rules"}
+    if public.get("notes"):
+        public["notes"] = {c: {k: v for k, v in n.items() if k != "theme_scores"} for c, n in public["notes"].items()}
+    return plan, public
 
 
 def _explain(plan, intent_public, settings, tid):
@@ -231,12 +255,21 @@ def understood(intent_public: dict, settings: dict) -> list:
         out.append("artistes peu connus")
     elif note.get("popularity") == "known":
         out.append("titres connus")
-    if note.get("texture") == "ambient":
-        out.append("planant, ambiance")
-    if note.get("calm"):
+    if note.get("theme"):
+        out.append(f"thème : {note['theme']}")
+    if (note.get("energy_max") or 5) <= 2:
+        out.append("très calme")
+    elif note.get("calm"):
         out.append("doux")
-    elif (note.get("energy_shift") or 0) > 0:
+    elif (note.get("energy_shift") or 0) > 0 or (note.get("energy_min") or 0) >= 4:
         out.append("plus d'énergie")
+    if note.get("era_from"):
+        a, b = note["era_from"], note.get("era_to") or note["era_from"]
+        out.append(f"années {str(a)[2:]}" if b - a <= 10 and a % 10 == 0 else f"{a}–{b}")
+    if note.get("languages"):
+        out.append("chanté en " + ", ".join(LANG_FR.get(l, l) for l in note["languages"]))
+    if note.get("genre_free") and settings["scene"] != "any":
+        out.append("le style passe après ta demande")
     if note.get("dance"):
         out.append("pour danser")
     from engine.vocab import VIBES
@@ -253,8 +286,8 @@ def understood(intent_public: dict, settings: dict) -> list:
         out.append("chanté")
     out.append({"strict": "la scène du titre", "near": "sa scène et ses voisines", "open": "le son avant tout",
                 "any": "tous styles"}[settings["scene"]])
-    out.append({"comfort": "mes titres", "balanced": "un peu des deux",
-                "explore": "découvertes"}[settings["discovery"]])
+    out.append({"comfort": "mes titres", "balanced": "quelques découvertes",
+                "explore": "moitié découvertes", "adventure": "surtout des découvertes"}[settings["discovery"]])
     return out
 
 

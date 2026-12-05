@@ -316,6 +316,14 @@ TABLES = [
         near       TEXT,
         updated_at TEXT NOT NULL
     )""",
+    # Titres trouvés pour un thème demandé (« Noël ») (5.36)
+    """CREATE TABLE IF NOT EXISTS theme_tracks (
+        user_id    TEXT NOT NULL,
+        theme      TEXT NOT NULL,
+        ids        TEXT NOT NULL,
+        updated_at TEXT,
+        PRIMARY KEY (user_id, theme)
+    )""",
     # Titres proposés chaque matin (5.35) : renouvelés d'un jour à l'autre
     """CREATE TABLE IF NOT EXISTS seeds_shown (
         user_id    TEXT NOT NULL,

@@ -139,6 +139,9 @@ class Analyzer:
 
 
 # ------------------------------------------------------------ titres à analyser
+NEW_USER_COVER = 0.7  # part de la bibliothèque analysée sous laquelle un compte passe en premier
+
+
 def candidates(retry):
     cutoff = (datetime.now(timezone.utc) - timedelta(days=RETRY_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     done = set()
@@ -154,6 +157,24 @@ def candidates(retry):
         ) x ON x.track_id = t.id
         GROUP BY t.id, t.name, t.artist_names, t.isrc""")
     rows = [r for r in rows if r["id"] not in done]
+    # Nouveaux comptes d'abord (5.36) : la bibliothèque d'un compte encore peu
+    # analysé passe avant tout le reste, le moins couvert en premier (sans
+    # empreinte audio, ses playlists se jugent sur la seule fiche IA)
+    cover = {}
+    for r in fetchall("""SELECT l.user_id, COUNT(*) AS n,
+                                SUM(CASE WHEN a.status = 'ok' THEN 1 ELSE 0 END) AS ok
+                         FROM library l LEFT JOIN audio_analysis a ON a.track_id = l.track_id
+                         WHERE l.removed_at IS NULL GROUP BY l.user_id"""):
+        if r["n"]:
+            cover[r["user_id"]] = (r["ok"] or 0) / r["n"]
+    fresh = {}
+    for r in fetchall("SELECT user_id, track_id FROM library WHERE removed_at IS NULL"):
+        c = cover.get(r["user_id"], 1)
+        if c < NEW_USER_COVER:
+            fresh[r["track_id"]] = min(fresh.get(r["track_id"], 1), c)
+    for r in rows:
+        if r["id"] in fresh:
+            r["prio"] = -1 + fresh[r["id"]] / 2
     rows.sort(key=lambda r: (r["prio"], -(datetime.fromisoformat((r["at"] or "1970-01-01T00:00:00Z")
                                                                  .replace("Z", "+00:00")).timestamp())))
     return rows

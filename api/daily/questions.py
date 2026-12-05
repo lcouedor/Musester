@@ -25,8 +25,8 @@ WEEKDAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanc
 
 DIMENSIONS = {
     "discovery": {"multi": False, "options": {
-        "comfort": "Mes titres", "balanced": "Un peu des deux",
-        "explore": "Envie de nouveautés", "adventure": "Surprends-moi"}},
+        "comfort": "Mes titres", "balanced": "Quelques découvertes",
+        "explore": "Moitié découvertes", "adventure": "Surtout des découvertes"}},
     "energy": {"multi": False, "options": {"low": "Plutôt calme", "normal": "Normale", "high": "Pleine forme"}},
     "time": {"multi": False, "options": {"short": "Moins d'une heure", "medium": "1 à 2 h",
                                          "long": "2 à 4 h", "allday": "Toute la journée"}},
@@ -194,7 +194,16 @@ _FT_SCHEMA = {
         "prefer_families": {"type": "array", "items": {"type": "string", "enum": list(FAMILY_FR)}},
         "avoid_families": {"type": "array", "items": {"type": "string", "enum": list(FAMILY_FR)}},
         "popularity": {"type": "string", "enum": ["any", "underground", "known"]},
-        "texture": {"type": "string", "enum": ["any", "ambient"]},
+        "energy_min": {"type": "integer", "enum": [0, 1, 2, 3, 4, 5]},
+        "energy_max": {"type": "integer", "enum": [0, 1, 2, 3, 4, 5]},
+        "era_from": {"type": "integer"},
+        "era_to": {"type": "integer"},
+        "languages": {"type": "array", "items": {"type": "string", "enum": ["fr", "en", "es", "de", "it", "pt", "ja", "ko", "ru", "ar", "other"]}},
+        "genre_free": {"type": "boolean"},
+        "theme": {"type": "string"},
+        "theme_tracks": {"type": "array", "items": {
+            "type": "object", "properties": {"artist": {"type": "string"}, "title": {"type": "string"}},
+            "required": ["artist", "title"], "additionalProperties": False}},
         "moods": {"type": "array", "items": {"type": "string", "enum": MOODS}},
         "dance": {"type": "boolean"},
         "moments": {"type": "array", "items": {
@@ -213,18 +222,21 @@ _FT_SCHEMA = {
     },
     "required": ["vibe", "discovery", "prefer_universes",
                  "avoid_universes", "energy_shift", "durations", "vocals", "calm", "prefer_families",
-                 "avoid_families", "popularity", "texture", "moods", "dance", "moments", "summary"],
+                 "avoid_families", "popularity", "moods", "dance", "energy_min", "energy_max", "era_from", "era_to",
+                 "languages", "genre_free", "theme", "theme_tracks", "moments", "summary"],
     "additionalProperties": False,
 }
 
 _FT_SYSTEM = """Traduis la demande libre d'un utilisateur (en français) en ajustements structurés pour un générateur de playlists. Contextes: """ + \
     ", ".join(f"{k}={v['desc']}" for k, v in BASE_CONTEXTS.items()) + \
     ". Univers: " + ", ".join(f"{k}={v}" for k, v in UNIVERSES.items()) + \
-    """. vibe='auto' si rien n'est dit sur l'ambiance. vocals : 'instrumental' si la musique doit rester sans paroles (concentration, lecture…), 'fewer' si peu de chant gênerait moins (en fond pendant une partie, une discussion…), 'vocal' si on veut chanter, 'any' sinon. calm : true seulement si le moment demande une musique douce et sans agressivité (s'endormir, lire, dîner calme…). energy_shift : -1 si le moment appelle plus calme, +1 si plus d'énergie, 0 sinon. moments : seulement si la demande décrit PLUSIEURS moments d'écoute distincts dans la journée (ex. « focus la journée et sport le soir » → 2 éléments) ; un élément par moment, avec label (2 à 4 mots, français, ex. « Sport du soir »), context (situation la plus proche), ses propres energy_shift / vocals / calm, minutes (0 si non précisé). Liste vide s'il n'y a qu'un moment ou aucun : les champs globaux suffisent alors. prefer_families / avoid_families : genres précis demandés ou refusés (« rock doux » → rock, pop rock), vides sinon. popularity : 'underground' si on demande des artistes peu connus / confidentiels / pas mainstream, 'known' si on veut des titres connus / des classiques, 'any' sinon. moods : 0 à 3 humeurs demandées (« mélancolique », « soirée pluvieuse » → melancholic, introspective), vide si aucune. dance : true seulement si on veut danser ou faire danser. texture : 'ambient' si on demande une musique d'ambiance, planante, atmosphérique, en nappes, pour le fond, 'any' sinon. N'invente rien qui n'est pas demandé. durations seulement si une durée est explicitement mentionnée. summary: reformulation en 8 mots max."""
+    """. vibe='auto' si rien n'est dit sur l'ambiance. vocals : 'instrumental' si la musique doit rester sans paroles (concentration, lecture…), 'fewer' si peu de chant gênerait moins (en fond pendant une partie, une discussion…), 'vocal' si on veut chanter, 'any' sinon. calm : true seulement si le moment demande une musique douce et sans agressivité (s'endormir, lire, dîner calme…). energy_shift : -1 si le moment appelle plus calme, +1 si plus d'énergie, 0 sinon. moments : seulement si la demande décrit PLUSIEURS moments d'écoute distincts dans la journée (ex. « focus la journée et sport le soir » → 2 éléments) ; un élément par moment, avec label (2 à 4 mots, français, ex. « Sport du soir »), context (situation la plus proche), ses propres energy_shift / vocals / calm, minutes (0 si non précisé). Liste vide s'il n'y a qu'un moment ou aucun : les champs globaux suffisent alors. prefer_families / avoid_families : genres précis demandés ou refusés (« rock doux » → rock, pop rock), vides sinon. popularity : 'underground' si on demande des artistes peu connus / confidentiels / pas mainstream, 'known' si on veut des titres connus / des classiques, 'any' sinon. moods : 0 à 3 humeurs demandées (« mélancolique », « soirée pluvieuse » → melancholic, introspective), vide si aucune. dance : true seulement si on veut danser ou faire danser. energy_min / energy_max : bornes d'énergie absolues de 1 (très calme, ambient) à 5 (maximale), 0 si aucune borne n'est vraiment demandée ; ne mets 1 ou 2 que pour une demande très calme (« pour s'endormir », « méditation » → energy_max 2) ; une ambiance douce, fluide ou sans agressivité → energy_max 3 au plus bas ; « pour le sport à fond » → energy_min 4. era_from / era_to : années demandées (« années 80 » → 1980 / 1989), 0 sinon. languages : langues de chant demandées, vide sinon. genre_free : true si ce qui est demandé prime sur le genre du titre de départ (« Noël », « peu importe le style », une ambiance plus importante que le genre) et qu'on peut aller vers d'autres genres, false sinon. theme : sujet, occasion ou univers demandé que les autres champs ne disent pas (« Noël », « faire le sapin », « road trip », « cuisine italienne », « Halloween »), en 1 à 4 mots ; vide si la demande se dit entièrement avec les autres champs (une humeur, un genre, une énergie). theme_tracks : seulement si theme n'est pas vide, 15 à 20 vrais titres (artiste, titre officiel exact) qui collent au thème ET gardent l'esprit du reste de la demande (genres, énergie, époque), variés, pas que des évidences ; vide sinon. N'invente rien qui n'est pas demandé. durations seulement si une durée est explicitement mentionnée. summary: reformulation en 8 mots max."""
 
 
 _KW = {
     "calm": r"\b(doux|douce|calmes?|tranquilles?|apais\w*|pos[ée]e?s?|relax\w*|s'endormir|dormir|zen|chill)\b",
+    # « Planant » (5.36) : un cas comme un autre, dit avec les critères
+    # généraux (énergie basse, peu de chant, humeur rêveuse, style libre)
     "ambient": r"\b(planant\w*|ambiant\w*|d'ambiance|atmosph[ée]riques?|nappes?|en fond|fond sonore|aérien\w*)\b",
     "instrumental": r"(sans (aucune? )?(paroles?|voix|chant|chanteur\w*)|pas de (paroles?|voix|chant)|aucune? (paroles?|voix|chant)|"
                     r"instrumenta\w*|zéro (paroles?|voix|chant))",
@@ -301,7 +313,9 @@ def _keywords(text: str, out: dict) -> dict:
         out["calm"] = False
         out["energy_shift"] = 0 if re.search(r"pas (trop|très|si)\b", t) else -1
     if has["ambient"]:
-        out["texture"] = "ambient"
+        out["energy_max"] = min(out.get("energy_max") or 3, 3)
+        out["moods"] = list(dict.fromkeys(list(out.get("moods") or []) + ["dreamy", "peaceful"]))
+        out["genre_free"] = True
     if has["instrumental"]:
         out["vocals"] = "instrumental"
     elif has["fewer"]:
@@ -310,6 +324,8 @@ def _keywords(text: str, out: dict) -> dict:
         out["vocals"] = "vocal"
     elif out.get("vocals") == "instrumental":
         # Pas écrit : un peu de chant ne gêne pas (« en fond pour bosser »)
+        out["vocals"] = "fewer"
+    elif has["ambient"] and out.get("vocals") in (None, "any"):
         out["vocals"] = "fewer"
     if has["dance"]:
         out["dance"] = True

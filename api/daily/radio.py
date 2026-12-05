@@ -13,15 +13,18 @@ Fonctionnement (piloté par l'app ouverte, qui appelle `tick` toutes les
 - 2 skips d'affilée → changement de direction : un genre voisin, ou un cran
   d'énergie en plus ou en moins ;
 - la file est complétée dès qu'il reste moins de 2 titres d'avance.
-À partir d'un titre : la radio suit le SON du titre (empreinte audio
-Essentia + caractéristiques + genre voisin), pas une catégorie. Le moment
-est facultatif (« D'après le titre ») ; s'il est choisi, il écarte seulement
-ce qui y est exclu. L'ancrage sur le titre de départ s'allège à mesure que tu
+Elle part toujours d'un titre (5.36 : choisi, sinon ce qui joue sur Spotify,
+sinon le dernier écouté) et suit son SON (empreinte audio Essentia +
+caractéristiques + genre voisin), pas un moment d'écoute. L'ancrage sur le titre de départ s'allège à mesure que tu
 écoutes (la radio suit aussi ce que tu gardes) ; deux skips d'affilée
 l'éloignent de ce que tu as passé.
 Découvertes : pas de réserve, une promenade de proche en proche — les voisins
 (radio d'artiste Deezer) du dernier titre gardé, jamais écoutés, vérifiés sur
 Spotify ; un skip fait repartir du titre gardé précédent.
+Ce que tu écris (5.36) : une demande en mots, comme pour une playlist
+(« musiques de Noël rock »). Écrire de nouveau pendant l'écoute la complète
+(« plus énergique », puis « plus doux finalement » : toujours Noël rock) ;
+une demande sans rapport la remplace. Le fil est gardé dans `notes`.
 Si tu lances autre chose sur Spotify, la radio se met en veille (elle
 n'ajoute rien à la file tant que ce n'est pas l'un de ses titres qui joue).
 
@@ -39,7 +42,7 @@ from daily import rules as rules_mod
 from daily.edit import skipped_today
 from db import fetchone, fetchall, execute, executemany
 from engine import rules as R
-from engine.compose import compose_day, pick_replacement, _prepare_pool, _note_bonus
+from engine.compose import pick_replacement, _prepare_pool, _note_bonus, clean_note, measurable, note_ok
 from engine.data import cached_catalog
 from engine.fit import context_fit, sound_vec, sound_mean, sound_sim
 from engine.params import merged
@@ -58,15 +61,15 @@ SKIP_RATIO = 0.5
 TURN_AFTER = 2          # skips d'affilée avant de changer de direction
 START_TRACKS = 3
 RADIO_SCENE_W = 2.4     # la scène cadre la radio (5.22)
-# Tes titres, un peu des deux, ou que des découvertes
-MIXES = {"mine": 0.05, "mix": 0.4, "discover": 0.9}
+# Mes titres, quelques découvertes (≈ 1 sur 3), moitié, surtout des découvertes
+MIXES = {"mine": 0.05, "mix": 0.4, "half": 0.65, "discover": 0.9}
 FRESH_LOW, FRESH_MAX_FETCH = 3, 40
 NEW_FLOOR = 0.6   # ressemblance sonore minimale d'un titre inconnu au point de départ
 # Réglages (5.29), comme pour une playlist depuis un titre ; modifiables
 # pendant l'écoute, ils valent pour les titres suivants
 SETTINGS = {"scene": ("strict", "near", "open", "any"), "energy": (-1, 0, 1),
             "vocals": ("any", "vocal", "fewer", "instrumental"), "popularity": ("any", "underground", "known")}
-DEFAULTS = {"scene": "near", "energy": 0, "vocals": "any", "popularity": "any"}
+DEFAULTS = {"scene": "strict", "energy": 0, "vocals": "any", "popularity": "any"}
 # Scène : seuil d'un inconnu, seuil d'un de tes titres, poids de la scène
 SCENE_CFG = {"strict": (0.5, 0.35, 3.4), "near": (0.3, 0.15, RADIO_SCENE_W), "open": (0.0, 0.0, 0.8),
              "any": (0.0, 0.0, 0.0)}
@@ -87,13 +90,24 @@ def clean_settings(raw: dict = None) -> dict:
 
 
 def _note(st) -> dict:
-    """Les réglages sous la forme qu'utilise le moteur (énergie, voix)."""
+    """Ce que tu as écrit et les réglages (qui priment), sous la forme
+    qu'utilise le moteur, comme pour une playlist depuis un titre."""
     s = {**DEFAULTS, **(st.get("settings") or {})}
-    if s["energy"] == 0 and s["vocals"] == "any" and s["popularity"] == "any":
+    free = st.get("free") or {}
+    if s["energy"] == 0 and s["vocals"] == "any" and s["popularity"] == "any" and not free:
         return None
-    return {"prefer_families": [], "avoid_families": [], "energy_shift": s["energy"], "calm": s["energy"] < 0,
-            "vocals": None if s["vocals"] == "any" else s["vocals"], "seed_energy": st.get("seed_energy"),
-            "popularity": s["popularity"]}
+    note = {"prefer_families": [], "avoid_families": [], **free}
+    if s["energy"]:
+        note["energy_shift"], note["calm"] = s["energy"], s["energy"] < 0 or bool(free.get("calm"))
+    if s["vocals"] != "any":
+        note["vocals"] = s["vocals"]
+    if s["popularity"] != "any":
+        note["popularity"] = s["popularity"]
+    note["seed_energy"] = st.get("seed_energy")
+    if free.get("theme"):
+        note["theme_ids"] = st.get("theme_ids") or []
+        note["theme_scores"] = st.get("theme_scores") or {}
+    return note
 _locks = {}
 _locks_guard = threading.Lock()
 
@@ -146,8 +160,8 @@ def public(uid, st=None) -> dict:
                              "cover": r["cover_url"]}
     out.update({
         "context": st.get("context"),
-        "context_label": CONTEXTS.get(st.get("context"), {}).get("label", "") if st.get("context")
-        else f"D'après « {st.get('seed_label') or 'ton titre'} »",
+        "context_label": f"D'après « {st.get('seed_label') or 'ton titre'} »",
+        "text": st.get("text") or "", "notes": st.get("notes") or [], "retained": retained(st),
         "mix": st.get("mix", "mix"), "seed": st.get("seed"), "seed_label": st.get("seed_label"), "seed_track": meta.get(st.get("seed")),
         "theme": st.get("theme"), "theme_label": FAMILY_FR.get(st.get("theme"), st.get("theme") or ""),
         "energy_shift": st.get("energy_shift", 0), "streak": st.get("streak", 0),
@@ -159,9 +173,103 @@ def public(uid, st=None) -> dict:
     return out
 
 
+# ------------------------------------------------------- ce que tu écris
+_THREAD_SYSTEM = """Tu suis une radio musicale guidée par du texte. On te donne les demandes déjà faites, dans l'ordre, puis la nouvelle. Décide si la nouvelle COMPLÈTE la demande en cours (« plus énergique », « moins connu », « sans paroles », « plus doux finalement », « et un peu de jazz ») ou si elle CHANGE de sujet (une demande qui se suffit à elle-même et n'a pas de rapport : « rap des années 90 » après « Noël rock »). Rends mode = 'refine' ou 'new', et request : la demande complète à jour, en une phrase française courte, qui garde tout ce qui tient encore des demandes précédentes et où la plus récente l'emporte en cas de contradiction (« Noël rock » + « plus énergique » + « plus doux finalement » → « musiques de Noël rock, plutôt douces »). Si mode = 'new', request = la nouvelle demande seule. N'ajoute rien qui n'a pas été demandé."""
+_THREAD_SCHEMA = {"type": "object", "properties": {"mode": {"type": "string", "enum": ["refine", "new"]},
+                                                   "request": {"type": "string"}},
+                  "required": ["mode", "request"], "additionalProperties": False}
+# Sans l'IA : une phrase qui commence comme une retouche complète la demande
+_REFINE_START = ("plus ", "moins ", "encore ", "mais ", "finalement", "un peu ", "pas trop", "sans ", "avec ",
+                 "et ", "plutôt ", "trop ", "toujours ", "quand même", "même ")
+
+
+def merge_thread(notes: list, text: str, current: str = "") -> tuple:
+    """(mode, demande à jour) : la nouvelle phrase complète-t-elle le fil ?"""
+    text = (text or "").strip()
+    if not notes:
+        return "new", text
+    from services import llm
+    try:
+        out = llm.structured(config.MODEL_LIGHT, _THREAD_SYSTEM,
+                             "Demandes précédentes :\n" + "\n".join(f"- {n}" for n in notes[-6:])
+                             + (f"\nDemande en cours (résumé) : {current}" if current else "")
+                             + f"\n\nNouvelle demande : {text}", _THREAD_SCHEMA, name="radio_thread")
+        if out.get("request"):
+            return ("refine" if out.get("mode") == "refine" else "new"), out["request"].strip()[:240]
+    except Exception as e:
+        logger.info("radio thread merge: %s", e)
+    low = text.lower()
+    if low.startswith(_REFINE_START) or len(low.split()) <= 2:
+        return "refine", f"{current or notes[-1]}, {text}"[:240]
+    return "new", text
+
+
+def retained(st) -> list:
+    """« Je retiens : … » — ce qui a été compris de la demande en cours."""
+    free = st.get("free")
+    if not free:
+        return []
+    from daily.from_track import understood
+    return understood({"notes": {"r": free}}, {"scene": "strict", "discovery": "comfort"})[:-2]
+
+
+def _apply_text(uid, st, request: str, sp=None, catalog=None, params=None):
+    """Interprète la demande à jour (comme pour une playlist) ; un thème :
+    ses titres cherchés sur Spotify et les candidats notés par l'IA."""
+    from daily.questions import interpret_free_text
+    st["text"] = request
+    st["free"] = clean_note(interpret_free_text(request) or {}) if request else None
+    st["theme_ids"], st["theme_scores"] = [], {}
+    st["fresh"] = []  # les voisins prévus suivaient l'ancienne demande
+    free = st["free"] or {}
+    if not free.get("theme") or not st.get("seed"):
+        return
+    from daily import theme
+    try:
+        ids = theme.find_tracks(sp, uid, free) if sp else theme.known_ids(uid, free["theme"])
+        params = params or merged(settings_get(uid).get("engine"))
+        catalog = cached_catalog(uid, params)
+        tracks = catalog["tracks"]
+        st["theme_ids"] = [x for x in ids if x in tracks]
+        seed = tracks.get(st["seed"])
+        ew = (params.get("audio") or {}).get("emb_weight", 0.5)
+        sv = sound_vec(seed) if seed and seed.get("f") else None
+        near = sorted((t for t in tracks.values() if t.get("f")),
+                      key=lambda t: -sound_sim(sound_vec(t), sv, ew))[:120] if sv is not None else []
+        st["theme_scores"] = theme.score(tracks, st["theme_ids"] + [t["id"] for t in near], free["theme"], request)
+    except Exception as e:
+        logger.warning("radio theme failed: %s", e)
+
+
+def set_text(uid: str, text: str, sp=None) -> dict:
+    """Écrire pendant l'écoute : complète la demande en cours ou la remplace.
+    Vide : la radio revient au seul son du titre."""
+    text = (text or "").strip()[:200]
+    with _lock(uid):
+        st = _state(uid)
+        if not st.get("on"):
+            raise RadioError("La radio n'est pas allumée")
+    if not text:
+        mode, request, notes = "clear", "", []
+    else:
+        mode, request = merge_thread(st.get("notes") or [], text, st.get("text") or "")
+        notes = (st.get("notes") or []) + [text] if mode == "refine" else [text]
+    try:
+        sp = sp or Spotify(get_valid_token(uid))
+    except Exception:
+        sp = None
+    with _lock(uid):
+        st = _state(uid)
+        st["notes"] = notes[-8:]
+        _apply_text(uid, st, request, sp)
+        st["text_mode"] = mode
+        _save(uid, st)
+    return {**public(uid, st), "text_mode": mode}
+
+
 # ------------------------------------------------------------- choix
 def _intent(uid, st) -> dict:
-    return {"contexts": [st["context"]], "discovery": st.get("discovery", 0.4), "vibe": "auto",
+    return {"contexts": [st.get("context")], "discovery": st.get("discovery", 0.4), "vibe": "auto",
             "energy_shift": st.get("energy_shift", 0), "rules": rules_mod.active(uid)}
 
 
@@ -244,7 +352,17 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
         return not known(t) and not (t.get("plays_n") or 0) and not (lp is not None and lp < 1)
     cfg = {**DEFAULTS, **(st.get("settings") or {})}
     new_th, known_th, scene_w = SCENE_CFG[cfg["scene"]]
-    note = _note(st)
+    note = _note(st) or {}
+    # Ce qui se mesure dans la demande (énergie, voix, époque…) écarte ce qui
+    # n'y répond pas, tant qu'il reste de quoi choisir ; un thème (« Noël »)
+    # fait entrer ses titres même loin de la scène et écarte le hors-sujet
+    meas = measurable(note)
+    strict_note = meas
+    th_ids, th_sc = set(note.get("theme_ids") or []), note.get("theme_scores") or {}
+    free = bool(note.get("genre_free") or note.get("theme"))
+
+    def on_theme(tid):
+        return bool(note.get("theme")) and (tid in th_ids or th_sc.get(tid, 0) >= 2)
     out = []
     in_scene_only = cfg["scene"] not in ("open", "any")
     any_style = cfg["scene"] == "any"
@@ -261,13 +379,18 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
         recent_new = [t for t in (seq + out)[-2:] if t in tracks and is_new(tracks[t])] \
             + [t for t in (seq + out)[-2:] if t in (st.get("fresh_all") or [])]
         # Découvertes : toujours ; un peu des deux : environ un titre sur trois
-        want_new = mix == "discover" or (mix == "mix" and not recent_new)
-        if want_new:
+        last_new = [t for t in (seq + out)[-1:] if t in tracks and is_new(tracks[t])] \
+            + [t for t in (seq + out)[-1:] if t in (st.get("fresh_all") or [])]
+        want_new = mix == "discover" or (mix == "mix" and not recent_new) or (mix == "half" and not last_new)
+        # Les voisins Deezer suivent le son, pas un thème : avec un thème, les
+        # découvertes viennent des titres trouvés pour lui
+        if want_new and not note.get("theme"):
             fresh = [t for t in st.get("fresh", []) if t not in excluded and t not in out
                      and not (t in tracks and (R.penalty(tracks[t], ctx or "radio", rules)
                                                or any(a in last_arts for a in tracks[t].get("artist_ids") or [])
                                                or (cfg["popularity"] == "underground" and (tracks[t].get("fame") or 0) >= 78)
-                                               or (cfg["popularity"] == "known" and (tracks[t].get("fame") or 99) < 35)))]
+                                               or (cfg["popularity"] == "known" and (tracks[t].get("fame") or 99) < 35)
+                                               or (meas and tracks[t].get("f") and not note_ok(tracks[t]["f"], note, tracks[t]))))]
             if fresh:
                 out.append(fresh[0])
                 st["fresh"] = [t for t in st.get("fresh", []) if t != fresh[0]]
@@ -280,6 +403,15 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
                 continue
             if (mix == "mine" and not known(t)) or (want_new and not is_new(t)):
                 continue
+            ok_note = note_ok(t["f"], note, t) if meas else True
+            if strict_note and not ok_note:
+                continue
+            if note.get("theme") and th_sc.get(tid) == 0:
+                continue  # hors sujet selon l'IA
+            th = on_theme(tid)
+            # Style libre (« le style passe après ta demande ») : ce qui y
+            # répond peut venir d'ailleurs que la scène, s'il sonne proche
+            loose = th or (free and meas and ok_note)
             fame = t.get("fame")
             if fame is not None and ((cfg["popularity"] == "underground" and fame >= 78)
                                      or (cfg["popularity"] == "known" and fame < 35)):
@@ -291,14 +423,15 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
                     continue  # exclu de ce moment
             s_seed = sound_sim(t["_vec"], sv, ew)
             s = w_seed * s_seed + (1 - w_seed) * (sound_sim(t["_vec"], rec, ew) if rec else s_seed)
-            fam = 0.0 if any_style else family_similarity(sfam, t["f"].get("family"))
+            fam = 0.0 if any_style else family_similarity(sfam, t["f"].get("family")) * (0.5 if free else 1)
             rep = max([sound_sim(t["_vec"], v, ew) for v in sk_vecs] or [0])
             # Un inconnu doit vraiment ressembler : sinon un de tes titres
             # (ou rien, en attendant les voisins trouvés sur Deezer)
-            if want_new and s < NEW_FLOOR:
+            # Un titre trouvé pour le thème n'a pas à sonner comme le départ
+            if want_new and s < (0.0 if th else 0.4 if loose else NEW_FLOOR):
                 continue
             sc = scene.get(tid, 0)
-            if in_scene_only and sc < (new_th if want_new else known_th):
+            if in_scene_only and not loose and sc < (new_th if want_new else known_th):
                 continue  # hors de la scène : seulement s'il ne reste rien
             u = (3.0 * s + 0.8 * fam + 0.35 * t["_base"] + (0.3 * fit if ctx else 0)
                  + scene_w * (sc - 0.4) + (2.2 * _note_bonus(t, note) if note else 0)
@@ -315,6 +448,9 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
                 continue
         if not best and in_scene_only:
             in_scene_only = False  # la scène est épuisée : on s'en écarte, doucement
+            continue
+        if not best and strict_note:
+            strict_note = False  # plus rien qui réponde à tout : au plus proche
             continue
         if not best:
             break
@@ -395,45 +531,63 @@ def _slot(uid, sp) -> str:
     return pl["id"]
 
 
-def start(uid: str, context: str, seed_track: str = None, sp=None, mix: str = "mix", settings: dict = None) -> dict:
-    context = context or None
+def _default_seed(uid, sp, tracks) -> str:
+    """Pas de titre choisi : ce qui joue sur Spotify, sinon le dernier écouté."""
+    try:
+        cur = ((sp.playback() or {}).get("item") or {}).get("id")
+        if cur:
+            return cur
+    except SpotifyError:
+        pass
+    for r in fetchall("SELECT track_id FROM plays WHERE user_id = ? ORDER BY played_at DESC LIMIT 20", (uid,)):
+        if (tracks.get(r["track_id"]) or {}).get("f"):
+            return r["track_id"]
+    return None
+
+
+def start(uid: str, context: str = None, seed_track: str = None, sp=None, mix: str = "mix", settings: dict = None,
+          text: str = "") -> dict:
+    """La radio part toujours d'un titre (5.36) ; plus de moment d'écoute."""
     settings = clean_settings(settings)
     mix = mix if mix in MIXES else "mix"
-    if context and context not in CONTEXTS:
-        raise RadioError("Contexte inconnu")
-    if not context and not seed_track:
-        raise RadioError("Choisis un moment")
     if missing_scopes(uid):
         raise RadioError("Reconnecte Spotify pour autoriser le mode radio (lecture et file d'attente).")
     params = merged(settings_get(uid).get("engine"))
     day = local_today(params.get("tz") or "Europe/Paris")
     sp = sp or Spotify(get_valid_token(uid))
     catalog = cached_catalog(uid, params)
+    seed_track = seed_track or _default_seed(uid, sp, catalog["tracks"])
+    if not seed_track:
+        raise RadioError("Choisis un titre de départ (ou lance un titre sur Spotify).")
+    if not (catalog["tracks"].get(seed_track) or {}).get("f"):
+        # Un titre pris n'importe où sur Spotify : classé tout de suite
+        from daily.from_track import ensure_track
+        from engine.data import invalidate
+        try:
+            ensure_track(sp, uid, seed_track)
+        except Exception as e:
+            logger.warning("radio seed: %s", e)
+        invalidate(uid)
+        catalog = cached_catalog(uid, params)
+    seed = catalog["tracks"].get(seed_track)
+    if not seed or not seed.get("f"):
+        raise RadioError("Ce titre n'est pas encore classé : réessaie dans un instant.")
+    text = (text or "").strip()[:200]
     with _lock(uid):
-        seed = catalog["tracks"].get(seed_track) if seed_track else None
-        if seed and seed.get("f"):
-            # À partir d'un titre : lui d'abord, puis ceux qui sonnent comme lui
-            st0 = {"seed": seed["id"], "context": context, "current": seed["id"], "played": [], "ahead": [],
-                   "reserve": [], "skipped": [], "mix": mix, "settings": settings, "energy_shift": settings["energy"]}
-            first = [seed["id"]] + _pick_similar(uid, st0, catalog, params, START_TRACKS - 1)
-            theme = seed["f"].get("family") or "pop"
-        else:
-            if seed_track:
-                raise RadioError("Ce titre n'est pas encore classé : choisis un moment.")
-            intent = {"contexts": [context], "discovery": MIXES[mix], "vibe": "auto", "rules": rules_mod.active(uid)}
-            plan = compose_day(catalog, intent, params, seed=int(time.time()),
-                               banned={"*": skipped_today(uid, day)})[0]
-            if not plan["tracks"]:
-                raise RadioError("Aucun titre ne convient à ce moment pour l'instant.")
-            first, theme = plan["tracks"][:START_TRACKS], plan["theme"]
-        st = {"on": True, "context": context, "theme": theme, "energy_shift": settings["energy"],
-              "settings": settings, "discovery": MIXES[mix],
+        # Lui d'abord, puis ceux qui sonnent comme lui (et ce que tu as écrit)
+        st = {"on": True, "context": None, "theme": seed["f"].get("family") or "pop",
+              "energy_shift": settings["energy"], "settings": settings, "discovery": MIXES[mix],
               "mix": mix, "fresh": [], "fresh_all": [], "fresh_meta": {}, "fresh_fetches": 0,
-              "seed": seed["id"] if seed and seed.get("f") else None, "seed_label": seed["name"] if seed else None,
+              "seed": seed["id"], "seed_label": seed["name"], "notes": [text] if text else [],
               "drift": 0,
-              "started_at": now_iso(), "played": [], "ahead": [], "reserve": list(first[1:]), "current": first[0],
-              "skipped": [], "streak": 0, "turns": [], "tried": [theme], "day": day,
-              "last": {"id": first[0], "progress": 0, "ts": time.time(), "duration": _dur(catalog, first[0])}}
+              "started_at": now_iso(), "played": [], "ahead": [], "reserve": [], "current": seed["id"],
+              "skipped": [], "streak": 0, "turns": [], "tried": [], "day": day}
+        if text:
+            _apply_text(uid, st, text, sp, params=params)
+            catalog = cached_catalog(uid, params)
+        first = [seed["id"]] + _pick_similar(uid, st, catalog, params, START_TRACKS - 1)
+        st["reserve"] = list(first[1:])
+        st["last"] = {"id": first[0], "progress": 0, "ts": time.time(), "duration": _dur(catalog, first[0])}
         try:
             sid = _slot(uid, sp)
             st["playlist"] = sid

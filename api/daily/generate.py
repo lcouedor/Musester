@@ -68,21 +68,21 @@ def build_intent(answers: dict, params: dict, catalog: dict = None, rules: list 
         for c, g in zip(contexts, groups):
             nt = g[0].get("_note") or {}
             if nt:
-                notes[c] = {"energy_shift": nt.get("energy_shift") or 0,
-                            "vocals": nt.get("vocals"), "calm": bool(nt.get("calm")),
-                            "prefer_families": [f for f in nt.get("prefer_families") or [] if f in FAMILY_FR],
-                            "avoid_families": [f for f in nt.get("avoid_families") or [] if f in FAMILY_FR],
-                            "prefer_universes": nt.get("prefer_universes") or [],
-                            "popularity": nt.get("popularity") or "any", "texture": nt.get("texture") or "any",
-                            "vibe": nt.get("vibe") or "auto", "moods": nt.get("moods") or [],
-                            "dance": bool(nt.get("dance")), "summary": nt.get("summary") or ""}
+                from engine.compose import clean_note
+                notes[c] = clean_note(nt)
         # « Underground », « planant » dits en fin de questions : valent pour
         # toutes les playlists qui n'ont pas leur propre message
-        glob = {k: (answers.get("_free") or {}).get(k) for k in ("popularity", "texture")}
-        glob = {k: v for k, v in glob.items() if v and v != "any"}
+        # (5.36) toute la demande du texte libre, pas seulement deux champs
+        from engine.compose import clean_note
+        fr = answers.get("_free") or {}
+        glob = {k: v for k, v in clean_note(fr).items()
+                if k not in ("energy_shift", "vocals", "calm", "summary") and v not in (None, "any", "auto", [], 0, False, "")}
         if glob:
             for c in contexts:
-                notes.setdefault(c, {"prefer_families": [], "avoid_families": [], **glob})
+                n = notes.setdefault(c, {"prefer_families": [], "avoid_families": []})
+                for k, v in glob.items():
+                    if n.get(k) in (None, "any", "auto", [], 0, False, ""):
+                        n[k] = v
         if notes:
             intent["notes"] = notes
     adj = answers.get("_free") or {}
@@ -241,7 +241,24 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
         return compose_day(catalog, run_intent, params, seed=seed, today_used=today_used,
                            today_artists=today_artists, today_themes=today_themes, banned=banned, soft=soft,
                            previous=previous)
+    # Thème (« Noël ») (5.36) : ses titres trouvés entrent en lice, puis l'IA
+    # note les candidats et on recompose avec ces notes
+    from daily import theme as theme_mod
+    themed = {c: n for c, n in (run_intent.get("notes") or {}).items() if n.get("theme")}
+    for c, n in themed.items():
+        n["theme_ids"] = [x for x in theme_mod.known_ids(user_id, n["theme"]) if x in catalog["tracks"]]
     plans = compose()
+    if themed:
+        job.update("Je vérifie que les titres collent au thème…", force=True)
+        for p in plans:
+            n = themed.get(p["context"])
+            if n:
+                sc = theme_mod.score(catalog["tracks"], p["tracks"] + p.get("candidates", []), n["theme"],
+                                     answers.get("free_text") or "")
+                if sc:
+                    n["theme_scores"] = sc
+        if any(n.get("theme_scores") for n in themed.values()):
+            plans = compose()
 
     # Découverte dynamique : si une playlist du jour manque de titres à te
     # faire découvrir dans SON style et SON contexte, on en cherche maintenant.
@@ -292,6 +309,9 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
 
     # Ce qu'il faut pour recalculer un remplaçant plus tard (correction depuis la playlist)
     run_intent_public = {k: v for k, v in run_intent.items() if k != "rules"}
+    if run_intent_public.get("notes"):
+        run_intent_public["notes"] = {c: {k: v for k, v in n.items() if k != "theme_scores"}
+                                      for c, n in run_intent_public["notes"].items()}
     gen_id = uuid.uuid4().hex
     now = now_iso()
     execute("""INSERT INTO generations (id, user_id, day, mode, answers, intent, status, attempt, created_at, updated_at)
@@ -428,15 +448,31 @@ def _grow_for_requests(job, sp, user_id, catalog, intent, answers, params, only_
                 note[k] = moment[k]
         voice = scene_fill.VOICE_ASK.get(note.get("vocals"), "")
         ask = ", ".join(x for x in ((sd.get("note") or "").strip(), (answers.get("free_text") or "").strip(), voice) if x)
-        if not ask or sd.get("id") not in catalog["tracks"]:
+        if sd.get("id") not in catalog["tracks"]:
+            continue
+        minutes = (intent.get("durations") or {}).get(ctx) or params["durations"].get(ctx, 60)
+        pop = note.get("popularity") or "any"
+        try:
+            # Thème : ses titres cherchés sur Spotify (5.36)
+            if note.get("theme"):
+                from daily import theme
+                if theme.find_tracks(sp, user_id, note, job):
+                    got += 1
+            # Scène peu fournie (petite bibliothèque, niche) : on cherche des
+            # titres de la scène avant de composer, comme depuis un titre (5.36)
+            short = scene_fill.shortfall(catalog, sd["id"], minutes, "near")
+            if short and intent.get("discovery", 0.4) > 0.15:
+                job.update(f"Je cherche d'autres titres autour de « {sd.get('label') or 'ton titre'} »…", force=True)
+                got += len(scene_fill.widen(sp, user_id, catalog, sd["id"], min(30, short), pop, job=job))
+        except Exception as e:
+            logger.warning("grow scene (%s): %s", ctx, e)
+        if not ask:
             continue
         note = {"prefer_families": [], "avoid_families": [], **note}
-        minutes = (intent.get("durations") or {}).get(ctx) or params["durations"].get(ctx, 60)
         try:
             short = scene_fill.request_shortfall(catalog, sd["id"], minutes, "near", note)
             if not short:
                 continue
-            pop = note.get("popularity") or "any"
             job.update(f"Je cherche des titres qui collent à ta demande pour « {sd.get('label') or 'ta playlist'} »…",
                        force=True)
             artists = scene_fill.scene_ask_artists(catalog, sd["id"], ask, pop)

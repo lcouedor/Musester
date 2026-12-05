@@ -43,9 +43,13 @@ def shortfall(catalog, seed_tid: str, minutes: int, mode: str = "near") -> int:
     from engine.scene import scene_of
     sc = scene_of(catalog, [seed_tid])
     cut = CUTS.get(mode, 0.3)
-    inside = sum(1 for tid, s in sc.items() if s >= cut and tid != seed_tid)
-    need = math.ceil(minutes * 60000 / AVG_MS * 2.0)
-    return max(0, need - inside)
+    # Un titre que l'analyse audio n'a pas encore écouté compte pour moitié
+    # (5.36) : son son est deviné, il colle moins sûrement (petites
+    # bibliothèques toutes neuves)
+    tracks = catalog["tracks"]
+    inside = sum(1.0 if (tracks.get(tid) or {}).get("emb") else 0.5
+                 for tid, s in sc.items() if s >= cut and tid != seed_tid)
+    return max(0, math.ceil(minutes * 60000 / AVG_MS * 2.0 - inside))
 
 
 _SYSTEM = """Tu es un spécialiste des scènes musicales. On te donne un titre de départ. Nomme des artistes de SA scène : ceux qu'écoute le même public, qui tournent ou collaborent avec l'artiste, du même mouvement et de la même époque. Pas des artistes du même grand genre mais d'un autre public (Eminem n'est pas de la scène de CORPSE). Si on te demande des artistes peu connus, évite les têtes d'affiche. Pour chaque artiste, donne 2 titres représentatifs (titres officiels exacts, versions studio)."""
@@ -71,19 +75,21 @@ On te donne aussi une demande (« sans paroles », « peu de chant », « plus d
 def request_shortfall(catalog, seed_tid: str, minutes: int, mode: str, note: dict) -> int:
     """Combien de titres de la scène manquent qui répondent à ce que tu
     demandes (message, voix) : jugés comme dans la composition."""
-    from engine.compose import _note_bonus
+    from engine.compose import _note_bonus, note_ok
     from engine.scene import scene_of
     sc = scene_of(catalog, [seed_tid])
     cut = CUTS.get(mode, 0.3)
-    # « Répond » = un net plus quand on demande un son (planant, doux, un
-    # genre) ; pour la voix ou la notoriété seules, ne pas aller contre
-    th = 0.3 if note.get("texture") == "ambient" or note.get("calm") or note.get("prefer_families") else 0.0
-    inside = 0
+    seed = catalog["tracks"].get(seed_tid) or {}
+    note = {**note, "seed_energy": (seed.get("f") or {}).get("energy") or 3}
+    # « Répond » (5.36, pour toute demande) : ce qui se mesure est tenu, et
+    # le reste (genres, humeurs) penche en sa faveur. Un titre pas encore
+    # écouté par l'analyse audio compte pour moitié : son son est deviné
+    inside = 0.0
     for tid, s in sc.items():
         t = catalog["tracks"].get(tid) or {}
-        if s >= cut and tid != seed_tid and t.get("f") and _note_bonus(t, note) >= th:
-            inside += 1
-    return max(0, math.ceil(minutes * 60000 / AVG_MS * 1.5) - inside)
+        if s >= cut and tid != seed_tid and t.get("f") and note_ok(t["f"], note, t) and _note_bonus(t, note) >= 0:
+            inside += 1.0 if t.get("emb") else 0.5
+    return max(0, math.ceil(minutes * 60000 / AVG_MS * 1.5 - inside))
 
 
 def scene_ask_artists(catalog, seed_tid: str, ask: str, popularity: str = "any", k: int = 14) -> list:

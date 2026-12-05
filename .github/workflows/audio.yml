@@ -2,12 +2,15 @@
 # souvent écoutés) → table audio_analysis. Incrémental : seuls les titres pas
 # encore analysés. En attendant, un titre non analysé garde la classification
 # IA seule : il n'est jamais écarté.
+# Quatre passages par jour (5.36) : la bibliothèque d'un nouveau compte passe
+# en premier, sans attendre la nuit (voir analyze.py).
 # Nécessite le secret DATABASE_URL (URL Neon). Peut aussi tourner depuis ton
 # PC : voir tools/essentia/analyze.py.
 name: audio-analysis
 on:
   schedule:
     - cron: "40 3 * * *"
+    - cron: "40 9,15,21 * * *"
   workflow_dispatch:
     inputs:
       limit:
@@ -28,6 +31,8 @@ jobs:
       # Exploration de proche en proche (radios d'artistes Deezer, refusées
       # depuis le serveur) : candidats repris par le serveur dans la journée
       - run: python tools/crawl/crawl.py --per-user 80
+        # L'exploration ne tourne qu'une fois par jour (passage de la nuit)
+        if: github.event.schedule != '40 9,15,21 * * *'
         continue-on-error: true
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}

@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.35.0'
+const VERSION = '5.36.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -540,8 +540,9 @@ async function loadHome(generated) {
 // Musester choisit le titre suivant pendant que tu écoutes. L'app ouverte
 // relance le serveur toutes les 20 s (il peut dormir) ; Spotify ne permet
 // que d'AJOUTER à la file, d'où une petite avance de 2-3 titres.
-const RADIO_CTX = ['chill', 'focus', 'drive', 'workout', 'social', 'party', 'morning']
-const RADIO_MIX = [['mine', 'Mes titres'], ['mix', 'Un peu des deux'], ['discover', 'Découvertes']]
+// Elle part toujours d'un titre (5.36) : choisi, sinon ce qui joue sur Spotify
+const RADIO_MIX = [['mine', 'Mes titres'], ['mix', 'Quelques découvertes'], ['half', 'Moitié découvertes'], ['discover', 'Surtout des découvertes']]
+const RADIO_HINT = "Ce que tu écris ici complète ta demande actuelle (« plus énergique », « moins connu »…). Écris autre chose pour changer complètement de direction."
 function radioCard() {
   const r = S.radio
   return `<button class="card radio-card tap ${r?.on ? 'on' : ''}" onclick="openRadio()"><span class="rc-ic">${ic('radio')}</span><span class="grow"><b>Mode radio</b><span class="small muted" style="display:block">${r?.on ? `En cours · ${esc(r.theme_label || '')}${r.current ? ' · ' + esc(r.current.name) : ''}` : 'Je choisis le titre suivant pendant que tu écoutes'}</span></span><span class="chev">${ic('chev')}</span></button>`
@@ -551,22 +552,20 @@ async function openRadio(seed = null) {
   if (!S.radio) { try { S.radio = await api('/api/radio') } catch (e) { toast(e.message, true); return } }
   if (seed && typeof seed.ex === 'string') seed.ex = JSON.parse(seed.ex || '[]')
   S.radioSeed = seed
-  // À partir d'un titre : par défaut, la radio suit le titre, pas un moment
-  if (seed) S.radioCtx = ''
   S.radioOpen = true
   drawRadio()
 }
 
 // Réglages de la radio (5.29) : comme pour une playlist depuis un titre ;
 // modifiables pendant l'écoute (valent dès les titres suivants)
-const RADIO_SET_DEFAULTS = { scene: 'near', energy: 0, vocals: 'any', popularity: 'any' }
-function radioSetRows(cur, withScene, live) {
-  const keys = (withScene ? ['scene'] : []).concat(['energy', 'vocals', 'popularity'])
+const RADIO_SET_DEFAULTS = { scene: 'strict', energy: 0, vocals: 'any', popularity: 'any' }
+function radioSetRows(cur, live) {
+  const keys = ['scene', 'energy', 'vocals', 'popularity']
   return keys.map(k => `<div class="label" style="margin:16px 0 8px">${MINE_LABELS[k]}</div><div class="chips">${MINE_OPTS[k].map(([v, l]) =>
     `<button class="chip ${cur[k] === v ? 'on' : ''}" aria-pressed="${cur[k] === v}" onclick="radioSet('${k}', ${JSON.stringify(v).replace(/"/g, "'")}, ${live})">${esc(l)}</button>`).join('')}</div>`).join('')
 }
 async function radioSet(k, v, live) {
-  if (!live) { S.radioSet = { ...RADIO_SET_DEFAULTS, ...(S.radioSet || {}), [k]: v }; drawRadio(); return }
+  if (!live) { keepRadioText(); S.radioSet = { ...RADIO_SET_DEFAULTS, ...(S.radioSet || {}), [k]: v }; drawRadio(); return }
   try {
     S.radio = await api('/api/radio/settings', { method: 'POST', body: { [k]: v } })
     drawRadio()
@@ -578,60 +577,111 @@ function drawRadio() {
   const r = S.radio || {}
   if (!S.radioOpen) return
   const tr = (t) => t ? `<div class="track" onclick="showTrack('${t.id}')">${cover(t.cover)}<div class="grow"><div class="tt">${esc(t.name)}</div><div class="ta">${esc((t.artists || []).join(', '))}</div></div></div>` : ''
-  let body, ctx = r.context || S.radioCtx
+  const typed = r.on ? $('radio-text')?.value : null
+  let body
   if (r.missing_scopes?.length) {
     body = `<p class="small muted">Le mode radio a besoin de deux nouvelles autorisations Spotify (voir ce qui joue, ajouter à la file d'attente) et d'un compte <b>Premium</b>.</p>
       <button class="btn primary block" style="margin-top:16px" onclick="login()">Reconnecter Spotify</button>`
   } else if (!r.on) {
-    const g = S.status?.generation?.summary?.intent?.contexts?.[0]
     const sd = S.radioSeed
-    if (!sd && !S.radioCtx) S.radioCtx = RADIO_CTX.includes(g) ? g : 'chill'
-    ctx = S.radioCtx
-    const ex = sd?.ex || []
-    const chips = (sd ? [['', "D'après le titre"]] : []).concat(RADIO_CTX.map(c => [c, CTX_FR[c] || c]))
-    body = `<p class="small muted">${sd ? `Je pars de « ${esc(sd.label)} » et je choisis des titres qui <b>sonnent</b> comme lui (écoute audio, genre voisin), puis comme ceux que tu gardes. Deux titres passés d'affilée et je m'en éloigne.` : "Lance la lecture, je choisis la suite au fil de l'eau : si tu passes deux titres d'affilée, je change de direction (genre voisin ou autre énergie). Les titres passés comptent comme des skips."}</p>
-      <div class="label" style="margin:18px 0 8px">${sd ? 'Limiter à un moment ? (facultatif)' : 'Pour quel moment ?'}</div>
-      <div class="filters">${chips.map(([c, l]) => `<button class="chip filter ${S.radioCtx === c ? 'on' : ''} ${ex.includes(c) ? 'off' : ''}" onclick="S.radioCtx='${c}';drawRadio()">${c ? `<span class="dot" style="background:var(--ctx-${CTX_KEY[c]})"></span>` : ic('radio')}${esc(l)}</button>`).join('')}</div>
-      <div class="label" style="margin:18px 0 0">Quels titres ?</div>
-      <div class="seg">${RADIO_MIX.map(([k, l]) => `<button class="${(S.radioMix || 'mix') === k ? 'on' : ''}" aria-pressed="${(S.radioMix || 'mix') === k}" onclick="S.radioMix='${k}';drawRadio()">${l}</button>`).join('')}</div>
-      <p class="small muted" style="margin-top:8px">${{ mine: 'Seulement des titres que tu as likés ou déjà écoutés.', mix: 'Surtout tes titres, avec une découverte de temps en temps (environ un titre sur trois).', discover: sd ? "Que des titres que tu ne connais pas. Je cherche ceux qui sonnent comme le titre de départ : les premiers arrivent au bout d'une minute environ." : 'Que des titres que tu ne connais pas.' }[S.radioMix || 'mix']}</p>
-      ${radioSetRows({ ...RADIO_SET_DEFAULTS, ...(S.radioSet || {}) }, !!sd, false)}
-      ${sd && ctx && ex.includes(ctx) ? `<div class="warn">« ${esc(sd.label)} » est exclu de « ${esc(CTX_FR[ctx])} » : la radio ne pourra pas rester dans son style. Choisis plutôt « D'après le titre ».</div>` : ''}
+    const mixc = S.radioMix || 'mix'
+    const seedBox = sd
+      ? `<div class="track">${cover(sd.cover)}<div class="grow"><div class="tt">${esc(sd.name || sd.label)}</div><div class="ta">${esc((sd.artists || []).join(', '))}</div></div>
+          <button class="btn icon" onclick="S.radioSeed=null;keepRadioText();drawRadio()" aria-label="Changer de titre">${ic('x')}</button></div>`
+      : `<div class="search">${ic('search')}<input type="search" id="radio-q" placeholder="Un titre ou un artiste" oninput="radioSearch()"></div><div id="radio-res" class="list"></div>
+          <p class="small muted" style="margin-top:6px">Sans titre choisi, je pars de ce qui joue sur Spotify (sinon de ton dernier titre écouté).</p>`
+    body = `<p class="small muted">Je pars d'un titre et je choisis des titres qui <b>sonnent</b> comme lui, puis comme ceux que tu gardes. Deux titres passés d'affilée et je m'en éloigne.</p>
+      <div class="label" style="margin:16px 0 8px">Titre de départ</div>${seedBox}
+      <div class="label" style="margin:18px 0 8px">Découvertes</div>
+      <div class="chips">${RADIO_MIX.map(([k, l]) => `<button class="chip ${mixc === k ? 'on' : ''}" aria-pressed="${mixc === k}" onclick="keepRadioText();S.radioMix='${k}';drawRadio()">${l}</button>`).join('')}</div>
+      ${radioSetRows({ ...RADIO_SET_DEFAULTS, ...(S.radioSet || {}) }, false)}
+      <div class="label" style="margin:18px 0 8px">Une envie ?</div>
+      <textarea id="radio-text" placeholder="Facultatif. Ex. « musiques de Noël rock », « plus calme, sans paroles »">${esc(S.radioText || '')}</textarea>
+      <p class="small muted" style="margin-top:6px">Tu pourras l'affiner pendant l'écoute : ${esc(RADIO_HINT.charAt(0).toLowerCase() + RADIO_HINT.slice(1))}</p>
       <p class="small muted" style="margin-top:14px">Spotify doit être ouvert sur un de tes appareils (Premium).</p>
       <button class="btn primary block" style="margin-top:12px" id="radio-go" onclick="radioStart()">${ic('play')}Démarrer la radio</button>`
   } else {
     body = `${r.idle ? `<div class="warn" style="margin-top:16px">Autre chose joue sur Spotify : la radio attend (elle reprend dès qu'un de ses titres joue).</div>` : ''}
-      <p class="lib-sentence" style="margin-top:4px">${esc({ mine: 'Mes titres', mix: 'Un peu des deux', discover: 'Découvertes' }[r.mix] || '')} · ${esc(r.theme_label || '')}${r.energy_shift ? (r.energy_shift > 0 ? ' · plus d\'énergie' : ' · plus calme') : ''} · <span class="mono">${r.played}</span> écouté${r.played > 1 ? 's' : ''}, <span class="mono">${r.skipped}</span> passé${r.skipped > 1 ? 's' : ''}</p>
+      <p class="lib-sentence" style="margin-top:4px">${esc(Object.fromEntries(RADIO_MIX)[r.mix] || '')} · ${esc(r.theme_label || '')}${r.energy_shift ? (r.energy_shift > 0 ? ' · plus d\'énergie' : ' · plus calme') : ''} · <span class="mono">${r.played}</span> écouté${r.played > 1 ? 's' : ''}, <span class="mono">${r.skipped}</span> passé${r.skipped > 1 ? 's' : ''}</p>
       <div class="day-label">En ce moment</div>${tr(r.current) || '<p class="muted small">—</p>'}
       <div class="day-label">À suivre · <span class="mono">${(r.ahead || []).length}</span></div>${(r.ahead || []).map(tr).join('') || '<p class="muted small">Je choisis la suite…</p>'}
+      <div class="label" style="margin:18px 0 8px">Une envie ?</div>
+      ${(r.retained || []).length ? `<div class="info" style="margin-top:0">${ic('sparkle')}<span>Je retiens : ${esc(r.retained.join(' · '))}${r.notes?.length > 1 ? `<span class="small muted" style="display:block">Ton fil : ${r.notes.map(n => '« ' + esc(n) + ' »').join(' → ')}</span>` : ''}</span></div>` : ''}
+      <div class="row" style="gap:8px;align-items:flex-end"><textarea id="radio-text" class="grow" rows="2" placeholder="${(r.notes || []).length ? 'Ex. « plus énergique », « moins connu »' : 'Ex. « musiques de Noël rock », « sans paroles »'}"></textarea>
+        <button class="btn" id="radio-text-go" onclick="radioText()">${ic('wand')}</button></div>
+      <p class="small muted" style="margin-top:6px">${RADIO_HINT}${(r.notes || []).length ? ` <a href="#" onclick="event.preventDefault();radioText('')">Effacer la demande</a>` : ''}</p>
       ${(r.turns || []).length ? `<div class="info">${ic('shuffle')}<span>Changements de direction : ${r.turns.map(t => esc(t.to)).join(', ')}</span></div>` : ''}
       ${r.streak ? `<p class="small muted">${r.streak} titre passé : encore un et je change de direction.</p>` : ''}
       <details class="radio-set" ${S.radioSetOpen ? 'open' : ''} ontoggle="S.radioSetOpen=this.open"><summary class="label" style="margin-top:16px;cursor:pointer">Réglages</summary>
-        <div class="label" style="margin:16px 0 8px">Quels titres ?</div>
-        <div class="seg">${RADIO_MIX.map(([k, l]) => `<button class="${r.mix === k ? 'on' : ''}" aria-pressed="${r.mix === k}" onclick="radioSet('mix', '${k}', true)">${l}</button>`).join('')}</div>
-        ${radioSetRows({ ...RADIO_SET_DEFAULTS, ...(r.settings || {}) }, !!r.seed, true)}
+        <div class="label" style="margin:16px 0 8px">Découvertes</div>
+        <div class="chips">${RADIO_MIX.map(([k, l]) => `<button class="chip ${r.mix === k ? 'on' : ''}" aria-pressed="${r.mix === k}" onclick="radioSet('mix', '${k}', true)">${l}</button>`).join('')}</div>
+        ${radioSetRows({ ...RADIO_SET_DEFAULTS, ...(r.settings || {}) }, true)}
         <p class="small muted" style="margin-top:8px">Les 2-3 titres déjà dans la file Spotify y restent ; la suite suit tes réglages.</p>
       </details>
       <div class="row" style="margin-top:16px;gap:10px"><a class="btn grow primary" href="https://open.spotify.com/playlist/${r.playlist}" target="_blank" rel="noopener">${ic('play')}Spotify</a><button class="btn grow outline" onclick="radioStop()">Arrêter</button></div>
       <p class="small muted" style="margin-top:12px">Garde l'app ouverte (même en arrière-plan quelques minutes) : c'est elle qui me réveille pour choisir la suite. Arrêter la radio ne coupe pas la musique.</p>`
   }
   const sc = r.on ? r.seed_track : S.radioSeed
-  const art = !ctx && sc?.cover ? `<img src="${esc(sc.cover)}" alt="" style="width:72px;height:72px;border-radius:var(--r-cover);object-fit:cover;flex:none">`
-    : mcover(ctx || 'social', '', '').replace('style="', 'style="width:72px;height:72px;')
-  const title = r.on ? (r.context_label || CTX_FR[ctx] || 'Radio') : (S.radioSeed ? `D'après « ${S.radioSeed.label} »` : 'Je choisis la suite')
+  const art = sc?.cover ? `<img src="${esc(sc.cover)}" alt="" style="width:72px;height:72px;border-radius:var(--r-cover);object-fit:cover;flex:none">`
+    : mcover('social', '', '').replace('style="', 'style="width:72px;height:72px;')
+  const title = r.on ? (r.context_label || 'Radio') : (S.radioSeed ? `D'après « ${S.radioSeed.label} »` : 'Je choisis la suite')
   openSheet(`<div class="th">${art}
-      <div class="grow"><div class="label">${r.on ? 'Radio allumée' : 'Mode radio'}</div><h3 style="margin:4px 0 0">${esc(title)}</h3></div></div>${body}`, ctx ? ctxTint(ctx) : null)
+      <div class="grow"><div class="label">${r.on ? 'Radio allumée' : 'Mode radio'}</div><h3 style="margin:4px 0 0">${esc(title)}</h3></div></div>${body}`)
+  if (typed && $('radio-text')) $('radio-text').value = typed
   $('sheet').dataset.radio = '1'
 }
 
 async function radioStart() {
   const go = $('radio-go'); if (go) { go.disabled = true; go.innerHTML = '<span class="spinner"></span>Je lance…' }
   try {
-    S.radio = await api('/api/radio/start', { method: 'POST', body: { context: S.radioCtx || null, seed: S.radioSeed?.id, mix: S.radioMix || 'mix', settings: { ...RADIO_SET_DEFAULTS, ...(S.radioSet || {}) } } })
-    S.radioSeed = null
+    keepRadioText()
+    S.radio = await api('/api/radio/start', { method: 'POST', body: { seed: S.radioSeed?.id, mix: S.radioMix || 'mix', text: S.radioText || '', settings: { ...RADIO_SET_DEFAULTS, ...(S.radioSet || {}) } } })
+    S.radioSeed = null; S.radioText = 
     radioLoop(); updateRadioPill(); drawRadio()
     if (S.screen === 'today' && !S.inQuestions && !S.genJob) renderToday()
   } catch (e) { toast(e.message, true); if ($('radio-go')) { $('radio-go').disabled = false; $('radio-go').innerHTML = `${ic('play')}Démarrer la radio` } }
+}
+
+function keepRadioText() { if ($('radio-text') && !S.radio?.on) S.radioText = $('radio-text').value }
+
+async function radioText(v) {
+  const text = v ?? ($('radio-text')?.value || '').trim()
+  if (v === undefined && !text) return
+  const b = $('radio-text-go'); if (b) { b.disabled = true; b.innerHTML = '<span class="spinner"></span>' }
+  try {
+    S.radio = await api('/api/radio/text', { method: 'POST', body: { text } })
+    drawRadio()
+    toast(!text ? 'Demande effacée : je suis le son du titre' : S.radio.text_mode === 'refine' ? 'Demande complétée pour les prochains titres' : 'Nouvelle demande pour les prochains titres')
+  } catch (e) { toast(e.message, true); if (b) { b.disabled = false; b.innerHTML = ic('wand') } }
+}
+
+let _rs
+function radioSearch() {
+  clearTimeout(_rs)
+  _rs = setTimeout(async () => {
+    const q = $('radio-q')?.value.trim() || ''
+    const box = $('radio-res')
+    if (!box) return
+    if (q.length < 2) { box.innerHTML = ''; return }
+    box.innerHTML = skeleton(3)
+    const [mine, all] = await Promise.all([
+      api(`/api/search?q=${encodeURIComponent(q)}`).catch(() => []),
+      api(`/api/spotify/search?q=${encodeURIComponent(q)}`).catch(() => []),
+    ])
+    const seen = new Set(mine.map(t => t.id))
+    S.radioRes = [...mine.slice(0, 6).map(t => ({ ...t, mine: true })), ...all.filter(t => !seen.has(t.id))].slice(0, 12)
+    if ($('radio-q')?.value.trim() !== q || !$('radio-res')) return
+    $('radio-res').innerHTML = S.radioRes.length ? S.radioRes.map((t, i) => `<div class="track" onclick="pickRadioSeed(${i})">${cover(t.cover)}
+      <div class="grow"><div class="tt">${esc(t.name)}</div><div class="ta">${esc((t.artists || []).join(', '))}${t.mine ? ' · dans tes titres' : ''}</div></div></div>`).join('')
+      : '<p class="small muted" style="margin:10px 0">Rien trouvé.</p>'
+  }, 300)
+}
+function pickRadioSeed(i) {
+  const t = (S.radioRes || [])[i]
+  if (!t) return
+  keepRadioText()
+  S.radioSeed = { id: t.id, name: t.name, label: t.name, artists: t.artists, cover: t.cover }
+  drawRadio()
 }
 
 async function radioStop() {
@@ -650,7 +700,9 @@ async function radioTick() {
     S.radio = await api('/api/radio/tick', { method: 'POST', quiet: true })
     if (S.radio.error) toast(S.radio.error, true)
     updateRadioPill()
-    if (S.radioOpen && $('sheet').dataset.radio === '1' && !$('sheet').classList.contains('hidden')) drawRadio()
+    // Pas pendant que tu écris : redessiner fermerait le clavier
+    const writing = $('radio-text') && (document.activeElement === $('radio-text') || $('radio-text').value)
+    if (S.radioOpen && $('sheet').dataset.radio === '1' && !$('sheet').classList.contains('hidden') && !writing) drawRadio()
   } catch (e) { console.warn(e) }
 }
 function updateRadioPill() {
@@ -1637,7 +1689,7 @@ const MINE_DEFAULTS = { minutes: 90, scene: 'near', discovery: 'balanced', popul
 const MINE_OPTS = {
   minutes: [[45, '45 min'], [60, '1 h'], [90, '1 h 30'], [120, '2 h'], [180, '3 h'], [300, '5 h']],
   scene: [['strict', 'Sa scène', "Les artistes de son univers, rien d'autre (plus courte s'il le faut)"], ['near', 'Et ses voisines', "Sa scène et celles qui s'en approchent"], ['open', "Le son d'abord", 'Tout ce qui sonne pareil, même ailleurs'], ['any', 'Tous styles', 'Le style compte peu : ce que tu demandes (calme, voix, message) prime']],
-  discovery: [['comfort', 'Mes titres'], ['balanced', 'Un peu des deux'], ['explore', 'Découvertes']],
+  discovery: [['comfort', 'Mes titres'], ['balanced', 'Quelques découvertes'], ['explore', 'Moitié découvertes'], ['adventure', 'Surtout des découvertes']],
   popularity: [['any', 'Peu importe'], ['underground', 'Peu connus'], ['known', 'Connus']],
   energy: [[-1, 'Plus calme'], [0, 'Comme le titre'], [1, 'Plus intense']],
   vocals: [['any', 'Peu importe'], ['vocal', 'Chanté'], ['fewer', 'Peu de chant'], ['instrumental', 'Sans paroles']],

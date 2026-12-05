@@ -448,11 +448,13 @@ def test_radio_keeps_a_small_lead_detects_skips_and_turns(env, monkeypatch):
     from daily import radio
     monkeypatch.setattr(radio, "get_valid_token", lambda uid: "tok")
     monkeypatch.setattr(radio, "missing_scopes", lambda uid: [])
-    FakePlayer.queue = []
+    FakePlayer.queue, FakePlayer.current = [], None
     sp = FakePlayer()
-    st = radio.start("u1", "drive", sp=sp)
+    # Sans titre choisi ni rien qui joue : le dernier titre écouté (5.36)
+    db.execute("INSERT INTO plays (user_id, played_at, track_id) VALUES ('u1', '2026-11-30T10:00:00Z', 'rock1')")
+    st = radio.start("u1", None, sp=sp)
     assert st["on"] and st["playlist"] and len(FakePlayer.queue) == radio.LEAD_MAX
-    first_theme = st["theme"]
+    assert st["seed"] == "rock1" and st["context"] is None
     # Écoute complète du premier titre (tick à 190 s), puis titre suivant
     t0 = 1_000_000.0
     radio.tick("u1", sp=sp, now=t0)
@@ -470,7 +472,6 @@ def test_radio_keeps_a_small_lead_detects_skips_and_turns(env, monkeypatch):
         FakePlayer.next_track(progress=2000)
         s = radio.tick("u1", sp=sp, now=base + 5)
     assert s["skipped"] == 2 and s["turns"]
-    assert s["theme"] != first_theme or s["energy_shift"] != 0
     assert db.fetchone("SELECT COUNT(*) AS n FROM skips WHERE user_id = 'u1'")["n"] == 2
     assert len(FakePlayer.queue) >= radio.LEAD_MIN
     # Autre chose joue : la radio se met en veille et n'ajoute rien
@@ -479,6 +480,32 @@ def test_radio_keeps_a_small_lead_detects_skips_and_turns(env, monkeypatch):
     s = radio.tick("u1", sp=sp, now=t0 + 1000)
     assert s["idle"] and len(FakePlayer.queue) == n
     assert not radio.stop("u1")["on"]
+
+
+def test_radio_text_refines_the_current_request(env, monkeypatch):
+    """Ce qu'on écrit pendant l'écoute complète la demande en cours (le fil
+    est gardé) ; une demande sans rapport la remplace ; vide : plus rien."""
+    from daily import radio
+    monkeypatch.setattr(radio, "get_valid_token", lambda uid: "tok")
+    monkeypatch.setattr(radio, "missing_scopes", lambda uid: [])
+    FakePlayer.queue, FakePlayer.current = [], None
+    sp = FakePlayer()
+    st = radio.start("u1", None, seed_track="rock1", sp=sp, text="rock calme")
+    assert st["notes"] == ["rock calme"] and st["retained"]
+    assert radio.DEFAULTS["scene"] == "strict"
+    s = radio.set_text("u1", "plus énergique", sp=sp)
+    assert s["text_mode"] == "refine" and s["notes"] == ["rock calme", "plus énergique"]
+    assert "rock calme" in s["text"] and "énergique" in s["text"]
+    s = radio.set_text("u1", "finalement plus doux", sp=sp)
+    assert len(s["notes"]) == 3 and "rock calme" in s["text"]
+    s = radio.set_text("u1", "du rap des années 90 pour la route", sp=sp)
+    assert s["text_mode"] == "new" and s["notes"] == ["du rap des années 90 pour la route"]
+    s = radio.set_text("u1", "", sp=sp)
+    assert not s["notes"] and not s["retained"]
+    # La suite se choisit toujours
+    FakePlayer.progress = 190000
+    radio.tick("u1", sp=sp, now=2_000_000.0)
+    assert len(FakePlayer.queue) >= radio.LEAD_MIN
 
 
 def test_radio_from_a_track_follows_its_sound(env, monkeypatch):
@@ -794,10 +821,15 @@ def test_underground_note_holds_back_famous_artists():
 
 
 def test_ambient_note_prefers_calm_instrumentals():
-    from engine.compose import _note_bonus
-    note = {"texture": "ambient", "prefer_families": [], "avoid_families": []}
-    pad = {"f": {"family": "ambient", "energy": 1, "vocals": "instrumental", "heaviness": 1, "lyrics_focus": 0}}
-    song = {"f": {"family": "pop", "energy": 3, "vocals": "vocal", "heaviness": 2, "lyrics_focus": 1}}
+    """5.36 : « planant » n'a plus de code à part, il passe par les critères
+    généraux (énergie max, peu de chant, humeurs, style libre)."""
+    from engine.compose import _note_bonus, clean_note
+    from daily.questions import _keywords
+    note = clean_note(_keywords("quelque chose de planant", {}))
+    assert note["energy_max"] == 3 and note["genre_free"] and note["vocals"] == "fewer"
+    pad = {"id": "a", "f": {"family": "ambient", "energy": 1, "vocals": "instrumental", "heaviness": 1, "lyrics_focus": 0,
+                            "moods": ["dreamy"]}}
+    song = {"id": "b", "f": {"family": "pop", "energy": 3, "vocals": "vocal", "heaviness": 2, "lyrics_focus": 1}}
     assert _note_bonus(pad, note) > _note_bonus(song, note) + 2
 
 

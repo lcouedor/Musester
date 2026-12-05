@@ -7,7 +7,7 @@ Ce document décrit l'app telle qu'elle est. L'historique des choix est dans les
 - **Le matin** : tu coches 1 à 4 titres parmi 9 propositions (ce que tu écoutes ou aimes en ce moment, des sons variés), ou n'importe quel titre de ta bibliothèque. Les titres qui vont ensemble partagent une playlist ; chaque playlist démarre par son titre et reste dans son son. Trois questions préremplies (énergie, durée, découverte), un genre à éviter, et un texte libre facultatif (« underground », « focus la journée et sport le soir »…). « Fais-moi confiance » part des deux premières propositions.
 - **Mes playlists** : une playlist gardée, construite autour d'un titre (de ta bibliothèque ou de tout Spotify) et de sa **scène**, avec des réglages (durée, fidélité à la scène, découverte, notoriété, énergie, voix, message). Rafraîchissable, supprimable.
 - **Statistiques** (Réglages) : artistes et titres les plus écoutés, titres et artistes découverts grâce à Musester (proposés inconnus puis vraiment écoutés), titres likés grâce à lui, sur 1 mois, 6 mois ou 1 an (`daily/stats.py`).
-- **Radio** : Musester choisit le titre suivant pendant que tu écoutes, dans la scène du titre de départ et des titres que tu gardes. Réglages comme pour une playlist depuis un titre (quels titres, rester dans sa scène / ses voisines / le son d'abord / tous styles, énergie, voix), modifiables pendant l'écoute : ils valent dès les titres suivants (les 2-3 déjà en file Spotify y restent).
+- **Radio** : Musester choisit le titre suivant pendant que tu écoutes, dans la scène du titre de départ et des titres que tu gardes. Elle part toujours d'un titre (choisi, sinon ce qui joue sur Spotify, sinon le dernier écouté), sans moment d'écoute. Réglages comme pour une playlist depuis un titre (découvertes, rester dans « Sa scène » par défaut / ses voisines / le son d'abord / tous styles, énergie, voix, notoriété), modifiables pendant l'écoute : ils valent dès les titres suivants (les 2-3 déjà en file Spotify y restent). Une demande en mots, comme pour une playlist ; écrire de nouveau pendant l'écoute la complète (l'IA tient le fil : « Noël rock » → « plus énergique » → « plus doux finalement » reste Noël rock) ou la remplace si elle n'a pas de rapport ; l'app affiche « Je retiens : … ».
 - **Affiner une playlist** : « pas ici » (remplacé à la même place), « pas aujourd'hui », « plus jamais », et des **duels** « lequel va mieux ici ? » qui ajustent la playlist et sont retenus.
 - **Mes goûts** : bibliothèque, découvertes, à approfondir, statuts (j'adore, incontournable, à explorer, pas pour moi), règles personnelles, fiches des titres corrigeables, et « À trancher » (désaccords entre l'IA et l'écoute audio).
 
@@ -52,7 +52,7 @@ web/             front mobile-first, JS sans framework
 tools/
   crawl/         exploration nocturne (GitHub Actions) : fans, artistes proches, candidats
   essentia/      analyse audio nocturne (GitHub Actions)
-.github/workflows/  collect.yml (toutes les heures), audio.yml (chaque nuit)
+.github/workflows/  collect.yml (toutes les heures), audio.yml (4 fois par jour, exploration la nuit)
 ```
 
 ## 3. Données
@@ -71,7 +71,7 @@ Le schéma est créé au démarrage (`schema.py`) ; une colonne ajoutée plus ta
 
 ## 4. Flux
 
-- **Chaque nuit** (GitHub Actions, d'où Deezer répond) : `tools/crawl/crawl.py` remplit les fans et les artistes proches, et explore de proche en proche à partir de tes titres de départ récents et de leurs proches ; `tools/essentia/analyze.py` analyse les nouveaux titres.
+- **Chaque nuit** (GitHub Actions, d'où Deezer répond) : `tools/crawl/crawl.py` remplit les fans et les artistes proches, et explore de proche en proche à partir de tes titres de départ récents et de leurs proches ; `tools/essentia/analyze.py` analyse les nouveaux titres (et de nouveau à 9 h 40, 15 h 40, 21 h 40 UTC, nouveaux comptes en premier).
 - **Chaque heure** : `POST /api/cron/collect` (jeton `X-Cron-Token`) collecte les écoutes et les nouveaux likes, reprend les candidats de la nuit dans les découvertes, rattache les nouveaux sous-genres à une scène, lance l'analyse des titres non classés, retente les paroles manquées (lrclib coupe souvent sous la charge ; titre nu sans « feat. » ni « from … » ; un titre introuvable est retenté au bout de 60 jours, ceux qui y gagnent sont reclassés), puis fait le ménage du jour.
 - **À l'ouverture** : une préparation (reprenable) synchronise, enrichit, classe et rafraîchit les découvertes pendant que tu réponds.
 - **Génération du matin** : intention → si une playlist a une demande (message de son titre, texte du matin, voix) que sa scène ne sait pas servir, artistes de la scène qui y répondent cherchés et classés tout de suite (comme depuis un titre) → moteur → découvertes complétées si une playlist en manque (autour de son titre de départ) → vérification des règles par l'IA → synchronisation Spotify dans des emplacements fixes.
@@ -104,6 +104,13 @@ Depuis 5.35 :
 - Seul le genre principal d'un titre de départ suspend une règle.
 - La radio a un réglage de notoriété.
 - Les titres montrés chaque matin sont gardés (`seeds_shown`) pour être renouvelés les deux jours suivants.
+
+Depuis 5.36 :
+- Toute demande passe par les mêmes critères (`clean_note`) : énergie relative ou bornée (`energy_min` / `energy_max`), voix, danse, humeurs, genres, époque, langue, notoriété, « le style passe après ta demande » (`genre_free`). Plus de cas à part (« planant » n'est qu'une demande parmi d'autres).
+- Ce qui ne se mesure pas sur un titre devient un thème (« Noël », « faire le sapin ») : l'IA nomme des titres qui y collent, cherchés sur Spotify (`daily/theme.py`, table `theme_tracks`), puis note les candidats de 0 à 3 en un appel léger, seulement quand il y a un thème. La composition recommence avec ces notes : un titre n'est remplacé que par mieux, et le hors-sujet (0) est écarté.
+- Petites bibliothèques : la part de tes titres se compte sur ceux qui répondent vraiment à la demande (un titre sans analyse audio compte pour moitié) ; ce qui manque est cherché en ligne avant de composer.
+- Découvertes en quatre niveaux : Mes titres, Quelques découvertes, Moitié découvertes, Surtout des découvertes (playlists depuis un titre et radio).
+- L'analyse audio passe quatre fois par jour ; la bibliothèque d'un compte encore peu analysé (moins de 70 %) passe en premier.
 
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
