@@ -214,6 +214,16 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
         keep = neighbours(params, plan_note(intent, ctx)) * (3 if sounds.get(ctx, {}).get("scene_mode") == "any" else 1)
         sfit = note_fits(group_fits(pool, sounds[ctx], ew, keep),
                          pool, plan_note(intent, ctx)) if is_sound(ctx) else None
+        nt0 = plan_note(intent, ctx) if is_sound(ctx) else None
+        if sfit is not None and nt0 and (nt0.get("energy_shift") or nt0.get("calm") or nt0.get("dance")) \
+                and sounds[ctx].get("family"):
+            # Plus calme / plus intense / pour danser (5.35) : les titres du même
+            # genre qui y répondent entrent en lice même un peu loin du son
+            # (autour d'un titre énergique, ses voisins en son le sont aussi)
+            fam0 = sounds[ctx]["family"]
+            for t in pool:
+                if note_ok(t["f"], nt0) and theme_coherence(t["f"], fam0) >= 0.6:
+                    sfit[t["id"]] = max(sfit.get(t["id"], 0), params["fit_threshold"] + 0.02)
         if sfit is not None:
             scenes[ctx], sfit = scene_fits(catalog, sounds[ctx], sfit, pool)
         for t in pool:
@@ -248,6 +258,14 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
                                    and scenes[ctx].get(t, 0) >= SCENE_CUT_NEAR[mode]),
                                   key=lambda t: (not ok(t), -scenes[ctx].get(t, 0)))
                     inside.update({t: fits[ctx][t] for t in near[:want - n_ok]})
+                    # Toujours trop peu (« sans paroles » autour d'un titre
+                    # chanté) : hors « Sa scène », ce qui répond à la demande
+                    # entre, au plus près du son (5.35)
+                    n_ok = sum(1 for t in inside if ok(t))
+                    if nt and mode != "strict" and n_ok < want:
+                        far = sorted((t for t in fits[ctx] if t not in inside and ok(t)),
+                                     key=lambda t: -fits[ctx][t])
+                        inside.update({t: fits[ctx][t] for t in far[:want - n_ok]})
                 floor = params.get("min_tracks_floor", 15)
                 if len(inside) < floor:
                     rest = sorted((t for t in fits[ctx] if t not in inside),
@@ -554,7 +572,7 @@ def note_ok(f: dict, note: dict) -> bool:
     """Le titre répond-il à ce qui est demandé en énergie et en voix ?"""
     e, se = f.get("energy") or 3, note.get("seed_energy") or 3
     shift = note.get("energy_shift") or 0
-    if shift > 0 and e < min(5, se + 1) - 1:
+    if shift > 0 and e < (min(4, se + 1) if se <= 3 else 4):
         return False
     # Plus calme : un cran sous le titre, mais un titre déjà doux reste doux
     if (shift < 0 or note.get("calm")) and e > max(2, se - (1 if shift < 0 else 0)):
@@ -958,10 +976,14 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         hard.append(("fame", lambda t: (t.get("fame") or 0) >= 78))
     elif note.get("popularity") == "known":
         hard.append(("fame", lambda t: t.get("fame") is not None and t["fame"] < 35))
-    dropped = {}
+    dropped, kept_hard = {}, []
+    # Tenu seulement s'il reste de quoi faire l'essentiel de la durée (5.35 :
+    # avec 8 titres suffisants, 90 min « plus calmes » donnaient 39 min)
+    floor_n = min(params.get("min_tracks_floor", 15), max(5, round(need * 0.85)))
     for key, bad in hard:
         out = {tid for tid in ctx_fits if tid not in seed_ids and bad(tracks[tid])}
-        if len(ctx_fits) - len(out) >= max(8, need * 0.35):
+        if len(ctx_fits) - len(out) >= max(floor_n, need * 0.8):
+            kept_hard.append(key)
             ctx_fits = {tid: f for tid, f in ctx_fits.items() if tid not in out}
         else:
             dropped[key] = len(ctx_fits) - len(out)
@@ -982,6 +1004,12 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             static += scene_term(scene.get(tid, 0), plan.get("scene_w", 1.0))
         if plan.get("duels"):
             static += duel_term(t, plan["duels"])
+        if sd and not (note.get("energy_shift") or note.get("calm") or note.get("dance")):
+            # « Comme le titre » (5.35) : l'énergie reste près de celle du
+            # titre de départ (un titre doux donnait une playlist à 3,3)
+            se0 = (intent.get("_seed_energy") or {}).get(ctx)
+            if se0:
+                static -= 0.6 * max(0.0, abs((t["f"].get("energy") or 3) - se0) - 0.5)
         if sd:
             # Classés par ressemblance avec le titre (ou l'artiste) de départ
             static += w.get("seed", 1.4) * (0.5 if any_style else 1.0) * \
@@ -1055,6 +1083,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     # « Surtout les tiens » : la limite tient même pour atteindre la durée
     # (5.34) ; une playlist plus courte de tes titres plutôt que 25 % d'inconnus
     comfort = discovery <= 0.15
+    if comfort:
+        unknown_cap = targets["deep_cut"] + targets["new_artist"] + 0.02
     explore_cap = params.get("deepen_per_day", 3)
     if plan.get("scene") and (sd or {}).get("solo"):
         explore_cap = 99  # depuis un titre : découvrir la scène est le but
@@ -1142,7 +1172,6 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     # playlist de 2 titres. On élargit alors à tout ce qui convient au moment,
     # même hors du style, en prenant les plus proches du son. Proportionnel à
     # la durée demandée (5.34) : 45 min n'en exigent pas 15
-    floor_n = min(params.get("min_tracks_floor", 15), max(5, round(need * 0.85)))
     if len(selected) < floor_n:
         for tid, fit in ctx_fits.items():
             if tid not in cands:
@@ -1164,8 +1193,9 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     for txt in plan.get("waived") or []:
         warnings.append(f"Règle « {txt} » suspendue ici : ton titre de départ la contredit.")
     if dropped.get("vocals") is not None:
-        warnings.append(f"Peu de titres sans paroles autour de celui-ci ({dropped['vocals']}) : "
-                        "quelques titres chantés complètent la playlist.")
+        sung = sum(1 for t in selected if tracks[t]["f"].get("vocals") == "vocal")
+        warnings.append(f"Pas assez de titres sans paroles autour de celui-ci : {sung} titres chantés sur "
+                        f"{len(selected)}. « Tous styles » ou « Le son d'abord » en trouvent davantage.")
     if "mood" in dropped:
         warnings.append("Peu de titres " + ("plus intenses" if (note.get("energy_shift") or 0) > 0 else
                                             "dansants" if note.get("dance") else "plus calmes")
@@ -1173,13 +1203,20 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     if "fame" in dropped:
         warnings.append("Pas assez de titres à la notoriété demandée autour de celui-ci : "
                         "certains n'y répondent pas tout à fait.")
-    if dur < target_ms * 0.9 and plan.get("scene") and (sd or {}).get("solo"):
+    smode = (sd or {}).get("scene_mode")
+    asked = {"vocals": "sans paroles", "mood": "plus intenses" if (note.get("energy_shift") or 0) > 0 else
+             "dansants" if note.get("dance") else "plus calmes", "fame": "à la notoriété demandée"}
+    if dur < target_ms * 0.9 and kept_hard:
+        warnings.append(f"{got_min} min sur les {want_min} demandées : il n'y a pas plus de titres "
+                        f"{' et '.join(asked[k] for k in kept_hard)} ici. Plus courte plutôt que de mettre des "
+                        "titres qui ne répondent pas à ta demande.")
+    elif dur < target_ms * 0.9 and comfort and any(tracks[t]["_cat"] in ("deep_cut", "new_artist") for t in cands):
+        warnings.append(f"{got_min} min sur les {want_min} demandées : pas assez de tes titres ici, et tu as "
+                        "choisi « Mes titres ». « Un peu des deux » la complète avec des découvertes.")
+    elif dur < target_ms * 0.9 and plan.get("scene") and (sd or {}).get("solo"):
         warnings.append(f"{got_min} min sur les {want_min} demandées ({len(selected)} titres) : c'est tout ce que "
                         "j'ai qui répond à ta demande dans cette scène, même en allant chercher ses artistes proches. "
                         "L'exploration de cette nuit part de ce titre pour en trouver d'autres.")
-    elif dur < target_ms * 0.9 and comfort and any(tracks[t]["_cat"] in ("deep_cut", "new_artist") for t in cands):
-        warnings.append(f"{got_min} min sur les {want_min} demandées : pas assez de tes titres ici, et tu as choisi "
-                        "« Mes titres ».")
     elif dur < target_ms * 0.9:
         warnings.append(f"{got_min} min sur les {want_min} demandées ({len(selected)} titres) : {diag['fit_ok']} titres "
                         f"{'ressemblent à ton titre de départ' if is_sound(ctx) else 'conviennent à ce moment'}, "
@@ -1188,8 +1225,12 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     if prev and len(selected) >= 8:
         again = sum(1 for t in selected if t in prev)
         if again / len(selected) > 0.6:
+            tip = ("Élargir la scène ou passer en « Découvertes » en apportera d'autres."
+                   if smode in ("strict", "near") or (sd and not smode) else
+                   "Passer en « Découvertes » en apportera d'autres." if discovery < 0.6 else
+                   "L'exploration de cette nuit part de ce titre pour en trouver d'autres.")
             warnings.append(f"{again} titres sur {len(selected)} reviennent : il y a peu d'autres titres qui "
-                            "répondent à ta demande ici. Élargir la scène ou passer en découvertes en apportera d'autres.")
+                            f"répondent à ta demande ici. {tip}")
     # Courbe d'énergie (5.34) : une soirée dansante monte puis redescend, une
     # demande douce s'apaise au lieu de finir fort
     flow = None
@@ -1251,7 +1292,8 @@ def plan_note(intent, ctx):
         g["energy_shift"] = intent["energy_shift"]
         if intent["energy_shift"] < 0:
             g["calm"] = True
-    for k, v in (intent.get("moment") or {}).items():
+    own = (intent.get("moments") or {}).get(ctx)
+    for k, v in (intent.get("moment") or ({} if own else intent.get("moment_default")) or {}).items():
         if v not in (None, "any", False):
             g[k] = v
     if intent.get("vibe") not in (None, "auto"):
@@ -1308,7 +1350,7 @@ def _note_bonus(t, note) -> float:
     if shift < 0:
         b -= 1.2 * max(0, e - (max(2, se - 1) + 0.5))
     elif shift > 0:
-        b -= 1.2 * max(0, (min(5, se + 1) - 0.5) - e)
+        b -= 1.2 * max(0, min(5, se + 1) - e)
     # Ambiance et humeurs dites en mots (« mélancolique », « soirée pluvieuse »)
     if note.get("vibe") not in (None, "auto"):
         b += 1.6 * vibe_score(f, note["vibe"])

@@ -139,9 +139,12 @@ def build_questions(user_id: str, day: str, hour: int = 9) -> dict:
 
 
 def _suggestions(user_id: str, day: str) -> list:
-    from daily.seeds import suggest
+    from daily.seeds import suggest, remember_shown
     try:
-        return suggest(user_id, day)
+        out = suggest(user_id, day)
+        # Le premier jeu montré ce jour-là est celui qu'on retient (5.35)
+        remember_shown(user_id, day, [x["id"] for x in out])
+        return out
     except Exception as e:
         logger.warning("seed suggestions failed: %s", e)
         return []
@@ -227,7 +230,7 @@ _KW = {
                     r"instrumenta\w*|zéro (paroles?|voix|chant))",
     "fewer": r"(peu de (chant|voix|paroles?)|voix discrètes?|pas trop de (chant|voix|paroles?)|un peu de (chant|voix))",
     "vocal": r"(\bchant[ée]e?s?\b|avec (des )?(paroles?|voix)|à texte|à chanter|paroles qui)",
-    "energy": r"\b(énergiques?|p[êe]chus?|intenses?|patate|qui bouge|ça bouge|nerveu\w*|bourrin\w*|à fond|qui envoie)\b",
+    "energy": r"\b(énergiques?|énergie|p[êe]chus?|intenses?|patate|qui bouge|ça bouge|nerveu\w*|bourrin\w*|à fond|qui envoie)\b",
     "dance": r"\b(dans(e|er|ant|ante|ants|antes|able)|danse|dancefloor|club|faire danser|bouger)\b",
     "underground": r"(underground|(pas|peu) (trop |très |si )?connus?|confidentiel\w*|pas mainstream|méconnus?|obscurs?|pépites?)",
     "known": r"\b(connus|classiques|tubes|hits|mainstream|incontournables)\b",
@@ -249,7 +252,9 @@ _MOOD_KW = [
     (r"\b(rageu\w*|colère|vénère|énervé\w*|agressi\w*)\b", ["aggressive"]),
     (r"\b(introspecti\w*|pensi\w*|réfléchi\w*|contemplati\w*)\b", ["introspective", "dreamy"]),
 ]
-_NEG = re.compile(r"\b(pas|rien|jamais|sans|aucun\w*|ni)\b(\s+[\w']+){0,2}\s*$")
+# Négation : « pas », « rien de », « pas trop », « pas du tout », « pas d' »…
+# mais pas « sans paroles et calme » (seuls de petits mots entre les deux)
+_NEG = re.compile(r"\b(pas|rien|jamais|sans|aucun\w*|ni|peu)\b(\s*\b(trop|très|si|du|de|des|d'|tout|vraiment|assez|beaucoup)\b'?){0,2}\s*(d')?$")
 
 
 def _find(rx: str, t: str) -> tuple:
@@ -292,8 +297,9 @@ def _keywords(text: str, out: dict) -> dict:
         out["calm"] = False
         out["energy_shift"] = 0 if re.search(r"pas (trop|très|si)\b", t) else 1
     elif energy_neg:
+        # « pas d'énergie » = plus calme ; « pas trop intense » = juste pas à fond
         out["calm"] = False
-        out["energy_shift"] = -1
+        out["energy_shift"] = 0 if re.search(r"pas (trop|très|si)\b", t) else -1
     if has["ambient"]:
         out["texture"] = "ambient"
     if has["instrumental"]:

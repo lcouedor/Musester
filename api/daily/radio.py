@@ -65,8 +65,8 @@ NEW_FLOOR = 0.6   # ressemblance sonore minimale d'un titre inconnu au point de 
 # Réglages (5.29), comme pour une playlist depuis un titre ; modifiables
 # pendant l'écoute, ils valent pour les titres suivants
 SETTINGS = {"scene": ("strict", "near", "open", "any"), "energy": (-1, 0, 1),
-            "vocals": ("any", "vocal", "fewer", "instrumental")}
-DEFAULTS = {"scene": "near", "energy": 0, "vocals": "any"}
+            "vocals": ("any", "vocal", "fewer", "instrumental"), "popularity": ("any", "underground", "known")}
+DEFAULTS = {"scene": "near", "energy": 0, "vocals": "any", "popularity": "any"}
 # Scène : seuil d'un inconnu, seuil d'un de tes titres, poids de la scène
 SCENE_CFG = {"strict": (0.5, 0.35, 3.4), "near": (0.3, 0.15, RADIO_SCENE_W), "open": (0.0, 0.0, 0.8),
              "any": (0.0, 0.0, 0.0)}
@@ -88,11 +88,12 @@ def clean_settings(raw: dict = None) -> dict:
 
 def _note(st) -> dict:
     """Les réglages sous la forme qu'utilise le moteur (énergie, voix)."""
-    s = st.get("settings") or DEFAULTS
-    if s["energy"] == 0 and s["vocals"] == "any":
+    s = {**DEFAULTS, **(st.get("settings") or {})}
+    if s["energy"] == 0 and s["vocals"] == "any" and s["popularity"] == "any":
         return None
     return {"prefer_families": [], "avoid_families": [], "energy_shift": s["energy"], "calm": s["energy"] < 0,
-            "vocals": None if s["vocals"] == "any" else s["vocals"], "seed_energy": st.get("seed_energy")}
+            "vocals": None if s["vocals"] == "any" else s["vocals"], "seed_energy": st.get("seed_energy"),
+            "popularity": s["popularity"]}
 _locks = {}
 _locks_guard = threading.Lock()
 
@@ -241,7 +242,7 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
     def is_new(t):
         lp = t.get("last_proposed_days")
         return not known(t) and not (t.get("plays_n") or 0) and not (lp is not None and lp < 1)
-    cfg = st.get("settings") or DEFAULTS
+    cfg = {**DEFAULTS, **(st.get("settings") or {})}
     new_th, known_th, scene_w = SCENE_CFG[cfg["scene"]]
     note = _note(st)
     out = []
@@ -264,7 +265,9 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
         if want_new:
             fresh = [t for t in st.get("fresh", []) if t not in excluded and t not in out
                      and not (t in tracks and (R.penalty(tracks[t], ctx or "radio", rules)
-                                               or any(a in last_arts for a in tracks[t].get("artist_ids") or [])))]
+                                               or any(a in last_arts for a in tracks[t].get("artist_ids") or [])
+                                               or (cfg["popularity"] == "underground" and (tracks[t].get("fame") or 0) >= 78)
+                                               or (cfg["popularity"] == "known" and (tracks[t].get("fame") or 99) < 35)))]
             if fresh:
                 out.append(fresh[0])
                 st["fresh"] = [t for t in st.get("fresh", []) if t != fresh[0]]
@@ -276,6 +279,10 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
                     or song(t) in used_songs:
                 continue
             if (mix == "mine" and not known(t)) or (want_new and not is_new(t)):
+                continue
+            fame = t.get("fame")
+            if fame is not None and ((cfg["popularity"] == "underground" and fame >= 78)
+                                     or (cfg["popularity"] == "known" and fame < 35)):
                 continue
             fit = 1.0
             if ctx:

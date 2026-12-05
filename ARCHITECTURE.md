@@ -96,6 +96,15 @@ Poids : écrasant pour une playlist depuis un titre (`SCENE_MODES` stricte / pro
 - Courbe d'énergie en arche pour danser, descendante pour une demande douce.
 - Le matin, deux titres à plus d'un cran d'énergie d'écart ne partagent pas une playlist.
 
+Depuis 5.35 :
+- Une demande explicite n'écarte les titres qui la contredisent que s'il en reste assez pour 80 % de la durée ; sinon la playlist est complétée et ça se dit.
+- Hors « Sa scène », les titres qui répondent à la demande (sans paroles, plus calme…) entrent même loin de la scène, au plus près du son.
+- « Comme le titre » garde l'énergie près du titre de départ.
+- Refaire écarte les trois versions précédentes.
+- Seul le genre principal d'un titre de départ suspend une règle.
+- La radio a un réglage de notoriété.
+- Les titres montrés chaque matin sont gardés (`seeds_shown`) pour être renouvelés les deux jours suivants.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

@@ -78,7 +78,10 @@ def penalty(t: dict, ctx: str, rules: list) -> float:
 
 
 def waived_for(seed_tracks: list, rules: list) -> list:
-    """Règles qui restent actives pour une playlist partie de ces titres."""
+    """Règles qui restent actives pour une playlist partie de ces titres.
+    Seul le genre principal d'un titre de départ suspend une règle (5.35) :
+    Calogero, rangé aussi « rap » en second, suspendait « jamais de rap »."""
+    seed_tracks = [{**t, "f": {**(t.get("f") or {}), "family2": None}} for t in seed_tracks or []]
     out = []
     for r in rules or []:
         if has_criteria(r) and seed_tracks and (

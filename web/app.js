@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.34.0'
+const VERSION = '5.35.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -559,9 +559,9 @@ async function openRadio(seed = null) {
 
 // Réglages de la radio (5.29) : comme pour une playlist depuis un titre ;
 // modifiables pendant l'écoute (valent dès les titres suivants)
-const RADIO_SET_DEFAULTS = { scene: 'near', energy: 0, vocals: 'any' }
+const RADIO_SET_DEFAULTS = { scene: 'near', energy: 0, vocals: 'any', popularity: 'any' }
 function radioSetRows(cur, withScene, live) {
-  const keys = (withScene ? ['scene'] : []).concat(['energy', 'vocals'])
+  const keys = (withScene ? ['scene'] : []).concat(['energy', 'vocals', 'popularity'])
   return keys.map(k => `<div class="label" style="margin:16px 0 8px">${MINE_LABELS[k]}</div><div class="chips">${MINE_OPTS[k].map(([v, l]) =>
     `<button class="chip ${cur[k] === v ? 'on' : ''}" aria-pressed="${cur[k] === v}" onclick="radioSet('${k}', ${JSON.stringify(v).replace(/"/g, "'")}, ${live})">${esc(l)}</button>`).join('')}</div>`).join('')
 }

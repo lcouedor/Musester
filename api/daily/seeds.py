@@ -18,7 +18,7 @@ from engine.data import cached_catalog
 from engine.fit import sound_vec, sound_sim
 from engine.params import merged
 from engine.vocab import FAMILY_FR
-from util import jloads, settings_get
+from util import jloads, jdumps, settings_get
 
 
 def _recent_seeds(user_id: str, day: str) -> set:
@@ -32,17 +32,22 @@ def _recent_seeds(user_id: str, day: str) -> set:
 
 
 def _shown_before(user_id: str, day: str) -> set:
-    """Titres proposés les deux matins d'avant (5.34) : 5 sur 9 revenaient
-    chaque jour, seuls les titres déjà cochés étaient écartés."""
+    """Titres réellement proposés les deux matins d'avant (5.35)."""
     from datetime import date, timedelta
+    since = (date.fromisoformat(day) - timedelta(days=2)).isoformat()
     out = set()
-    for k in (1, 2):
-        d = (date.fromisoformat(day) - timedelta(days=k)).isoformat()
-        out |= {x["id"] for x in suggest(user_id, d, _rotate=False)}
+    for r in fetchall("SELECT ids FROM seeds_shown WHERE user_id = ? AND day >= ? AND day < ?", (user_id, since, day)):
+        out |= set(jloads(r["ids"], []))
     return out
 
 
-def suggest(user_id: str, day: str, n: int = 9, exclude=(), keep=(), round_: int = 0, _rotate: bool = True) -> list:
+def remember_shown(user_id: str, day: str, ids: list):
+    from db import execute
+    execute("""INSERT INTO seeds_shown (user_id, day, ids) VALUES (?, ?, ?)
+               ON CONFLICT (user_id, day) DO NOTHING""", (user_id, day, jdumps(list(ids))))
+
+
+def suggest(user_id: str, day: str, n: int = 9, exclude=(), keep=(), round_: int = 0) -> list:
     """exclude : titres déjà montrés (renouvellement) ; keep : titres déjà
     cochés, pris en compte pour la diversité mais pas renvoyés."""
     params = merged(settings_get(user_id).get("engine"))
@@ -50,7 +55,7 @@ def suggest(user_id: str, day: str, n: int = 9, exclude=(), keep=(), round_: int
     tracks, prios = catalog["tracks"], catalog["priorities"]
     wave_w = catalog["wave_weight"]
     recent = _recent_seeds(user_id, day)
-    shown = _shown_before(user_id, day) if _rotate and not round_ else set()
+    shown = _shown_before(user_id, day) if not round_ else set()
     rng = random.Random(f"{user_id}-{day}-seeds-{round_}")
     exclude, keep = set(exclude), [k for k in keep if k in tracks]
     # (repli : bibliothèque pas encore analysée → tous les titres)

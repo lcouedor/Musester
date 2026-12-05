@@ -112,7 +112,10 @@ def build_intent(answers: dict, params: dict, catalog: dict = None, rules: list 
     moments = [m for m in (adj.get("moments") or []) if m.get("context") in CONTEXTS]
     if sounds and catalog and len(moments) >= 2:
         from engine.compose import assign_moments
-        intent.pop("moment", None)
+        # La voix et le calme dits pour toute la journée valent encore pour
+        # une playlist à qui aucun moment n'échoit (5.35)
+        if intent.get("moment"):
+            intent["moment_default"] = intent.pop("moment")
         intent["energy_shift"] = ENERGY_SHIFT.get(answers.get("energy"), 0)
         assign_moments(catalog, intent, moments, params, rules)
     return intent
@@ -220,7 +223,7 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
         key = frozenset(fr.get("ids") or ([fr["id"]] if fr.get("id") else []))
         if key:
             cur = jloads(p["track_ids"], [])
-            earlier = [cur] + list(pex.get("earlier") or [])[:1]
+            earlier = [cur] + list(pex.get("earlier") or [])[:2]
             by_seed[key] = {t for v in earlier for t in v}
             earlier_by_seed[key] = earlier
             removed_by_seed[key] = set(pex.get("removed") or [])

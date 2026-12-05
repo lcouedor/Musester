@@ -240,9 +240,9 @@ def understood(intent_public: dict, settings: dict) -> list:
     if note.get("dance"):
         out.append("pour danser")
     from engine.vocab import VIBES
-    if note.get("vibe") not in (None, "auto") and note["vibe"] in VIBES:
-        out.append(VIBES[note["vibe"]].lower())
     moods = [MOOD_FR[m] for m in note.get("moods") or [] if m in MOOD_FR]
+    if note.get("vibe") not in (None, "auto") and note["vibe"] in VIBES and not moods:
+        out.append(VIBES[note["vibe"]].lower())
     if moods:
         out.append("humeur " + ", ".join(dict.fromkeys(moods)))
     if note.get("vocals") == "instrumental":
@@ -295,7 +295,7 @@ def refresh(job, user_id: str, sid: str, raw_settings: dict = None) -> dict:
     # « Pas ici » : retirés de cette playlist, ils n'y reviennent pas
     removed = (jloads(row["explain"], {}) or {}).get("removed") or []
     # Les deux versions d'avant reculent (5.34) : sinon la 3e revenait à la 1re
-    earlier = [jloads(row["track_ids"], [])] + list(ex.get("earlier") or [])[:1]
+    earlier = [jloads(row["track_ids"], [])] + list(ex.get("earlier") or [])[:2]
     plan, ip = compose_one(user_id, tid, settings, previous=[t for v in earlier for t in v], name=True,
                            removed=removed)
     name = plan["label"]

@@ -316,6 +316,13 @@ TABLES = [
         near       TEXT,
         updated_at TEXT NOT NULL
     )""",
+    # Titres proposés chaque matin (5.35) : renouvelés d'un jour à l'autre
+    """CREATE TABLE IF NOT EXISTS seeds_shown (
+        user_id    TEXT NOT NULL,
+        day        TEXT NOT NULL,
+        ids        TEXT NOT NULL,
+        PRIMARY KEY (user_id, day)
+    )""",
     """CREATE TABLE IF NOT EXISTS daily_questions (
         user_id    TEXT NOT NULL,
         day        TEXT NOT NULL,
