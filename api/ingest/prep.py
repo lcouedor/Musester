@@ -179,6 +179,11 @@ def collect_all():
     for uid in all_user_ids():
         try:
             sp = Spotify(get_valid_token(uid))
+            try:
+                from daily import gone
+                gone.check(uid, force=True, sp=sp)
+            except Exception as e:
+                logger.warning("gone check failed for %s: %s", uid, e)
             res[uid] = {"plays": library.collect_plays(sp, uid),
                         "likes": library.sync_likes(sp, uid, full=False)["new"]}
             # Des likes pas encore analysés : on lance l'analyse tout de suite

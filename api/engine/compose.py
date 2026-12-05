@@ -968,6 +968,11 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     reserve = n_jokers * 210000
 
     capped = set()
+    # Part d'inconnu (5.29) : une vraie limite, pas un coup de pouce. Avec
+    # « surtout les tiens », des découvertes très bien notées (même scène,
+    # artistes que tu écoutes) passaient devant tes likes. Dépassée seulement
+    # pour atteindre la durée quand tes titres ne suffisent pas.
+    unknown_cap = targets["deep_cut"] + targets["new_artist"] + 0.08
     explore_cap = params.get("deepen_per_day", 3)
     if plan.get("scene") and (sd or {}).get("solo"):
         explore_cap = 99  # depuis un titre : découvrir la scène est le but
@@ -1002,6 +1007,9 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                     capped.add(tid)
                     continue
                 if explore_n is not None and explore_n[0] >= explore_cap and _exploring(t):
+                    continue
+                if not relaxed and n >= 3 and t["_cat"] in ("deep_cut", "new_artist") and \
+                        (cat_n["deep_cut"] + cat_n["new_artist"] + 1) / (n + 1) > unknown_cap:
                     continue
                 u = static
                 if centroid:

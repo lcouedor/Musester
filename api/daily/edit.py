@@ -2,8 +2,9 @@
 correction à tout un album ou à un artiste.
 
 Retirer un titre d'une playlist du jour (trois intentions différentes) :
-- here     : « pas ici » → correction durable du contexte (possible au mieux,
-             ou exclu), le titre sort de la playlist ;
+- here     : « pas ici » → « je l'aime bien, mais pas dans CETTE playlist » :
+             il en sort et n'y revient pas, même après « Refaire » ; rien
+             n'est appris sur le titre, il reste proposé partout ailleurs ;
 - today    : « pas aujourd'hui » → écarté pour la journée, rien d'appris ;
 - never    : « plus jamais » → statut « Pas pour moi » sur le titre.
 Dans tous les cas le titre est remplacé par le meilleur candidat suivant,
@@ -92,7 +93,8 @@ def _remove(user_id: str, sid: str, tid: str, mode: str, sp=None) -> dict:
                    ON CONFLICT (user_id, scope, item_id) DO UPDATE SET status = excluded.status,
                    updated_at = excluded.updated_at""", (user_id, tid, now_iso()))
         mark_reviewed(user_id, tid)
-    _skip_today(user_id, day, tid)  # dans tous les cas, plus aujourd'hui
+    if mode in ("today", "never"):
+        _skip_today(user_id, day, tid)  # plus dans aucune playlist aujourd'hui
 
     # 2. Remplaçant : même contexte, même thème, compte tenu du reste
     ex = jloads(row["explain"], {}) or {}

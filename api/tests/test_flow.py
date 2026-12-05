@@ -274,7 +274,10 @@ def test_remove_from_playlist_replaces_and_learns(env, monkeypatch):
     assert not db.fetchone("SELECT 1 AS x FROM feature_overrides WHERE track_id = ?", (items[2],))
     gen.run(FakeJob(), "u1", "2026-12-01", "again")
     for p in FakeSpotify.playlists.values():
-        assert not {items[0], items[1], items[2]} & set(p["items"]) or p is None
+        assert not {items[1], items[2]} & set(p["items"]) or p is None
+    # « Pas ici » = pas dans CETTE playlist, même refaite (ailleurs, il reste possible)
+    row = db.fetchone("SELECT track_ids, explain FROM managed_playlists WHERE context = 'sound2' AND status = 'active'")
+    assert items[0] not in jloads(row["track_ids"]) and items[0] in jloads(row["explain"])["removed"]
     ex = jloads(db.fetchone("SELECT explain FROM managed_playlists WHERE spotify_id = ?", (sid,))["explain"])
     assert ex["families"] and ex["families"][0][1] > 0
 

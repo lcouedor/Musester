@@ -205,20 +205,25 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
 
     # « Refaire » : une playlist du jour partie des mêmes titres revient
     # renouvelée (ses titres actuels reculent)
-    by_seed = {}
+    # et les titres retirés « pas ici » n'y reviennent pas
+    by_seed, removed_by_seed = {}, {}
     for p in active_today:
-        fr = (jloads(p["explain"], {}) or {}).get("from") or {}
+        pex = jloads(p["explain"], {}) or {}
+        fr = pex.get("from") or {}
         key = frozenset(fr.get("ids") or ([fr["id"]] if fr.get("id") else []))
         if key:
             by_seed[key] = set(jloads(p["track_ids"], []))
-    previous = {}
+            removed_by_seed[key] = set(pex.get("removed") or [])
+    previous, removed_here = {}, {}
     for c, sd in (run_intent.get("seeds") or {}).items():
-        got = by_seed.get(frozenset(sd.get("ids") or [sd.get("id")]))
-        if got:
-            previous[c] = got
+        key = frozenset(sd.get("ids") or [sd.get("id")])
+        if by_seed.get(key):
+            previous[c] = by_seed[key]
+        if removed_by_seed.get(key):
+            removed_here[c] = removed_by_seed[key]
 
     def compose(soft=None):
-        banned = {"*": set(skip)} if skip else {}
+        banned = {**removed_here, **({"*": set(skip)} if skip else {})}
         return compose_day(catalog, run_intent, params, seed=seed, today_used=today_used,
                            today_artists=today_artists, today_themes=today_themes, banned=banned, soft=soft,
                            previous=previous)
@@ -339,7 +344,8 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                  jdumps({**{k: plan.get(k) for k in ("explain", "mix", "targets", "theme", "theme_masses", "warnings",
                                                      "musts", "pool_size", "families", "diag", "moments")},
                          "from": plan.get("seed"),
-                         "rules": checks.get(ctx), "intent": run_intent_public, "seed": seed}),
+                         "rules": checks.get(ctx), "intent": run_intent_public, "seed": seed,
+                         "removed": sorted(removed_here.get(ctx, ()))}),
                  sync, now_iso(), 1 if same else 0, sid))
         execute("DELETE FROM proposals WHERE user_id = ? AND playlist_id = ? AND day = ?", (user_id, sid, day))
         executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category, position, context)

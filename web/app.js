@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.28.1'
+const VERSION = '5.29.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -89,9 +89,39 @@ const jsAttr = (s) => esc(JSON.stringify(String(s ?? '')))
   if (m) { localStorage.setItem(TOKEN_KEY, decodeURIComponent(m[1])); history.replaceState({}, '', location.pathname) }
 })()
 
+// Attente visible (5.29) : au-delà de 250 ms, une barre en haut de l'écran et
+// le bouton touché tourne (et ne se relance pas) — sinon on croit à un bug
+let lastTap = null, netN = 0
+document.addEventListener('pointerdown', (e) => {
+  const el = e.target.closest && e.target.closest('button, .chip, .track, .sug-row, [onclick]')
+  lastTap = el ? { el, t: Date.now() } : null
+}, true)
+function netStart(path) {
+  if (path.startsWith('/api/jobs/')) return () => {}
+  const el = lastTap && Date.now() - lastTap.t < 600 ? lastTap.el : null
+  let shown = false
+  const timer = setTimeout(() => {
+    shown = true
+    netN++
+    document.body.classList.add('net-busy')
+    if (el && el.isConnected) el.classList.add('busy')
+  }, 250)
+  return () => {
+    clearTimeout(timer)
+    if (!shown) return
+    if (el) el.classList.remove('busy')
+    netN = Math.max(0, netN - 1)
+    if (!netN) document.body.classList.remove('net-busy')
+  }
+}
+
 async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem(TOKEN_KEY) || ''}` }
-  const res = await fetch(API + path, { cache: 'no-store', ...opts, headers, body: opts.body ? JSON.stringify(opts.body) : undefined })
+  const done = netStart(path)
+  let res
+  try {
+    res = await fetch(API + path, { cache: 'no-store', ...opts, headers, body: opts.body ? JSON.stringify(opts.body) : undefined })
+  } finally { done() }
   let data = {}
   try { data = await res.json() } catch {}
   if (res.status === 401) { localStorage.removeItem(TOKEN_KEY); showLogin(); throw new Error('Session expirée') }
@@ -877,8 +907,7 @@ function trackRow(t, editable = false) {
 
 // Retirer un titre depuis la playlist (remplacé aussitôt par le suivant)
 const PL_ACTIONS = [
-  ['here_possible', 'Moins ici', 'Il pourra revenir dans ce type de playlist, mais rarement.'],
-  ['here_excluded', 'Pas ici', 'Plus jamais dans ce type de playlist ; il reste proposé ailleurs.'],
+  ['here_excluded', 'Pas ici', "Tu l'aimes, mais pas dans cette playlist : il n'y revient pas, même si tu la refais. Rien ne change ailleurs."],
   ['today', "Pas aujourd'hui", "Écarté pour la journée, rien d'autre ne change."],
   ['never', 'Plus jamais', 'Passe en « Pas pour moi ».'],
 ]
@@ -1551,7 +1580,7 @@ async function rejectDisc(id, btn) {
 // ou de n'importe où sur Spotify) et de quelques réglages.
 const MINE_DEFAULTS = { minutes: 90, scene: 'near', discovery: 'balanced', popularity: 'any', energy: 0, vocals: 'any', note: '' }
 const MINE_OPTS = {
-  minutes: [[45, '45 min'], [90, '1 h 30'], [120, '2 h'], [180, '3 h']],
+  minutes: [[45, '45 min'], [60, '1 h'], [90, '1 h 30'], [120, '2 h'], [180, '3 h'], [300, '5 h']],
   scene: [['strict', 'Sa scène', "Les artistes de son univers, rien d'autre (plus courte s'il le faut)"], ['near', 'Et ses voisines', "Sa scène et celles qui s'en approchent"], ['open', "Le son d'abord", 'Tout ce qui sonne pareil, même ailleurs']],
   discovery: [['comfort', 'Mes titres'], ['balanced', 'Un peu des deux'], ['explore', 'Découvertes']],
   popularity: [['any', 'Peu importe'], ['underground', 'Peu connus'], ['known', 'Connus']],

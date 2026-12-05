@@ -92,6 +92,7 @@ Poids : écrasant pour une playlist depuis un titre (`SCENE_MODES` stricte / pro
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;
 - « À explorer » : 3 artistes ou albums à la fois au plus ;
+- part d'inconnu (titres d'artistes connus + nouveaux artistes) plafonnée selon le réglage de découverte, dépassée seulement pour atteindre la durée quand tes titres ne suffisent pas ;
 - un titre dans 2 playlists du jour au plus, la pénalité croissant à chaque reprise ;
 - quotas souples de catégories selon la part de découverte demandée (nouveaux artistes visés : ~6 % en « surtout les tiens », ~16 % en « équilibré », ~29 % en « découvertes ») ;
 - titres « à explorer » distillés (3 par jour, sans limite pour une playlist depuis un titre).
@@ -123,6 +124,8 @@ Puis ordre (pas deux fois le même artiste à la suite, le titre de départ en t
 ## 8. Playlists Spotify
 
 - Propriété établie uniquement par `managed_playlists`, jamais par le nom.
+- Supprimer une playlist dans Spotify ne fait que la retirer de ta bibliothèque (l'API la sert toujours) : `daily/gone.py` compare nos playlists à `/me/playlists` à l'ouverture des écrans (toutes les 90 s au plus) et à chaque collecte, et passe les absentes en « gone ».
+- « Pas ici » : le titre sort de CETTE playlist et n'y revient pas, même refaite (`explain.removed`) ; rien n'est appris sur lui, il reste proposé ailleurs.
 - Playlists du jour : un nombre fixe d'emplacements (`slots`, 5), renommés et remplis chaque jour, vidés (« Musester · libre ») quand ils ne servent pas ; une playlist supprimée à la main est recréée.
 - « Mes playlists » (`kept`) et la radio ont leurs propres playlists, hors emplacements.
 

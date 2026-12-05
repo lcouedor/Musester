@@ -205,6 +205,15 @@ def job_cancel(uid, job_id):
     return ok({"cancelled": True})
 
 
+def _check_gone(uid):
+    """Playlists supprimées depuis Spotify : retirées de l'app (5.29)."""
+    from daily import gone
+    try:
+        gone.check(uid)
+    except Exception as e:
+        logging.getLogger("app").warning("gone check: %s", e)
+
+
 # ----------------------------------------------------------------- daily
 @bp.route("/api/today")
 @auth
@@ -245,6 +254,8 @@ def generate(uid):
 def playlists(uid):
     day = request.args.get("day")
     one = request.args.get("id")
+    if not one:
+        _check_gone(uid)
     if one:  # une playlist précise : du jour ou gardée (depuis un titre)
         rows = fetchall("""SELECT * FROM managed_playlists WHERE user_id = ? AND spotify_id = ?
                            AND status IN ('active', 'kept')""", (uid, one))
@@ -765,6 +776,7 @@ def settings(uid):
 @bp.route("/api/home")
 @auth
 def home(uid):
+    _check_gone(uid)
     day = _day()
     plays = fetchall("""SELECT track_id, MAX(played_at) AS at FROM plays WHERE user_id = ? GROUP BY track_id
                         ORDER BY at DESC LIMIT 12""", (uid,))
@@ -903,6 +915,8 @@ def rules_item(uid, rid):
 def mine_root(uid):
     """Tes playlists gardées, créées depuis un titre (remplacent les
     « permanentes »). POST {id, settings} : en crée une (job)."""
+    if request.method == "GET":
+        _check_gone(uid)
     if request.method == "POST":
         b = request.get_json(silent=True) or {}
         tid = (b.get("id") or "").strip()

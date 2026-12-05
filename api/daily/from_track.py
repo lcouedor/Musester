@@ -8,7 +8,7 @@ playlists du jour qui, elles, changent chaque matin. Elles remplacent les
 anciennes « permanentes », qui partaient d'une phrase et tombaient à côté.
 
 Réglages :
-- minutes : durée visée (30 à 240) ;
+- minutes : durée visée (30 à 300) ;
 - scene : « strict » (la scène du titre), « near » (et ses voisines, par
   défaut), « open » (le son d'abord) ;
 - discovery : « comfort » (tes titres), « balanced », « explore » ;
@@ -51,7 +51,7 @@ def clean_settings(raw: dict) -> dict:
         if raw.get(k) in opts:
             s[k] = raw[k]
     try:
-        s["minutes"] = max(30, min(240, int(raw.get("minutes", s["minutes"]))))
+        s["minutes"] = max(30, min(300, int(raw.get("minutes", s["minutes"]))))
     except (TypeError, ValueError):
         pass
     try:
@@ -166,7 +166,7 @@ def note_of(s: dict) -> dict:
 
 
 def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=None, rnd=None, previous=None,
-                name: bool = False):
+                name: bool = False, removed=None):
     """→ (plan, intent public, settings) sans rien écrire."""
     params = params or merged(settings_get(user_id).get("engine"))
     catalog = catalog or load_catalog(user_id, params)
@@ -195,7 +195,7 @@ def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=Non
             today_used[x] = today_used.get(x, 0) + 1
     plans = compose_day(catalog, intent, params, seed=rnd if rnd is not None else random.randrange(1 << 30),
                         today_used=today_used, today_artists=today_artists,
-                        previous={ctx: set(previous or ())})
+                        previous={ctx: set(previous or ())}, banned={ctx: set(removed or ())})
     plan = next((p for p in plans if p["context"] == ctx), None)
     if not plan or not plan["tracks"]:
         raise ValueError("Pas assez de titres autour de celui-ci pour l'instant")
@@ -276,7 +276,9 @@ def refresh(job, user_id: str, sid: str, raw_settings: dict = None) -> dict:
     sp = Spotify(get_valid_token(user_id))
     grow_scene(job, sp, user_id, tid, settings)
     job.update("Composition autour du titre…", force=True)
-    plan, ip = compose_one(user_id, tid, settings, previous=jloads(row["track_ids"], []), name=True)
+    # « Pas ici » : retirés de cette playlist, ils n'y reviennent pas
+    removed = (jloads(row["explain"], {}) or {}).get("removed") or []
+    plan, ip = compose_one(user_id, tid, settings, previous=jloads(row["track_ids"], []), name=True, removed=removed)
     name = plan["label"]
     try:
         sp.update_details(sid, name=name, description=_description(plan))
@@ -286,16 +288,16 @@ def refresh(job, user_id: str, sid: str, raw_settings: dict = None) -> dict:
             execute("UPDATE managed_playlists SET status = 'gone', deleted_at = ? WHERE spotify_id = ?", (now_iso(), sid))
             raise LookupError("Cette playlist a été supprimée dans Spotify")
         raise
-    _store(user_id, sid, plan, ip, settings, tid, name)
+    _store(user_id, sid, plan, ip, settings, tid, name, removed)
     return {"spotify_id": sid, "name": name, "tracks": len(plan["tracks"])}
 
 
-def _store(user_id, sid, plan, ip, settings, tid, name):
+def _store(user_id, sid, plan, ip, settings, tid, name, removed=()):
     day = date.today().isoformat()
     execute("""UPDATE managed_playlists SET name = ?, context = ?, duration_ms = ?, track_ids = ?, explain = ?,
                sync_status = 'ok', updated_at = ? WHERE spotify_id = ?""",
             (name, plan["context"], plan["duration_ms"], jdumps(plan["tracks"]),
-             jdumps(_explain(plan, ip, settings, tid)), now_iso(), sid))
+             jdumps({**_explain(plan, ip, settings, tid), "removed": sorted(removed)}), now_iso(), sid))
     execute("DELETE FROM proposals WHERE user_id = ? AND playlist_id = ? AND day = ?", (user_id, sid, day))
     executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category, position, context)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",
