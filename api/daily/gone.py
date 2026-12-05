@@ -5,7 +5,7 @@ seulement de ta bibliothèque (l'API la sert toujours, sans erreur). On compare
 donc nos playlists à la liste des tiennes : celles qui n'y sont plus passent en
 « gone » et disparaissent de l'app (un emplacement du jour sera recréé à la
 prochaine génération). Vérifié à l'ouverture des écrans (au plus toutes les
-90 s) et à chaque collecte horaire.
+30 s) et à chaque collecte horaire.
 """
 import logging
 import os
@@ -20,7 +20,7 @@ from util import now_iso
 
 logger = logging.getLogger(__name__)
 
-THROTTLE = 90
+THROTTLE = 30
 _last = {}
 _lock = threading.Lock()
 

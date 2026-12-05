@@ -151,10 +151,26 @@ def start_prep(uid):
 @auth
 def collect_recent(uid):
     try:
-        return ok(prep.collect_recent(uid))
+        out = prep.collect_recent(uid)
+        # Playlists supprimées dans Spotify : retirées tout de suite
+        from daily import gone
+        try:
+            out["gone"] = gone.check(uid, force=True)
+        except Exception as e:
+            logger.warning("gone check: %s", e)
+        return ok(out)
     except Exception as e:
         logger.warning("collect_recent failed: %s", e)
         return err("Spotify injoignable pour l'instant, réessaie dans un instant", 502)
+
+
+@bp.route("/api/stats")
+@auth
+def stats_route(uid):
+    """Statistiques d'écoute et découvertes grâce à Musester (5.31)."""
+    from daily import stats
+    days = request.args.get("days", 30, type=int)
+    return ok(stats.compute(uid, days if days in (30, 180, 365) else 30))
 
 
 # ------------------------------------------------------------------ radio

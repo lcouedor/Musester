@@ -872,3 +872,8 @@ def test_cleanup_removes_only_dated_and_orphan_data(env):
     assert [r["dz_id"] for r in db.fetchall("SELECT dz_id FROM crawl_candidates")] == ["c2"]
     assert db.fetchone("SELECT COUNT(*) AS n FROM library")["n"] == 180   # tes likes ne bougent jamais
     assert cleanup.run() == {"skipped": True}                             # une fois par jour
+
+
+def test_stats_endpoint(client):
+    r = client.get("/api/stats?days=180").get_json()["data"]
+    assert r["days"] == 180 and {"top_tracks", "top_artists", "discovered_tracks", "liked_thanks"} <= set(r)

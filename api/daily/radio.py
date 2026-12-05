@@ -64,11 +64,12 @@ FRESH_LOW, FRESH_MAX_FETCH = 3, 40
 NEW_FLOOR = 0.6   # ressemblance sonore minimale d'un titre inconnu au point de départ
 # Réglages (5.29), comme pour une playlist depuis un titre ; modifiables
 # pendant l'écoute, ils valent pour les titres suivants
-SETTINGS = {"scene": ("strict", "near", "open"), "energy": (-1, 0, 1),
+SETTINGS = {"scene": ("strict", "near", "open", "any"), "energy": (-1, 0, 1),
             "vocals": ("any", "vocal", "fewer", "instrumental")}
 DEFAULTS = {"scene": "near", "energy": 0, "vocals": "any"}
 # Scène : seuil d'un inconnu, seuil d'un de tes titres, poids de la scène
-SCENE_CFG = {"strict": (0.5, 0.35, 3.4), "near": (0.3, 0.15, RADIO_SCENE_W), "open": (0.0, 0.0, 0.8)}
+SCENE_CFG = {"strict": (0.5, 0.35, 3.4), "near": (0.3, 0.15, RADIO_SCENE_W), "open": (0.0, 0.0, 0.8),
+             "any": (0.0, 0.0, 0.0)}
 
 
 def clean_settings(raw: dict = None) -> dict:
@@ -238,7 +239,8 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
     new_th, known_th, scene_w = SCENE_CFG[cfg["scene"]]
     note = _note(st)
     out = []
-    in_scene_only = cfg["scene"] != "open"
+    in_scene_only = cfg["scene"] not in ("open", "any")
+    any_style = cfg["scene"] == "any"
     guard = 0
     while len(out) < n and guard < 3 * n + 2:
         guard += 1
@@ -268,7 +270,7 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
                     continue  # exclu de ce moment
             s_seed = sound_sim(t["_vec"], sv, ew)
             s = w_seed * s_seed + (1 - w_seed) * (sound_sim(t["_vec"], rec, ew) if rec else s_seed)
-            fam = family_similarity(sfam, t["f"].get("family"))
+            fam = 0.0 if any_style else family_similarity(sfam, t["f"].get("family"))
             rep = max([sound_sim(t["_vec"], v, ew) for v in sk_vecs] or [0])
             # Un inconnu doit vraiment ressembler : sinon un de tes titres
             # (ou rien, en attendant les voisins trouvés sur Deezer)

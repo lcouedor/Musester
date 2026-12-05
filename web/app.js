@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.30.0'
+const VERSION = '5.31.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -25,6 +25,7 @@ const P = {
   chat: '<path d="M4 5h16v11H9l-5 4z"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   chev: '<path d="M9 6l6 6-6 6"/>',
+  chart: '<path d="M4 20h16"/><path d="M7 16v-5M12 16V7M17 16v-8"/>',
   chevDown: '<path d="M6 9l6 6 6-6"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   clockFill: '<circle cx="12" cy="12" r="9" fill="currentColor"/><path d="M12 7v5l3 2" stroke="#0A0A0B"/>',
@@ -96,8 +97,9 @@ document.addEventListener('pointerdown', (e) => {
   const el = e.target.closest && e.target.closest('button, .chip, .track, .sug-row, [onclick]')
   lastTap = el ? { el, t: Date.now() } : null
 }, true)
-function netStart(path) {
-  if (path.startsWith('/api/jobs/')) return () => {}
+function netStart(path, quiet) {
+  // Appels d'arrière-plan (extraits audio, radio, suivi des tâches) : pas de barre
+  if (quiet || path.startsWith('/api/jobs/')) return () => {}
   const el = lastTap && Date.now() - lastTap.t < 600 ? lastTap.el : null
   let shown = false
   const timer = setTimeout(() => {
@@ -117,10 +119,11 @@ function netStart(path) {
 
 async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem(TOKEN_KEY) || ''}` }
-  const done = netStart(path)
+  const done = netStart(path, opts.quiet)
   let res
   try {
-    res = await fetch(API + path, { cache: 'no-store', ...opts, headers, body: opts.body ? JSON.stringify(opts.body) : undefined })
+    const { quiet, ...fopts } = opts
+    res = await fetch(API + path, { cache: 'no-store', ...fopts, headers, body: opts.body ? JSON.stringify(opts.body) : undefined })
   } finally { done() }
   let data = {}
   try { data = await res.json() } catch {}
@@ -167,6 +170,20 @@ function ask(title, text = '', { ok = 'Confirmer', danger = false, icon = null, 
 
 // Tiroir : la page derrière ne défile plus (astuce position:fixed, fiable sur iOS)
 let _lockY = null
+// iOS (5.31) : quand le clavier se ferme, l'écran reste parfois décalé vers
+// le haut — le menu du bas remonte et laisse une bande noire. On recale.
+function fixViewport() {
+  setTimeout(() => {
+    const a = document.activeElement
+    if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return
+    const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
+    window.scrollTo(window.scrollX, Math.min(window.scrollY, max))
+    if (window.visualViewport && window.visualViewport.offsetTop > 0) window.scrollTo(window.scrollX, window.scrollY)
+  }, 120)
+}
+document.addEventListener('focusout', fixViewport)
+if (window.visualViewport) window.visualViewport.addEventListener('resize', fixViewport)
+
 function lockScroll() {
   if (_lockY !== null) return
   _lockY = window.scrollY
@@ -179,6 +196,7 @@ function unlockScroll() {
   document.body.style.top = ''
   window.scrollTo(0, _lockY)
   _lockY = null
+  fixViewport()
 }
 // Feuille : monte avec un léger rebond, redescend en 220 ms. tint = couleur
 // reprise en dégradé en haut (pochette de la playlist ou du titre).
@@ -212,6 +230,8 @@ function dismissSheet() {
 }
 function closeSheet() {
   const sh = $('sheet'), bd = $('sheet-backdrop')
+  // Clavier ouvert dans le tiroir : on le ferme d'abord (iOS)
+  if (document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName)) document.activeElement.blur()
   S.sheetBack = null; S.sheetPl = null
   S.track = null; S.radioOpen = false; sh.dataset.radio = ''
   if (_pv && _pvOn) _pv.pause()
@@ -573,7 +593,7 @@ function drawRadio() {
       <p class="small muted" style="margin-top:14px">Spotify doit être ouvert sur un de tes appareils (Premium).</p>
       <button class="btn primary block" style="margin-top:12px" id="radio-go" onclick="radioStart()">${ic('play')}Démarrer la radio</button>`
   } else {
-    body = `${r.idle ? `<div class="warn">Autre chose joue sur Spotify : la radio attend (elle reprend dès qu'un de ses titres joue).</div>` : ''}
+    body = `${r.idle ? `<div class="warn" style="margin-top:16px">Autre chose joue sur Spotify : la radio attend (elle reprend dès qu'un de ses titres joue).</div>` : ''}
       <p class="lib-sentence" style="margin-top:4px">${esc({ mine: 'Mes titres', mix: 'Un peu des deux', discover: 'Découvertes' }[r.mix] || '')} · ${esc(r.theme_label || '')}${r.energy_shift ? (r.energy_shift > 0 ? ' · plus d\'énergie' : ' · plus calme') : ''} · <span class="mono">${r.played}</span> écouté${r.played > 1 ? 's' : ''}, <span class="mono">${r.skipped}</span> passé${r.skipped > 1 ? 's' : ''}</p>
       <div class="day-label">En ce moment</div>${tr(r.current) || '<p class="muted small">—</p>'}
       <div class="day-label">À suivre · <span class="mono">${(r.ahead || []).length}</span></div>${(r.ahead || []).map(tr).join('') || '<p class="muted small">Je choisis la suite…</p>'}
@@ -620,7 +640,7 @@ async function radioTick() {
   if (!S.radio?.on) { clearInterval(_radioTimer); return }
   if (document.visibilityState !== 'visible' && Date.now() - (S.radioHidden || Date.now()) > 10 * 60000) return
   try {
-    S.radio = await api('/api/radio/tick', { method: 'POST' })
+    S.radio = await api('/api/radio/tick', { method: 'POST', quiet: true })
     if (S.radio.error) toast(S.radio.error, true)
     updateRadioPill()
     if (S.radioOpen && $('sheet').dataset.radio === '1' && !$('sheet').classList.contains('hidden')) drawRadio()
@@ -1301,7 +1321,11 @@ function pickStatus(scope, itemId, label, back = null) {
   const cov = fromTrack && scope !== 'artist' ? S.track.cover : null
   openSheet(`${fromTrack ? `<button class="back-pill" onclick="showTrack('${back}')">${ic('back')}Fiche du titre</button>` : ''}
     <div class="st-head">${cov ? `<img class="cover" src="${esc(cov)}" alt="">` : ''}<div class="grow"><div class="label">${SCOPE_FR[scope]}</div><h2>${esc(label)}</h2></div></div>
-    <div class="levels">${STATUS_ORDER.map(k => `<button class="level ${k} ${k === (cur || 'normal') ? 'on' : ''}" aria-pressed="${k === (cur || 'normal')}" onclick="setStatus('${scope}','${itemId}','${k}',${jsAttr(label)})">
+    <div class="levels">${STATUS_ORDER.filter(k => scope !== 'track' || k === (cur || 'normal')
+      // Un titre : « À explorer » n'a pas de sens (c'est pour un artiste ou
+      // un album) ; « Pas pour moi » sert aux titres que tu n'as pas likés
+      // (découvertes proposées), pas à ta bibliothèque (5.31)
+      || (k !== 'deepen' && (k !== 'avoid' || (fromTrack && S.track && !S.track.liked)))).map(k => `<button class="level ${k} ${k === (cur || 'normal') ? 'on' : ''}" aria-pressed="${k === (cur || 'normal')}" onclick="setStatus('${scope}','${itemId}','${k}',${jsAttr(label)})">
       <span class="e">${ic(STATUS_ICON[k])}</span><span class="grow"><div class="t">${STATUS_WORD[k]}</div><div class="d">${LEVEL_DESC[k]}</div></span><span class="ck">${ic('check')}</span></button>`).join('')}</div>
     <p class="small muted" style="margin-top:16px">${scope === 'track' ? "Le plus précis l'emporte : titre, puis album, puis artiste." : "S'applique à tous ses titres, sauf ceux que tu as réglés un par un."}</p>
     ${scope !== 'track' ? `<h2>Dans tes likes</h2><div id="item-tracks">${skeleton(3)}</div>` : ''}`, fromTrack ? ($('sheet').style.getPropertyValue('--tint') || null) : null)
@@ -1524,7 +1548,7 @@ async function loadPreviews(ids, force = false) {
   if (!want.length) return
   want.forEach(id => _pvAsk.add(id))
   try {
-    const r = await api('/api/previews', { method: 'POST', body: { ids: want } })
+    const r = await api('/api/previews', { method: 'POST', body: { ids: want }, quiet: true })
     want.forEach(id => { S.pv[id] = r[id] ? { url: r[id], at: Date.now() } : null })
   } catch (e) { console.warn(e) } finally { want.forEach(id => _pvAsk.delete(id)) }
   syncPv()
@@ -1605,7 +1629,7 @@ async function rejectDisc(id, btn) {
 const MINE_DEFAULTS = { minutes: 90, scene: 'near', discovery: 'balanced', popularity: 'any', energy: 0, vocals: 'any', note: '' }
 const MINE_OPTS = {
   minutes: [[45, '45 min'], [60, '1 h'], [90, '1 h 30'], [120, '2 h'], [180, '3 h'], [300, '5 h']],
-  scene: [['strict', 'Sa scène', "Les artistes de son univers, rien d'autre (plus courte s'il le faut)"], ['near', 'Et ses voisines', "Sa scène et celles qui s'en approchent"], ['open', "Le son d'abord", 'Tout ce qui sonne pareil, même ailleurs']],
+  scene: [['strict', 'Sa scène', "Les artistes de son univers, rien d'autre (plus courte s'il le faut)"], ['near', 'Et ses voisines', "Sa scène et celles qui s'en approchent"], ['open', "Le son d'abord", 'Tout ce qui sonne pareil, même ailleurs'], ['any', 'Tous styles', 'Le style compte peu : ce que tu demandes (calme, voix, message) prime']],
   discovery: [['comfort', 'Mes titres'], ['balanced', 'Un peu des deux'], ['explore', 'Découvertes']],
   popularity: [['any', 'Peu importe'], ['underground', 'Peu connus'], ['known', 'Connus']],
   energy: [[-1, 'Plus calme'], [0, 'Comme le titre'], [1, 'Plus intense']],
@@ -1783,12 +1807,9 @@ async function renderSettings() {
       <button class="act-row" onclick="resyncAll()">${ic('refresh')}<span class="grow"><b>Tout resynchroniser</b><span class="small">Relit likes, albums, artistes suivis et tops ; analyse ce qui manque.</span></span></button>
     </div>
 
-    <div class="section-title"><h2>Historique complet</h2></div>
+    <div class="section-title"><h2>Statistiques</h2></div>
     <div class="card" style="padding:16px">
-      <p class="small muted" style="margin:0 0 12px">Demande ton « historique de streaming étendu » à Spotify (Compte → Confidentialité → Télécharger tes données), reçu sous 30 jours. Dépose ici le zip ou ses fichiers JSON : je saurai ce que tu écoutes vraiment depuis des années, pas seulement depuis l'arrivée de Musester.</p>
-      <input type="file" id="hist-files" accept=".zip,.json,application/zip,application/json" multiple>
-      <div id="hist-job"></div>
-      <button class="btn block" style="margin-top:12px;background:var(--text);color:var(--bg)" id="hist-go" onclick="importHistory()">${ic('plus')}Importer</button>
+      <button class="act-row" onclick="openStats()">${ic('chart')}<span class="grow"><b>Mes écoutes et découvertes</b><span class="small">Artistes et titres les plus écoutés, ce que Musester t'a fait découvrir et aimer.</span></span><span class="chev">${ic('chev')}</span></button>
     </div>
 
     <div class="section-title"><h2>Mes règles</h2></div>
@@ -1796,6 +1817,14 @@ async function renderSettings() {
 
     <div class="section-title"><h2>Le moteur</h2></div>
     <div id="engine">${skeleton(3, 'card')}</div>
+
+    <div class="section-title"><h2>Historique complet</h2></div>
+    <div class="card" style="padding:16px">
+      <p class="small muted" style="margin:0 0 12px">Demande ton « historique de streaming étendu » à Spotify (Compte → Confidentialité → Télécharger tes données), reçu sous 30 jours. Dépose ici le zip ou ses fichiers JSON : je saurai ce que tu écoutes vraiment depuis des années, pas seulement depuis l'arrivée de Musester.</p>
+      <input type="file" id="hist-files" accept=".zip,.json,application/zip,application/json" multiple>
+      <div id="hist-job"></div>
+      <button class="btn block" style="margin-top:12px;background:var(--text);color:var(--bg)" id="hist-go" onclick="importHistory()">${ic('plus')}Importer</button>
+    </div>
 
     <div class="section-title"><h2>Compte</h2></div>
     <div class="card account">
@@ -1806,6 +1835,32 @@ async function renderSettings() {
   loadRules(); loadEngine()
 }
 
+// Statistiques (5.31)
+const STATS_RANGES = [[30, '1 mois'], [180, '6 mois'], [365, '1 an']]
+async function openStats(days = 30) {
+  S.statsDays = days
+  const seg = `<div class="seg">${STATS_RANGES.map(([d, l]) => `<button class="${d === days ? 'on' : ''}" aria-pressed="${d === days}" onclick="openStats(${d})">${l}</button>`).join('')}</div>`
+  openSheet(`<div class="label">Statistiques</div><h2 style="margin:4px 0 14px">Mes écoutes</h2>${seg}<div id="stats-body">${skeleton(4)}</div>`)
+  let r
+  try { r = await api(`/api/stats?days=${days}`) } catch (e) { if ($('stats-body')) $('stats-body').innerHTML = `<p class="err">${esc(e.message)}</p>`; return }
+  if (S.statsDays !== days || !$('stats-body')) return
+  const row = (x, sub) => `<div class="track" onclick="showTrack('${x.id}')">${cover(x.cover)}<div class="grow"><div class="tt">${esc(x.name)}</div><div class="ta">${esc(sub)}</div></div></div>`
+  const art = (x, i) => `<div class="track">${cover(x.cover)}<div class="grow"><div class="tt">${i + 1}. ${esc(x.name)}</div><div class="ta"><span class="mono">${x.plays}</span> écoute${x.plays > 1 ? 's' : ''}</div></div></div>`
+  const since = r.oldest_play ? new Date(r.oldest_play) : null
+  const partial = since && (Date.now() - since) / 86400000 < days - 2
+  $('stats-body').innerHTML = `
+    ${partial ? `<div class="info" style="margin-top:14px">${ic('info')}<span>Écoutes connues depuis le ${since.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })} seulement : importe ton historique Spotify (plus bas dans les réglages) pour remonter plus loin.</span></div>` : ''}
+    <div class="lib-stats" style="margin-top:16px">
+      <div><b>${r.discovered_tracks}</b><span>titres découverts</span></div>
+      <div><b>${r.discovered_artists}</b><span>nouveaux artistes</span></div>
+      <div><b>${r.liked_thanks}</b><span>likés grâce à Musester</span></div>
+    </div>
+    <p class="small muted" style="margin-top:8px">Découverts = proposés par Musester alors que tu ne les connaissais pas, puis vraiment écoutés. <span class="mono">${r.plays}</span> écoutes sur la période.</p>
+    ${r.liked_examples.length ? `<div class="day-label">Likés grâce à Musester</div>${r.liked_examples.map(x => row(x, (x.artists || []).join(', '))).join('')}` : ''}
+    <div class="day-label">Artistes les plus écoutés</div>${r.top_artists.map(art).join('') || '<p class="muted small">Pas encore d\'écoute sur la période.</p>'}
+    <div class="day-label">Titres les plus écoutés</div>${r.top_tracks.map(x => row(x, `${(x.artists || []).join(', ')} · ${x.plays} écoute${x.plays > 1 ? 's' : ''}`)).join('') || '<p class="muted small">—</p>'}`
+}
+
 async function collectRecent() {
   const go = $('collect-go'), box = $('collect-res')
   go.disabled = true
@@ -1813,6 +1868,7 @@ async function collectRecent() {
   try {
     const r = await api('/api/collect', { method: 'POST' })
     const parts = [`${r.plays} nouvelle${r.plays > 1 ? 's' : ''} écoute${r.plays > 1 ? 's' : ''}`]
+    if (r.gone) parts.push(`${r.gone} playlist${r.gone > 1 ? 's' : ''} supprimée${r.gone > 1 ? 's' : ''} dans Spotify retirée${r.gone > 1 ? 's' : ''}`)
     if (r.likes) parts.push(`${r.likes} nouveau${r.likes > 1 ? 'x' : ''} like${r.likes > 1 ? 's' : ''}${r.prep_job ? ' (analyse en cours)' : ''}`)
     if ($('collect-res')) $('collect-res').innerHTML = `<div class="info">${ic('check')} ${parts.join(' · ')}</div>`
     await refreshStatus()

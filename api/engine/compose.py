@@ -206,7 +206,8 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
         if is_sound(ctx) and ctx not in sounds:
             continue
         ban = banned.get(ctx, set()) | banned.get("*", set())
-        sfit = note_fits(group_fits(pool, sounds[ctx], ew, neighbours(params, plan_note(intent, ctx))),
+        keep = neighbours(params, plan_note(intent, ctx)) * (3 if sounds.get(ctx, {}).get("scene_mode") == "any" else 1)
+        sfit = note_fits(group_fits(pool, sounds[ctx], ew, keep),
                          pool, plan_note(intent, ctx)) if is_sound(ctx) else None
         if sfit is not None:
             scenes[ctx], sfit = scene_fits(catalog, sounds[ctx], sfit, pool)
@@ -458,7 +459,10 @@ SCENE_CUT = {"strict": 0.5, "near": 0.3}
 # Quand la scène ne suffit pas à tenir la durée : jusqu'où on élargit
 SCENE_CUT_NEAR = {"strict": 0.3, "near": 0.18}
 # Réglage d'une playlist depuis un titre : même scène / scènes voisines / ouvert
-SCENE_MODES = {"strict": (3.2, 0.55, 0.7), "near": (2.2, 0.65, 0.85), "open": (0.9, 0.8, 1.0)}
+SCENE_MODES = {"strict": (3.2, 0.55, 0.7), "near": (2.2, 0.65, 0.85), "open": (0.9, 0.8, 1.0),
+               # « Tous styles » (5.31) : le genre ne compte pas, ce que tu
+               # demandes (calme, voix, message) prime ; le titre donne la couleur
+               "any": (0.0, 9.0, 1.0)}
 
 
 def duel_memory(catalog, sd):
@@ -877,6 +881,10 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         # autre famille
         cohs = {tid: max(c, scene.get(tid, 0)) for tid, c in cohs.items()}
     floor = params["coherence_floor"]
+    any_style = (plan.get("seed") or {}).get("scene_mode") == "any"
+    if any_style:
+        # Tous styles : pas de plancher de genre ; la cohésion se fait au son
+        cohs = {tid: max(c, floor) for tid, c in cohs.items()}
     relaxed_floor = min(floor, params.get("coherence_relaxed", floor))
     min_tracks = params.get("min_tracks", 30)
     cands, strict = {}, set()
@@ -896,6 +904,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         if coh >= floor:
             strict.add(tid)
         static = (_ctx_utility(t, fit, w, vibe, ctx, rules) + rng.gauss(0, noise)
+                  + (_note_bonus(t, plan.get("note")) if any_style else 0)
                   - (w.get("redo", 2.0) if tid in prev else 0)
                   - w.get("length", 0.5) * length_penalty(t, ctx, params)
                   - (R.EXCLUDE_WEIGHT if tid in plan.get("soft", ()) else 0)
@@ -906,7 +915,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             static += duel_term(t, plan["duels"])
         if sd:
             # Classés par ressemblance avec le titre (ou l'artiste) de départ
-            static += w.get("seed", 1.4) * max(sound_sim(t["_vec"], m["vec"], ew) for m in sd.get("members") or [sd])
+            static += w.get("seed", 1.4) * (0.5 if any_style else 1.0) * \
+                max(sound_sim(t["_vec"], m["vec"], ew) for m in sd.get("members") or [sd])
             if any(m["artist"] and m["artist"] in (t.get("artist_ids") or []) for m in sd.get("members") or [sd]):
                 static += 0.3
         cands[tid] = (static, fit, coh)

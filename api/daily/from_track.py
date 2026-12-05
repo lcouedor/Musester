@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULTS = {"minutes": 90, "scene": "near", "discovery": "balanced", "popularity": "any",
             "energy": 0, "vocals": "any", "note": ""}
-CHOICES = {"scene": ("strict", "near", "open"), "discovery": ("comfort", "balanced", "explore"),
+CHOICES = {"scene": ("strict", "near", "open", "any"), "discovery": ("comfort", "balanced", "explore"),
            "popularity": ("any", "underground", "known"), "vocals": ("any", "vocal", "fewer", "instrumental")}
 
 
@@ -109,7 +109,7 @@ def grow_scene(job, sp, user_id: str, tid: str, settings: dict) -> int:
         params = merged(settings_get(user_id).get("engine"))
         catalog = load_catalog(user_id, params)
         voice = scene_fill.VOICE_ASK.get(settings["vocals"], "")
-        if settings["scene"] == "open":
+        if settings["scene"] in ("open", "any"):
             alone = scene_fill.shortfall(catalog, tid, settings["minutes"], "near")
             ask = ", ".join(x for x in (settings["note"], voice) if x)
             if not ask and alone < 10:
@@ -236,7 +236,8 @@ def understood(intent_public: dict, settings: dict) -> list:
         out.append("peu de chant")
     elif note.get("vocals") == "vocal":
         out.append("chanté")
-    out.append({"strict": "la scène du titre", "near": "sa scène et ses voisines", "open": "le son avant tout"}[settings["scene"]])
+    out.append({"strict": "la scène du titre", "near": "sa scène et ses voisines", "open": "le son avant tout",
+                "any": "tous styles"}[settings["scene"]])
     out.append({"comfort": "surtout tes titres", "balanced": "tes titres et des découvertes",
                 "explore": "beaucoup de découvertes"}[settings["discovery"]])
     return out
