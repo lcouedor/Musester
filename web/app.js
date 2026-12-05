@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.31.0'
+const VERSION = '5.32.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -173,28 +173,35 @@ let _lockY = null
 // iOS (5.31) : quand le clavier se ferme, l'écran reste parfois décalé vers
 // le haut — le menu du bas remonte et laisse une bande noire. On recale.
 function fixViewport() {
-  setTimeout(() => {
+  // Deux passes : pendant puis après l'animation du clavier / du tiroir
+  for (const ms of [80, 450]) setTimeout(() => {
     const a = document.activeElement
     if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return
+    if (document.documentElement.classList.contains('locked')) return
+    const y = window.scrollY
     const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
-    window.scrollTo(window.scrollX, Math.min(window.scrollY, max))
-    if (window.visualViewport && window.visualViewport.offsetTop > 0) window.scrollTo(window.scrollX, window.scrollY)
-  }, 120)
+    // Un aller-retour d'un pixel force iOS à recalculer l'écran
+    window.scrollTo(0, Math.min(y, max) + (Math.min(y, max) > 0 ? -1 : 1))
+    window.scrollTo(0, Math.min(y, max))
+  }, ms)
 }
 document.addEventListener('focusout', fixViewport)
 if (window.visualViewport) window.visualViewport.addEventListener('resize', fixViewport)
 
+// Tiroir ouvert : la page derrière ne défile plus. Plus de « position: fixed »
+// sur la page (5.32) : sur iOS, la relâcher laissait parfois l'écran mal
+// calculé (menu du bas remonté, bande noire dessous)
 function lockScroll() {
   if (_lockY !== null) return
   _lockY = window.scrollY
-  document.body.style.top = `-${_lockY}px`
+  document.documentElement.classList.add('locked')
   document.body.classList.add('locked')
 }
 function unlockScroll() {
   if (_lockY === null) return
+  document.documentElement.classList.remove('locked')
   document.body.classList.remove('locked')
-  document.body.style.top = ''
-  window.scrollTo(0, _lockY)
+  if (Math.abs(window.scrollY - _lockY) > 1) window.scrollTo(0, _lockY)
   _lockY = null
   fixViewport()
 }
@@ -1844,11 +1851,27 @@ async function openStats(days = 30) {
   let r
   try { r = await api(`/api/stats?days=${days}`) } catch (e) { if ($('stats-body')) $('stats-body').innerHTML = `<p class="err">${esc(e.message)}</p>`; return }
   if (S.statsDays !== days || !$('stats-body')) return
-  const row = (x, sub) => `<div class="track" onclick="showTrack('${x.id}')">${cover(x.cover)}<div class="grow"><div class="tt">${esc(x.name)}</div><div class="ta">${esc(sub)}</div></div></div>`
-  const art = (x, i) => `<div class="track">${cover(x.cover)}<div class="grow"><div class="tt">${i + 1}. ${esc(x.name)}</div><div class="ta"><span class="mono">${x.plays}</span> écoute${x.plays > 1 ? 's' : ''}</div></div></div>`
+  S.statsData = r
+  drawStats()
+}
+function statsTab(k) { S.statsTab = k; drawStats() }
+function drawStats() {
+  const r = S.statsData, box = $('stats-body')
+  if (!r || !box) return
+  const tab = S.statsTab || 'artists'
+  const n = (x) => `<span class="mono">${x}</span> écoute${x > 1 ? 's' : ''}`
+  const row = (x, sub) => `<div class="track" onclick="showTrack('${x.id}')">${cover(x.cover)}<div class="grow"><div class="tt">${esc(x.name)}</div><div class="ta">${sub}</div></div></div>`
+  const art = (x, i) => `<div class="track">${cover(x.cover)}<div class="grow"><div class="tt">${i === null ? '' : `${i + 1}. `}${esc(x.name)}</div><div class="ta">${n(x.plays)}</div></div></div>`
   const since = r.oldest_play ? new Date(r.oldest_play) : null
-  const partial = since && (Date.now() - since) / 86400000 < days - 2
-  $('stats-body').innerHTML = `
+  const partial = since && (Date.now() - since) / 86400000 < r.days - 2
+  const empty = '<p class="muted small">Rien sur la période.</p>'
+  const body = tab === 'artists'
+    ? `<div class="day-label">Les plus écoutés</div>${r.top_artists.map(art).join('') || empty}
+       <div class="day-label">Découverts grâce à Musester · <span class="mono">${r.discovered_artists}</span></div>${(r.new_artists_list || []).map(x => art(x, null)).join('') || empty}`
+    : `<div class="day-label">Les plus écoutés</div>${r.top_tracks.map((x, i) => row(x, `${i + 1}. ${esc((x.artists || []).join(', '))} · ${n(x.plays)}`)).join('') || empty}
+       <div class="day-label">Découverts grâce à Musester · <span class="mono">${r.discovered_tracks}</span></div>${(r.discovered_list || []).map(x => row(x, `${esc((x.artists || []).join(', '))} · ${n(x.plays)}`)).join('') || empty}
+       ${r.liked_examples.length ? `<div class="day-label">Likés grâce à Musester · <span class="mono">${r.liked_thanks}</span></div>${r.liked_examples.map(x => row(x, esc((x.artists || []).join(', ')))).join('')}` : ''}`
+  box.innerHTML = `
     ${partial ? `<div class="info" style="margin-top:14px">${ic('info')}<span>Écoutes connues depuis le ${since.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })} seulement : importe ton historique Spotify (plus bas dans les réglages) pour remonter plus loin.</span></div>` : ''}
     <div class="lib-stats" style="margin-top:16px">
       <div><b>${r.discovered_tracks}</b><span>titres découverts</span></div>
@@ -1856,9 +1879,8 @@ async function openStats(days = 30) {
       <div><b>${r.liked_thanks}</b><span>likés grâce à Musester</span></div>
     </div>
     <p class="small muted" style="margin-top:8px">Découverts = proposés par Musester alors que tu ne les connaissais pas, puis vraiment écoutés. <span class="mono">${r.plays}</span> écoutes sur la période.</p>
-    ${r.liked_examples.length ? `<div class="day-label">Likés grâce à Musester</div>${r.liked_examples.map(x => row(x, (x.artists || []).join(', '))).join('')}` : ''}
-    <div class="day-label">Artistes les plus écoutés</div>${r.top_artists.map(art).join('') || '<p class="muted small">Pas encore d\'écoute sur la période.</p>'}
-    <div class="day-label">Titres les plus écoutés</div>${r.top_tracks.map(x => row(x, `${(x.artists || []).join(', ')} · ${x.plays} écoute${x.plays > 1 ? 's' : ''}`)).join('') || '<p class="muted small">—</p>'}`
+    <div class="tabs" style="position:static" role="tablist">${[['artists', 'Artistes'], ['tracks', 'Titres']].map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" onclick="statsTab('${k}')">${l}</button>`).join('')}</div>
+    ${body}`
 }
 
 async function collectRecent() {

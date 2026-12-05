@@ -125,6 +125,7 @@ Puis ordre (pas deux fois le même artiste à la suite, le titre de départ en t
 ## 8. Playlists Spotify
 
 - Propriété établie uniquement par `managed_playlists`, jamais par le nom.
+- Jetons : les jetons Spotify sont chiffrés en base (clé tirée de `TOKEN_KEY` ou du secret Spotify du serveur, jamais en base), le jeton de session de l'app n'y est gardé qu'en empreinte ; une tâche (`jobs.user_id`) n'est lisible et annulable que par son propriétaire.
 - Supprimer une playlist dans Spotify ne fait que la retirer de ta bibliothèque (l'API la sert toujours) : `daily/gone.py` compare nos playlists à `/me/playlists` à l'ouverture des écrans (toutes les 90 s au plus) et à chaque collecte, et passe les absentes en « gone ».
 - « Pas ici » : le titre sort de CETTE playlist et n'y revient pas, même refaite (`explain.removed`) ; rien n'est appris sur lui, il reste proposé ailleurs.
 - Playlists du jour : un nombre fixe d'emplacements (`slots`, 5), renommés et remplis chaque jour, vidés (« Musester · libre ») quand ils ne servent pas ; une playlist supprimée à la main est recréée.

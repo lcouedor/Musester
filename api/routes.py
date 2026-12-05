@@ -221,12 +221,17 @@ def radio_stop(uid):
 @auth
 def job_status(uid, job_id):
     j = jobs.get(job_id)
-    return ok(j) if j else err("Job introuvable", 404)
+    if not j or j.get("user_id") not in (None, uid):
+        return err("Job introuvable", 404)
+    return ok({k: v for k, v in j.items() if k != "user_id"})
 
 
 @bp.route("/api/jobs/<job_id>", methods=["DELETE"])
 @auth
 def job_cancel(uid, job_id):
+    j = jobs.get(job_id)
+    if not j or j.get("user_id") not in (None, uid):
+        return err("Job introuvable", 404)
     jobs.cancel(job_id)
     return ok({"cancelled": True})
 

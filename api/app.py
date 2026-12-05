@@ -15,7 +15,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logging.getLogger("urllib3").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-VERSION = "5.31.0"
+VERSION = "5.32.0"
 FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "..", "web")
 
 
@@ -29,6 +29,11 @@ def create_app() -> Flask:
          methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
     app.register_blueprint(bp)
     init_schema()
+    try:
+        from services.auth import encrypt_existing
+        encrypt_existing()
+    except Exception as e:
+        logging.getLogger("app").warning("token encryption at startup failed: %s", e)
     if is_prod:
         from services import jobs as _jobs
         _jobs.mark_orphans()

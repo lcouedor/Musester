@@ -344,6 +344,8 @@ COLUMNS = [
     # Dernière réponse nette de lrclib (paroles, instrumental ou introuvable) ;
     # vide si lrclib n'a pas répondu : nouvel essai à la collecte suivante
     ("track_enrich", "lyrics_at", "TEXT"),
+    # Propriétaire d'une tâche : on ne suit / n'annule que les siennes (5.32)
+    ("jobs", "user_id", "TEXT"),
 ]
 
 

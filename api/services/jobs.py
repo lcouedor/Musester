@@ -98,8 +98,8 @@ def start(kind: str, user_id: str, fn, *args) -> str:
                 return existing  # jamais deux jobs du même type en parallèle
         job_id = uuid.uuid4().hex
         _local_running[key] = job_id
-    execute("""INSERT INTO jobs (id, status, message, progress, result, error, cancelled, updated_at)
-               VALUES (?, 'running', 'Démarrage…', NULL, NULL, NULL, 0, ?)""", (job_id, time.time()))
+    execute("""INSERT INTO jobs (id, status, message, progress, result, error, cancelled, updated_at, user_id)
+               VALUES (?, 'running', 'Démarrage…', NULL, NULL, NULL, 0, ?, ?)""", (job_id, time.time(), user_id))
     execute("DELETE FROM jobs WHERE updated_at < ?", (time.time() - _TTL_SECONDS,))
 
     def run():

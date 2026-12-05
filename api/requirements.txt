@@ -6,3 +6,4 @@ requests==2.33.1
 psycopg2-binary==2.9.10
 gunicorn==23.0.0
 langdetect==1.0.9
+cryptography==46.0.3

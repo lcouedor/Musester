@@ -86,6 +86,17 @@ def compute(user_id: str, days: int) -> dict:
     disc_meta = _meta(discovered)
     new_artists = {jloads(disc_meta[t]["artist_ids"], ["?"])[0] for t in discovered
                    if t in disc_meta and first_cat.get(t) == "new_artist"}
+    all_plays = Counter(p["track_id"] for p in plays)
+    disc_sorted = sorted((t for t in discovered if t in disc_meta), key=lambda t: -all_plays[t])
+    na_list, seen = [], set()
+    for t in disc_sorted:
+        m = disc_meta[t]
+        a = jloads(m["artist_ids"], ["?"])[0]
+        if a in new_artists and a not in seen:
+            seen.add(a)
+            na_list.append({"id": a, "name": (jloads(m["artist_names"], ["?"]) or ["?"])[0], "cover": m["cover_url"],
+                            "plays": sum(all_plays[x] for x in disc_sorted
+                                         if jloads(disc_meta[x]["artist_ids"], ["?"])[0] == a)})
     liked_thanks = [t for t, la in liked_at.items() if la >= since and unknown_when_proposed(t) and la >= first_prop[t]]
     lk_meta = _meta(liked_thanks)
     return {
@@ -93,6 +104,9 @@ def compute(user_id: str, days: int) -> dict:
         "top_tracks": top_tracks, "top_artists": top_artists,
         "discovered_tracks": len(discovered), "discovered_artists": len(new_artists),
         "liked_thanks": len(liked_thanks),
+        "discovered_list": [{"id": t, "name": disc_meta[t]["name"], "artists": jloads(disc_meta[t]["artist_names"], []),
+                             "cover": disc_meta[t]["cover_url"], "plays": all_plays[t]} for t in disc_sorted[:10]],
+        "new_artists_list": na_list[:10],
         "liked_examples": [{"id": t, "name": lk_meta[t]["name"], "artists": jloads(lk_meta[t]["artist_names"], []),
                             "cover": lk_meta[t]["cover_url"]} for t in liked_thanks[-6:][::-1] if t in lk_meta],
     }
