@@ -140,6 +140,10 @@ Depuis 5.42 :
 - La liste de titres dédiée et le tri de la scène tiennent aussi compte de ce style.
 - Notation : un paquet refusé par le fournisseur d'IA est renoté en petits paquets.
 
+Depuis 5.43 :
+- Scène d'un titre (« Sa scène et ses voisines ») : pour décider s'il faut aller chercher des titres, seuls ceux de la scène même (artistes proches, proximité ≥ 0.5) comptent pleinement ; la famille large du sous-genre compte pour un quart. Avant, « alternative rap » (Eminem, NF, Kid Cudi) suffisait à déclarer la scène de Stupeflip pleine, et ses vrais proches (Odezenne, Klub des Loosers, Svinkels) n'étaient jamais cherchés.
+- Remplaçant (« Pas ici ») : même limite de scène qu'à la création (la scène, puis la scène voisine) ; avec « Sa scène » ou « et ses voisines », plutôt pas de remplaçant qu'un titre hors scène.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

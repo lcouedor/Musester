@@ -47,7 +47,11 @@ def shortfall(catalog, seed_tid: str, minutes: int, mode: str = "near") -> int:
     # (5.36) : son son est deviné, il colle moins sûrement (petites
     # bibliothèques toutes neuves)
     tracks = catalog["tracks"]
-    inside = sum(1.0 if (tracks.get(tid) or {}).get("emb") else 0.5
+    # Seuls les titres de la scène même (artistes proches, ≥ 0.5) comptent
+    # pleinement (5.43) : la famille large du sous-genre (« alternative rap »
+    # → Eminem, NF, Kid Cudi) ne remplace pas les vrais proches de Stupeflip
+    # (Odezenne, Klub des Loosers, Svinkels), qu'on va alors chercher
+    inside = sum((1.0 if (tracks.get(tid) or {}).get("emb") else 0.5) * (1.0 if s >= 0.5 else 0.25)
                  for tid, s in sc.items() if s >= cut and tid != seed_tid)
     return max(0, math.ceil(minutes * 60000 / AVG_MS * 2.0 - inside))
 
@@ -88,7 +92,7 @@ def request_shortfall(catalog, seed_tid: str, minutes: int, mode: str, note: dic
     for tid, s in sc.items():
         t = catalog["tracks"].get(tid) or {}
         if s >= cut and tid != seed_tid and t.get("f") and note_ok(t["f"], note, t) and _note_bonus(t, note) >= 0:
-            inside += 1.0 if t.get("emb") else 0.5
+            inside += (1.0 if t.get("emb") else 0.5) * (1.0 if s >= 0.5 else 0.25)
     return max(0, math.ceil(minutes * 60000 / AVG_MS * 1.5 - inside))
 
 

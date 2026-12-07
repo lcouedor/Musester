@@ -784,6 +784,7 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
     duels = duel_memory(catalog, ss) if ss else None
     th = (note or {}).get("theme_scores") if (note or {}).get("theme") else None
     th_min = 2 if th and sum(1 for t in pool if th.get(t["id"], 0) >= 2 and t["id"] not in skip) else 1
+    cands = []
     for t in pool:
         if t["id"] in skip or songs.has(t):
             continue
@@ -826,11 +827,24 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
             if day_used[t["id"]] >= DAY_MAX_REPEAT:
                 continue
             u -= params["duplicate_penalty"] * day_used[t["id"]]
-        if best is None or u > best[0]:
-            best = (u, t, fit, coh)
+        cands.append((u, t, fit, coh, scene.get(t["id"], 0) if scene else 1.0))
+    # La scène tenue comme à la création (5.43) : un remplaçant vient de la
+    # scène, puis de la scène voisine, et de plus loin seulement s'il ne
+    # reste rien (avant, « Refaire » sur un titre de Stupeflip allait chercher
+    # du nu metal que la création n'aurait jamais pris)
+    mode = (ss or {}).get("scene_mode") or ("near" if (ss or {}).get("solo") else "open")
+    # « Sa scène » / « et ses voisines » : jamais hors scène ; plutôt pas de
+    # remplaçant qu'un intrus
+    tiers = [SCENE_CUT[mode], SCENE_CUT_NEAR[mode]] if scene and mode in SCENE_CUT else [-1]
+    best = None
+    for cut in tiers:
+        ok = [c for c in cands if c[4] >= cut]
+        if ok:
+            best = max(ok, key=lambda c: c[0])
+            break
     if not best:
         return None, None
-    u, t, fit, coh = best
+    u, t, fit, coh, _ = best
     return t["id"], {"cat": t["_cat"], "fit": round(fit, 2), "coh": round(coh, 2), "util": round(u, 2),
                      "prio": t["_prio"][0], "parts": {k: round(v, 2) for k, v in t["_comp"].items()},
                      "why": why(t), "reason": "remplaçant"}
