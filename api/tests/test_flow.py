@@ -934,3 +934,20 @@ def test_same_song_with_article_or_plural_is_a_duplicate():
     s.add({"name": "Les nains de jardin", "artist_names": ["Merzhin"]})
     assert s.has({"name": "Nains de jardins", "artist_names": ["Merzhin"]})
     assert not s.has({"name": "L'hacienda", "artist_names": ["Merzhin"]})
+
+
+# ------------------------------------------------------------------ 5.38
+def test_theme_holds_even_when_it_makes_the_playlist_shorter(env, monkeypatch):
+    """« Musique bretonne » : seuls quelques titres collent ; les autres
+    (notés 0 par l'IA) n'entrent pas pour faire la durée."""
+    from daily import from_track as ft, theme
+    monkeypatch.setattr(ft, "Spotify", FakeSpotify)
+    monkeypatch.setattr(ft, "get_valid_token", lambda uid: "tok")
+    monkeypatch.setattr(ft, "interpret_free_text", lambda text: {"theme": "Rock doux", "summary": text})
+    on = ["rock1", "rock2", "rock3", "rock4", "rock6", "rock7"]
+    monkeypatch.setattr(theme, "find_tracks", lambda *a, **k: on)
+    monkeypatch.setattr(theme, "known_ids", lambda uid, th: on)
+    monkeypatch.setattr(theme, "score", lambda tracks, ids, th, req="": {i: (3 if i in on + ["rock5"] else 0) for i in ids})
+    r = ft.create(FakeJob(), "u1", "rock5", {"minutes": 90, "scene": "near", "note": "rock doux"})
+    ids = jloads(db.fetchone("SELECT track_ids FROM managed_playlists WHERE spotify_id = ?", (r["spotify_id"],))["track_ids"])
+    assert ids[0] == "rock5" and set(ids) <= set(on + ["rock5"])

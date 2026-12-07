@@ -1008,7 +1008,10 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     floor_n = min(params.get("min_tracks_floor", 15), max(5, round(need * 0.85)))
     for key, bad in hard:
         out = {tid for tid in ctx_fits if tid not in seed_ids and bad(tracks[tid])}
-        if len(ctx_fits) - len(out) >= max(floor_n, need * 0.8):
+        # Le thème (« musique bretonne ») tient toujours (5.38) : une playlist
+        # plus courte plutôt qu'à moitié hors sujet
+        if len(ctx_fits) - len(out) >= max(floor_n, need * 0.8) or \
+                (key == "theme" and len(ctx_fits) - len(out) >= 5):
             kept_hard.append(key)
             ctx_fits = {tid: f for tid, f in ctx_fits.items() if tid not in out}
         else:

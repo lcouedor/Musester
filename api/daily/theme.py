@@ -40,8 +40,8 @@ def find_tracks(sp, user_id: str, note: dict, job=None) -> list:
     theme, wanted = (note or {}).get("theme"), (note or {}).get("theme_tracks") or []
     if not theme or not wanted:
         return known_ids(user_id, theme)
-    from ingest.discovery import _Pool, verify_on_spotify
-    from ingest.scene_fill import analyse
+    from ingest.discovery import _Pool, _bad_version, verify_on_spotify
+    from ingest.scene_fill import analyse, _artist_tracks
     if job:
         job.update(f"Je cherche des titres pour « {theme} »…", force=True)
 
@@ -62,6 +62,27 @@ def find_tracks(sp, user_id: str, note: dict, job=None) -> list:
             return None
     with ThreadPoolExecutor(6) as ex:
         found = [t for t in ex.map(look, wanted[:24]) if t]
+
+    # Une vingtaine de titres nommés ne font pas 90 minutes (5.38) : d'autres
+    # titres des artistes du thème, pris d'abord dans la base commune, sinon
+    # cherchés sur Spotify. L'IA les note ensuite comme les autres
+    def more(artist):
+        got = []
+        try:
+            for r in fetchall("SELECT t.id, t.name, t.artist_names FROM tracks t JOIN track_ai a ON a.track_id = t.id "
+                              "WHERE LOWER(t.artist_names) LIKE ? LIMIT 20",
+                              (f"%{artist[:40].lower().replace('%', '').replace('_', '')}%",)):
+                names = jloads(r["artist_names"], [])
+                if names and norm(names[0]) == norm(artist) and not _bad_version(r["name"], ""):
+                    got.append({"id": r["id"], "name": r["name"], "artists": [{"name": artist}], "_known": True})
+            if len(got) < 3 and sp:
+                got += _artist_tracks(sp, artist, [], 4)
+        except Exception as e:
+            logger.warning("theme artist %s: %s", artist, e)
+        return got[:4]
+    artists = list(dict.fromkeys(x["artist"] for x in wanted[:24] if x.get("artist")))[:16]
+    with ThreadPoolExecutor(6) as ex:
+        found += [t for ts in ex.map(more, artists) for t in ts]
     pool = _Pool(user_id)
     ids, added = [], []
     for t in found:
@@ -74,7 +95,7 @@ def find_tracks(sp, user_id: str, note: dict, job=None) -> list:
             analyse(added)
         except Exception as e:
             logger.warning("theme analyse failed: %s", e)
-    ids = list(dict.fromkeys(known_ids(user_id, theme) + ids))[:60]
+    ids = list(dict.fromkeys(ids + known_ids(user_id, theme)))[:90]
     execute("""INSERT INTO theme_tracks (user_id, theme, ids, updated_at) VALUES (?, ?, ?, ?)
                ON CONFLICT (user_id, theme) DO UPDATE SET ids = excluded.ids, updated_at = excluded.updated_at""",
             (user_id, _key(theme), jdumps(ids), now_iso()))
@@ -97,24 +118,34 @@ _SCHEMA = {
 _CACHE = {}
 
 
+def _score_batch(tracks: dict, todo: list, theme: str, request: str) -> dict:
+    lines = "\n".join(f"{n}. {tracks[i]['name']} — {', '.join(tracks[i].get('artist_names') or [])}"
+                      for n, i in enumerate(todo))
+    user = f"Thème : {theme}\nDemande complète : {request or theme}\n\nTitres ({len(todo)}, note-les tous) :\n{lines}"
+    try:
+        out = llm.structured(config.MODEL_LIGHT, _SYSTEM, user, _SCHEMA, name="theme_scores", effort="none")
+    except Exception as e:
+        logger.warning("theme scoring failed: %s", e)
+        return {}
+    return {todo[x["i"]]: int(x["s"]) for x in out.get("scores") or [] if 0 <= x.get("i", -1) < len(todo)}
+
+
 def score(tracks: dict, ids: list, theme: str, request: str = "") -> dict:
-    """→ {id: 0..3}. Un seul appel léger (≈150 titres) ; mémorisé par thème."""
+    """→ {id: 0..3}. Par paquets de 30 en parallèle : sur une longue liste,
+    l'IA en oubliait près de la moitié (5.38) ; les oubliés sont renotés une
+    fois. Mémorisé par thème."""
     ids = [i for i in dict.fromkeys(ids) if i in tracks]
     key = _key(theme) + "|" + norm(request or "")[:120]
     memo = _CACHE.setdefault(key, {})
-    todo = [i for i in ids if i not in memo]
-    if todo:
-        lines = "\n".join(f"{n}. {tracks[i]['name']} — {', '.join(tracks[i].get('artist_names') or [])}"
-                          for n, i in enumerate(todo))
-        user = f"Thème : {theme}\nDemande complète : {request or theme}\n\nTitres :\n{lines}"
-        try:
-            out = llm.structured(config.MODEL_LIGHT, _SYSTEM, user, _SCHEMA, name="theme_scores", effort="none")
-            for x in out.get("scores") or []:
-                if 0 <= x.get("i", -1) < len(todo):
-                    memo[todo[x["i"]]] = int(x["s"])
-        except Exception as e:
-            logger.warning("theme scoring failed: %s", e)
-            return {}
-        if len(_CACHE) > 50:
-            _CACHE.clear()
+    for _ in range(2):
+        todo = [i for i in ids if i not in memo]
+        if not todo:
+            break
+        with ThreadPoolExecutor(6) as ex:
+            for got in ex.map(lambda b: _score_batch(tracks, b, theme, request),
+                              [todo[k:k + 30] for k in range(0, len(todo), 30)]):
+                memo.update(got)
+    if len(_CACHE) > 50:
+        _CACHE.clear()
+        _CACHE[key] = memo
     return {i: memo[i] for i in ids if i in memo}
