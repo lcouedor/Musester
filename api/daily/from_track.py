@@ -121,7 +121,8 @@ def grow_scene(job, sp, user_id: str, tid: str, settings: dict) -> int:
         note0 = note_of(settings) if settings["note"] else {}
         if note0.get("theme"):
             from daily import theme
-            if theme.find_tracks(sp, user_id, note0, job, request=settings["note"]):
+            if theme.find_tracks(sp, user_id, note0, job, request=settings["note"],
+                                 style=theme.style_of(catalog["tracks"].get(tid), note0)):
                 catalog = load_catalog(user_id, params)
         voice = scene_fill.VOICE_ASK.get(settings["vocals"], "")
         if settings["scene"] in ("open", "any"):
@@ -227,7 +228,7 @@ def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=Non
                     if x not in got]
             if got and not any(x not in got for x in plan["tracks"]):
                 break
-            sc = theme.score(catalog["tracks"], todo, nt_ctx["theme"], s["note"])
+            sc = theme.score(catalog["tracks"], todo, nt_ctx["theme"], s["note"], theme.style_of(t, nt_ctx))
             if not sc:
                 break
             nt_ctx["theme_scores"] = {**got, **sc}

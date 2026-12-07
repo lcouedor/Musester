@@ -263,7 +263,9 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                 if got and not any(x not in got for x in p["tracks"]):
                     continue
                 todo = [x for x in p["tracks"] + p.get("candidates", []) + n.get("theme_ids", []) if x not in got]
-                sc = theme_mod.score(catalog["tracks"], todo, n["theme"], answers.get("free_text") or "")
+                sd_id = ((run_intent.get("seeds") or {}).get(p["context"]) or {}).get("id")
+                sc = theme_mod.score(catalog["tracks"], todo, n["theme"], answers.get("free_text") or "",
+                                     theme_mod.style_of(catalog["tracks"].get(sd_id), n))
                 if sc:
                     n["theme_scores"] = {**got, **sc}
                     again = True
@@ -466,7 +468,7 @@ def _grow_for_requests(job, sp, user_id, catalog, intent, answers, params, only_
             # Thème : ses titres cherchés sur Spotify (5.36)
             if note.get("theme"):
                 from daily import theme
-                if theme.find_tracks(sp, user_id, note, job):
+                if theme.find_tracks(sp, user_id, note, job, style=theme.style_of(catalog["tracks"].get(sd["id"]), note)):
                     got += 1
             # Scène peu fournie (petite bibliothèque, niche) : on cherche des
             # titres de la scène avant de composer, comme depuis un titre (5.36)

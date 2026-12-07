@@ -226,8 +226,9 @@ def _apply_text(uid, st, request: str, sp=None, catalog=None, params=None):
         return
     from daily import theme
     try:
-        ids = theme.find_tracks(sp, uid, free, request=request) if sp else theme.known_ids(uid, free["theme"])
         params = params or merged(settings_get(uid).get("engine"))
+        style = theme.style_of(cached_catalog(uid, params)["tracks"].get(st["seed"]), free)
+        ids = theme.find_tracks(sp, uid, free, request=request, style=style) if sp else theme.known_ids(uid, free["theme"])
         catalog = cached_catalog(uid, params)
         tracks = catalog["tracks"]
         st["theme_ids"] = [x for x in ids if x in tracks]
@@ -236,7 +237,7 @@ def _apply_text(uid, st, request: str, sp=None, catalog=None, params=None):
         sv = sound_vec(seed) if seed and seed.get("f") else None
         near = sorted((t for t in tracks.values() if t.get("f")),
                       key=lambda t: -sound_sim(sound_vec(t), sv, ew))[:120] if sv is not None else []
-        st["theme_scores"] = theme.score(tracks, st["theme_ids"] + [t["id"] for t in near], free["theme"], request)
+        st["theme_scores"] = theme.score(tracks, st["theme_ids"] + [t["id"] for t in near], free["theme"], request, style)
     except Exception as e:
         logger.warning("radio theme failed: %s", e)
 

@@ -135,6 +135,11 @@ Depuis 5.40 :
 Depuis 5.41 :
 - « Chanté » tenu comme « sans paroles » : les instrumentaux n'entrent pas (composition, remplaçants, radio), sauf s'il ne reste presque rien, et on le dit.
 
+Depuis 5.42 :
+- Le titre de départ donne la couleur d'un thème : l'IA note chaque titre sur deux axes séparés, le thème (0–3) et la proximité de style avec le titre de départ (0–2), combinés (en plein dans le thème mais d'un tout autre style → 1). « Musique bretonne de festival » depuis La tribu de Dana : rock celtique festif (Matmatah, Ramoneurs, Merzhin, Soldat Louis), pas du kan ha diskan a cappella. Rien de tel si la demande prime sur le genre (genre_free).
+- La liste de titres dédiée et le tri de la scène tiennent aussi compte de ce style.
+- Notation : un paquet refusé par le fournisseur d'IA est renoté en petits paquets.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

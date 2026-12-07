@@ -27,6 +27,25 @@ def _key(theme: str) -> str:
     return norm(theme or "")[:80]
 
 
+def style_of(t: dict, note: dict = None) -> str:
+    """La couleur du titre de départ (5.42) : « musique bretonne » depuis
+    La tribu de Dana, c'est du breton festif et rock, pas du kan ha diskan a
+    cappella. Rien si la demande prime sur le genre (« peu importe le style »)."""
+    if not t or (note or {}).get("genre_free"):
+        return ""
+    f = t.get("f") or {}
+    bits = [x for x in (f.get("subgenre"), f.get("family"), f.get("family2") if f.get("family2") != "none" else None) if x]
+    extra = []
+    if f.get("energy"):
+        extra.append(f"énergie {f['energy']}/5")
+    if f.get("moods"):
+        extra.append("humeurs " + ", ".join(f["moods"][:3]))
+    if f.get("vocals"):
+        extra.append({"vocal": "chanté", "instrumental": "instrumental"}.get(f["vocals"], f["vocals"]))
+    return (f"{t.get('name')} — {', '.join(t.get('artist_names') or [])}"
+            + (f" ({' / '.join(bits)}" + (f" ; {', '.join(extra)}" if extra else "") + ")" if bits else ""))
+
+
 def known_ids(user_id: str, theme: str) -> list:
     if not theme:
         return []
@@ -34,7 +53,7 @@ def known_ids(user_id: str, theme: str) -> list:
     return jloads(r["ids"], []) if r else []
 
 
-_MORE_SYSTEM = """On te donne une demande de playlist avec un thème (une tradition, une région, une fête, une occasion). Nomme de vrais titres disponibles sur Spotify (artiste principal, titre officiel exact) qui sont EN PLEIN dans ce thème et gardent l'esprit de la demande complète (énergie, ambiance, époque). Variés : au moins 15 artistes différents, des classiques et des titres moins connus, pas plus de 3 titres par artiste. Pas de parodie ni de chanson humoristique sur le thème quand la demande vise une musique (« musique bretonne de festival » : des groupes et musiciens bretons, pas des chansons qui parlent de la Bretagne). Ne reprends pas les titres déjà listés."""
+_MORE_SYSTEM = """On te donne une demande de playlist avec un thème (une tradition, une région, une fête, une occasion). Nomme de vrais titres disponibles sur Spotify (artiste principal, titre officiel exact) qui sont EN PLEIN dans ce thème et gardent l'esprit de la demande complète (énergie, ambiance, époque). Variés : au moins 15 artistes différents, des classiques et des titres moins connus, pas plus de 3 titres par artiste. Pas de parodie ni de chanson humoristique sur le thème quand la demande vise une musique (« musique bretonne de festival » : des groupes et musiciens bretons, pas des chansons qui parlent de la Bretagne). Ne reprends pas les titres déjà listés. Quand un titre de départ est donné, il donne la couleur : dans le thème ET dans son esprit (style, énergie, instrumentation). Pour « musique bretonne de festival » depuis un titre de rock/rap celtique festif : du rock celtique et du folk-rock breton festifs (dans l'esprit de Matmatah, Les Ramoneurs de Menhirs, Merzhin, Soldat Louis), pas du chant traditionnel a cappella ni de la variété."""
 
 _MORE_SCHEMA = {
     "type": "object",
@@ -45,11 +64,15 @@ _MORE_SCHEMA = {
 }
 
 
-def more_titles(theme: str, request: str, have: list, n: int = 40) -> list:
+def _style_line(style: str) -> str:
+    return f"\nTitre de départ (il donne la couleur : style, énergie, instrumentation) : {style}" if style else ""
+
+
+def more_titles(theme: str, request: str, have: list, n: int = 40, style: str = "") -> list:
     """Une vingtaine de titres nommés à la lecture de la demande ne font pas
     90 minutes : l'IA en nomme d'autres, dédiés au thème (5.39)."""
     known = "\n".join(f"- {x.get('artist')} — {x.get('title')}" for x in have[:40])
-    user = f"Thème : {theme}\nDemande complète : {request or theme}\nNombre de titres : {n}\n\nDéjà listés :\n{known or '(aucun)'}"
+    user = f"Thème : {theme}\nDemande complète : {request or theme}{_style_line(style)}\nNombre de titres : {n}\n\nDéjà listés :\n{known or '(aucun)'}"
     try:
         out = llm.structured(config.MODEL_DISCOVERY, _MORE_SYSTEM, user, _MORE_SCHEMA, name="theme_more", effort="none")
     except Exception as e:
@@ -58,7 +81,7 @@ def more_titles(theme: str, request: str, have: list, n: int = 40) -> list:
     return [x for x in out.get("tracks") or [] if x.get("artist") and x.get("title")][:n]
 
 
-_SCENE_SYSTEM = """On te donne une demande de playlist avec un thème et des artistes proches (d'après Deezer) des artistes du thème. Les proches débordent souvent (variété d'un chanteur qui a fait un disque dans le thème, chansons humoristiques). Garde seulement les artistes dont la musique est EN PLEIN dans le thème (pour « musique bretonne de festival » : groupes, bagadoù, chanteurs et musiciens bretons ou celtiques ; pas la variété française ni l'humour). En cas de doute, écarte. Renvoie les numéros gardés."""
+_SCENE_SYSTEM = """On te donne une demande de playlist avec un thème et des artistes proches (d'après Deezer) des artistes du thème. Les proches débordent souvent (variété d'un chanteur qui a fait un disque dans le thème, chansons humoristiques). Garde seulement les artistes dont la musique est EN PLEIN dans le thème (pour « musique bretonne de festival » : groupes, bagadoù, chanteurs et musiciens bretons ou celtiques ; pas la variété française ni l'humour). Quand un titre de départ est donné, garde ceux qui sont dans le thème ET dans son esprit (un groupe de rock celtique festif plutôt qu'un chanteur traditionnel a cappella, pour un titre de rock/rap celtique). En cas de doute, écarte. Renvoie les numéros gardés."""
 
 _SCENE_SCHEMA = {
     "type": "object",
@@ -67,7 +90,7 @@ _SCENE_SCHEMA = {
 }
 
 
-def scene_artists(theme: str, request: str, artists: list, k: int = 20) -> list:
+def scene_artists(theme: str, request: str, artists: list, k: int = 20, style: str = "") -> list:
     """Les proches (Deezer) des artistes du thème, triés par l'IA (5.40) :
     la scène bretonne de Tri Yann et Stivell, pas la variété voisine de
     Nolwenn Leroy."""
@@ -94,7 +117,7 @@ def scene_artists(theme: str, request: str, artists: list, k: int = 20) -> list:
     lines = "\n".join(f"{i}. {n}" for i, n in enumerate(cands))
     try:
         out = llm.structured(config.MODEL_LIGHT, _SCENE_SYSTEM,
-                             f"Thème : {theme}\nDemande complète : {request or theme}\n\nArtistes :\n{lines}",
+                             f"Thème : {theme}\nDemande complète : {request or theme}{_style_line(style)}\n\nArtistes :\n{lines}",
                              _SCENE_SCHEMA, name="theme_scene", effort="none")
     except Exception as e:
         logger.warning("theme scene failed: %s", e)
@@ -102,7 +125,7 @@ def scene_artists(theme: str, request: str, artists: list, k: int = 20) -> list:
     return [cands[i] for i in out.get("keep") or [] if 0 <= i < len(cands)][:k]
 
 
-def find_tracks(sp, user_id: str, note: dict, job=None, request: str = "") -> list:
+def find_tracks(sp, user_id: str, note: dict, job=None, request: str = "", style: str = "") -> list:
     """Titres nommés par l'IA pour le thème → ids (déjà connus ou ajoutés aux
     découvertes et classés tout de suite)."""
     theme, wanted = (note or {}).get("theme"), list((note or {}).get("theme_tracks") or [])
@@ -128,7 +151,7 @@ def find_tracks(sp, user_id: str, note: dict, job=None, request: str = "") -> li
             return known(x) or verify_on_spotify(sp, x["artist"], x["title"])
         except Exception:
             return None
-    wanted = wanted[:24] + more_titles(theme, request or note.get("summary") or theme, wanted)
+    wanted = wanted[:24] + more_titles(theme, request or note.get("summary") or theme, wanted, style=style)
     with ThreadPoolExecutor(8) as ex:
         found = [t for t in ex.map(look, wanted) if t]
 
@@ -151,7 +174,7 @@ def find_tracks(sp, user_id: str, note: dict, job=None, request: str = "") -> li
         return got[:4]
     artists = list(dict.fromkeys(x["artist"] for x in wanted if x.get("artist")))[:24]
     # La scène des artistes du thème, triée par l'IA (5.40)
-    artists += scene_artists(theme, request or note.get("summary") or theme, artists)
+    artists += scene_artists(theme, request or note.get("summary") or theme, artists, style=style)
     with ThreadPoolExecutor(8) as ex:
         found += [t for ts in ex.map(more, artists) for t in ts]
     pool = _Pool(user_id)
@@ -176,45 +199,64 @@ def find_tracks(sp, user_id: str, note: dict, job=None, request: str = "") -> li
     return ids
 
 
-_SYSTEM = """On te donne une demande de playlist avec un thème (« Noël », « faire le sapin », « musique bretonne de festival »…) et une liste de titres candidats. Note chaque titre selon qu'il colle au THÈME et à la demande complète : 3 = en plein dedans (chanson de Noël pour Noël, groupe breton pour de la musique bretonne), 2 = va très bien avec, 1 = neutre, ne dépare pas, 0 = hors sujet ou à contre-emploi. Quand la demande vise un type de musique (une région, une tradition, une fête), un titre qui n'en fait pas partie vaut 0 même si son ambiance va (un tube festif d'ailleurs, de la chanson parodique, du rap d'un autre pays pour « musique bretonne de festival » ; une chanson triste de rupture pour une fête). Une chanson humoristique ou parodique qui parle du thème sans en être (pour « musique bretonne » : une parodie sur les Bretons, du rap comique régional) vaut 1 au plus. Juge le titre, l'artiste, la langue et ce que tu sais de la chanson ; si tu ne connais pas le titre, juge sur l'artiste, et mets 1 seulement si tu ne peux vraiment pas trancher."""
+_SYSTEM = """On te donne une demande de playlist avec un thème (« Noël », « faire le sapin », « musique bretonne de festival »…) et une liste de titres candidats (avec leur sous-genre entre crochets quand il est connu). Donne à chaque titre deux notes séparées.
+
+t = le THÈME et la demande complète : 3 = en plein dedans (chanson de Noël pour Noël, groupe breton pour de la musique bretonne), 2 = va très bien avec, 1 = neutre, ne dépare pas, 0 = hors sujet ou à contre-emploi. Quand la demande vise un type de musique (une région, une tradition, une fête), un titre qui n'en fait pas partie vaut 0 même si son ambiance va (un tube festif d'ailleurs, de la chanson parodique, du rap d'un autre pays pour « musique bretonne de festival » ; une chanson triste de rupture pour une fête). Une chanson humoristique ou parodique qui parle du thème sans en être (une parodie sur les Bretons, du rap comique régional) vaut 1 au plus.
+
+s = la proximité avec le TITRE DE DÉPART (style, énergie, instrumentation), indépendamment du thème : 2 = même esprit (pour un titre de rap/rock celtique festif : rock celtique, folk-rock, punk celtique, fest-noz électrique avec batterie et guitares), 1 = style voisin, 0 = tout autre style (pour ce même titre : chant traditionnel a cappella ou kan ha diskan, gwerz, harpe ou musique contemplative, variété, chant de marins traditionnel). Sans titre de départ, mets 2 partout.
+
+Juge le titre, l'artiste, la langue, le sous-genre et ce que tu sais de la chanson ; si tu ne connais pas le titre, juge sur l'artiste."""
 
 _SCHEMA = {
     "type": "object",
     "properties": {"scores": {"type": "array", "items": {
-        "type": "object", "properties": {"i": {"type": "integer"}, "s": {"type": "integer", "enum": [0, 1, 2, 3]}},
-        "required": ["i", "s"], "additionalProperties": False}}},
+        "type": "object", "properties": {"i": {"type": "integer"}, "t": {"type": "integer", "enum": [0, 1, 2, 3]},
+                                         "s": {"type": "integer", "enum": [0, 1, 2]}},
+        "required": ["i", "t", "s"], "additionalProperties": False}}},
     "required": ["scores"], "additionalProperties": False,
 }
+
+
+def _combine(t: int, s: int) -> int:
+    """Thème et couleur du titre de départ (5.42) : en plein dans le thème
+    mais d'un tout autre style (kan ha diskan pour du rock celtique) → 1."""
+    return t if s >= 2 else min(t, 2) if s == 1 else min(t, 1)
 
 _CACHE = {}
 
 
-def _score_batch(tracks: dict, todo: list, theme: str, request: str) -> dict:
-    lines = "\n".join(f"{n}. {tracks[i]['name']} — {', '.join(tracks[i].get('artist_names') or [])}"
+def _score_batch(tracks: dict, todo: list, theme: str, request: str, style: str = "") -> dict:
+    def sub(i):
+        g = (tracks[i].get("f") or {}).get("subgenre")
+        return f" [{g}]" if g else ""
+    lines = "\n".join(f"{n}. {tracks[i]['name']} — {', '.join(tracks[i].get('artist_names') or [])}{sub(i)}"
                       for n, i in enumerate(todo))
-    user = f"Thème : {theme}\nDemande complète : {request or theme}\n\nTitres ({len(todo)}, note-les tous) :\n{lines}"
+    user = f"Thème : {theme}\nDemande complète : {request or theme}{_style_line(style)}\n\nTitres ({len(todo)}, note-les tous) :\n{lines}"
     try:
         out = llm.structured(config.MODEL_LIGHT, _SYSTEM, user, _SCHEMA, name="theme_scores", effort="none")
     except Exception as e:
         logger.warning("theme scoring failed: %s", e)
         return {}
-    return {todo[x["i"]]: int(x["s"]) for x in out.get("scores") or [] if 0 <= x.get("i", -1) < len(todo)}
+    return {todo[x["i"]]: _combine(int(x["t"]), int(x["s"]) if style else 2)
+            for x in out.get("scores") or [] if 0 <= x.get("i", -1) < len(todo)}
 
 
-def score(tracks: dict, ids: list, theme: str, request: str = "") -> dict:
+def score(tracks: dict, ids: list, theme: str, request: str = "", style: str = "") -> dict:
     """→ {id: 0..3}. Par paquets de 30 en parallèle : sur une longue liste,
     l'IA en oubliait près de la moitié (5.38) ; les oubliés sont renotés une
     fois. Mémorisé par thème."""
     ids = [i for i in dict.fromkeys(ids) if i in tracks]
-    key = _key(theme) + "|" + norm(request or "")[:120]
+    key = _key(theme) + "|" + norm(request or "")[:120] + "|" + norm(style)[:80]
     memo = _CACHE.setdefault(key, {})
-    for _ in range(2):
+    # Second tour en petits paquets : un paquet refusé en entier (un titre
+    # paillard peut faire refuser la demande) ne perd plus que quelques titres
+    for size in (30, 6):
         todo = [i for i in ids if i not in memo]
         if not todo:
             break
-        with ThreadPoolExecutor(6) as ex:
-            for got in ex.map(lambda b: _score_batch(tracks, b, theme, request),
-                              [todo[k:k + 30] for k in range(0, len(todo), 30)]):
+        with ThreadPoolExecutor(8) as ex:
+            for got in ex.map(lambda b: _score_batch(tracks, b, theme, request, style),
+                              [todo[k:k + size] for k in range(0, len(todo), size)]):
                 memo.update(got)
     if len(_CACHE) > 50:
         _CACHE.clear()
