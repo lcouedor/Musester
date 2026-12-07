@@ -58,6 +58,50 @@ def more_titles(theme: str, request: str, have: list, n: int = 40) -> list:
     return [x for x in out.get("tracks") or [] if x.get("artist") and x.get("title")][:n]
 
 
+_SCENE_SYSTEM = """On te donne une demande de playlist avec un thème et des artistes proches (d'après Deezer) des artistes du thème. Les proches débordent souvent (variété d'un chanteur qui a fait un disque dans le thème, chansons humoristiques). Garde seulement les artistes dont la musique est EN PLEIN dans le thème (pour « musique bretonne de festival » : groupes, bagadoù, chanteurs et musiciens bretons ou celtiques ; pas la variété française ni l'humour). En cas de doute, écarte. Renvoie les numéros gardés."""
+
+_SCENE_SCHEMA = {
+    "type": "object",
+    "properties": {"keep": {"type": "array", "items": {"type": "integer"}}},
+    "required": ["keep"], "additionalProperties": False,
+}
+
+
+def scene_artists(theme: str, request: str, artists: list, k: int = 20) -> list:
+    """Les proches (Deezer) des artistes du thème, triés par l'IA (5.40) :
+    la scène bretonne de Tri Yann et Stivell, pas la variété voisine de
+    Nolwenn Leroy."""
+    names = list(dict.fromkeys(norm(a) for a in artists if a))[:40]
+    if not names:
+        return []
+    rows = fetchall(f"SELECT id, name FROM artists WHERE LOWER(name) IN ({','.join('?' * len(names))})",
+                    [a.lower() for a in dict.fromkeys(artists)][:40])
+    ids = [r["id"] for r in rows if norm(r["name"]) in names]
+    if not ids:
+        return []
+    rel = fetchall(f"SELECT rel_name, rank FROM artist_related WHERE artist_id IN ({','.join('?' * len(ids))}) "
+                   "AND rel_dz NOT LIKE ?", ids + ["ai:%"])
+    count = {}
+    for r in rel:
+        if norm(r["rel_name"]) in names:
+            continue
+        c = count.setdefault(r["rel_name"], [0, 99])
+        c[0] += 1
+        c[1] = min(c[1], r["rank"] or 25)
+    cands = [n for n, _ in sorted(count.items(), key=lambda x: (-x[1][0], x[1][1]))][:60]
+    if not cands:
+        return []
+    lines = "\n".join(f"{i}. {n}" for i, n in enumerate(cands))
+    try:
+        out = llm.structured(config.MODEL_LIGHT, _SCENE_SYSTEM,
+                             f"Thème : {theme}\nDemande complète : {request or theme}\n\nArtistes :\n{lines}",
+                             _SCENE_SCHEMA, name="theme_scene", effort="none")
+    except Exception as e:
+        logger.warning("theme scene failed: %s", e)
+        return []
+    return [cands[i] for i in out.get("keep") or [] if 0 <= i < len(cands)][:k]
+
+
 def find_tracks(sp, user_id: str, note: dict, job=None, request: str = "") -> list:
     """Titres nommés par l'IA pour le thème → ids (déjà connus ou ajoutés aux
     découvertes et classés tout de suite)."""
@@ -106,6 +150,8 @@ def find_tracks(sp, user_id: str, note: dict, job=None, request: str = "") -> li
             logger.warning("theme artist %s: %s", artist, e)
         return got[:4]
     artists = list(dict.fromkeys(x["artist"] for x in wanted if x.get("artist")))[:24]
+    # La scène des artistes du thème, triée par l'IA (5.40)
+    artists += scene_artists(theme, request or note.get("summary") or theme, artists)
     with ThreadPoolExecutor(8) as ex:
         found += [t for ts in ex.map(more, artists) for t in ts]
     pool = _Pool(user_id)

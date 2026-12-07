@@ -129,6 +129,9 @@ Depuis 5.39 :
 - Un remplaçant n'est jamais une autre version d'un morceau déjà dans la playlist.
 - Chanson humoristique ou parodique qui parle du thème sans en être : notée 1 au plus.
 
+Depuis 5.40 :
+- Titres d'un thème, troisième source : la scène (proches Deezer) des artistes du thème, triée par l'IA (gardés seulement ceux dont la musique est en plein dans le thème : la scène bretonne de Tri Yann et Stivell, pas la variété voisine de Nolwenn Leroy), puis quelques titres de chacun, notés comme les autres.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;
