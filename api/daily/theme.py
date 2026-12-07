@@ -16,9 +16,9 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 
 import config
-from db import fetchone, execute
+from db import fetchone, fetchall, execute
 from services import llm
-from util import jdumps, jloads, norm, now_iso
+from util import jdumps, jloads, norm, norm_title, now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -45,9 +45,19 @@ def find_tracks(sp, user_id: str, note: dict, job=None) -> list:
     if job:
         job.update(f"Je cherche des titres pour « {theme} »…", force=True)
 
+    # Déjà dans la base commune (un autre compte l'a trouvé, classé, analysé) :
+    # pas de recherche Spotify ni de nouvelle analyse (5.37)
+    def known(x):
+        for r in fetchall("SELECT id, name, artist_names FROM tracks WHERE LOWER(name) LIKE ? LIMIT 30",
+                          (f"%{x['title'].split(' (')[0].split(' - ')[0][:40].lower().replace('%', '').replace('_', '')}%",)):
+            if norm_title(r["name"]) == norm_title(x["title"]) \
+                    and any(norm(a) == norm(x["artist"]) for a in jloads(r["artist_names"], [])):
+                return {"id": r["id"], "name": r["name"], "artists": [{"name": x["artist"]}], "_known": True}
+        return None
+
     def look(x):
         try:
-            return verify_on_spotify(sp, x["artist"], x["title"])
+            return known(x) or verify_on_spotify(sp, x["artist"], x["title"])
         except Exception:
             return None
     with ThreadPoolExecutor(6) as ex:
@@ -74,7 +84,7 @@ def find_tracks(sp, user_id: str, note: dict, job=None) -> list:
     return ids
 
 
-_SYSTEM = """On te donne une demande de playlist avec un thème (« Noël », « faire le sapin », « road trip »…) et une liste de titres candidats. Note chaque titre selon qu'il colle au THÈME : 3 = en plein dedans (chanson de Noël pour Noël), 2 = va très bien avec, 1 = neutre, ne dépare pas, 0 = hors sujet ou à contre-emploi (chanson triste de rupture pour une fête). Juge le titre, l'artiste et ce que tu sais de la chanson ; n'invente pas : si tu ne connais pas un titre, mets 1."""
+_SYSTEM = """On te donne une demande de playlist avec un thème (« Noël », « faire le sapin », « musique bretonne de festival »…) et une liste de titres candidats. Note chaque titre selon qu'il colle au THÈME et à la demande complète : 3 = en plein dedans (chanson de Noël pour Noël, groupe breton pour de la musique bretonne), 2 = va très bien avec, 1 = neutre, ne dépare pas, 0 = hors sujet ou à contre-emploi. Quand la demande vise un type de musique (une région, une tradition, une fête), un titre qui n'en fait pas partie vaut 0 même si son ambiance va (un tube festif d'ailleurs, de la chanson parodique, du rap d'un autre pays pour « musique bretonne de festival » ; une chanson triste de rupture pour une fête). Juge le titre, l'artiste, la langue et ce que tu sais de la chanson ; si tu ne connais pas le titre, juge sur l'artiste, et mets 1 seulement si tu ne peux vraiment pas trancher."""
 
 _SCHEMA = {
     "type": "object",
@@ -90,7 +100,7 @@ _CACHE = {}
 def score(tracks: dict, ids: list, theme: str, request: str = "") -> dict:
     """→ {id: 0..3}. Un seul appel léger (≈150 titres) ; mémorisé par thème."""
     ids = [i for i in dict.fromkeys(ids) if i in tracks]
-    key = _key(theme)
+    key = _key(theme) + "|" + norm(request or "")[:120]
     memo = _CACHE.setdefault(key, {})
     todo = [i for i in ids if i not in memo]
     if todo:

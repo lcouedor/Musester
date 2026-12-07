@@ -26,6 +26,8 @@ from util import jloads, jdumps, now_iso, settings_get
 
 logger = logging.getLogger(__name__)
 
+DAY_PREFIX = "Jour · "  # devant le nom Spotify des playlists du jour (5.37)
+
 
 def sound_answers(answers: dict) -> list:
     """Titres de départ choisis le matin (5.15) : [{id, label}]."""
@@ -250,14 +252,23 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
     plans = compose()
     if themed:
         job.update("Je vérifie que les titres collent au thème…", force=True)
-        for p in plans:
-            n = themed.get(p["context"])
-            if n:
-                sc = theme_mod.score(catalog["tracks"], p["tracks"] + p.get("candidates", []), n["theme"],
-                                     answers.get("free_text") or "")
+        # Jusqu'à trois tours : ce qui entre au tour suivant est noté à son tour
+        for _ in range(3):
+            again = False
+            for p in plans:
+                n = themed.get(p["context"])
+                if not n:
+                    continue
+                got = n.get("theme_scores") or {}
+                if got and not any(x not in got for x in p["tracks"]):
+                    continue
+                todo = [x for x in p["tracks"] + p.get("candidates", []) + n.get("theme_ids", []) if x not in got]
+                sc = theme_mod.score(catalog["tracks"], todo, n["theme"], answers.get("free_text") or "")
                 if sc:
-                    n["theme_scores"] = sc
-        if any(n.get("theme_scores") for n in themed.values()):
+                    n["theme_scores"] = {**got, **sc}
+                    again = True
+            if not again:
+                break
             plans = compose()
 
     # Découverte dynamique : si une playlist du jour manque de titres à te
@@ -334,8 +345,9 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
             errors.append(f"{plan['label']} : aucun morceau compatible")
             continue
         # Les emplacements sont réutilisés d'un jour à l'autre : pas de date
-        # dans le nom (elle est dans la description)
-        name = plan["label"]
+        # dans le nom (elle est dans la description). Préfixe (5.37) : dans
+        # Spotify, les playlists du jour se distinguent de celles que tu gardes
+        name = DAY_PREFIX + plan["label"]
         desc = _description(plan, day)
         sid, created = sa["assign"].get(ctx), False
         prev_row = by_sid.get(sid) if sid else None
@@ -359,7 +371,7 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                 execute("""INSERT INTO managed_playlists (spotify_id, user_id, day, context, name, status, generation_id,
                            regen_count, created_at, updated_at, sync_status)
                            VALUES (?, ?, ?, ?, ?, 'active', ?, 0, ?, ?, 'pending')""",
-                        (sid, user_id, day, ctx, name, gen_id, now_iso(), now_iso()))
+                        (sid, user_id, day, ctx, plan["label"], gen_id, now_iso(), now_iso()))
                 sp.replace_items(sid, plan["tracks"])
             sync = "ok"
         except SpotifyError as e:
@@ -374,7 +386,7 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
                    duration_ms = ?, track_ids = ?, explain = ?, sync_status = ?, updated_at = ?,
                    regen_count = CASE WHEN ? = 1 THEN regen_count + 1 ELSE 0 END
                    WHERE spotify_id = ?""",
-                (name, day, ctx, gen_id, plan["duration_ms"], jdumps(plan["tracks"]),
+                (plan["label"], day, ctx, gen_id, plan["duration_ms"], jdumps(plan["tracks"]),
                  jdumps({**{k: plan.get(k) for k in ("explain", "mix", "targets", "theme", "theme_masses", "warnings",
                                                      "musts", "pool_size", "families", "diag", "moments")},
                          "from": plan.get("seed"),

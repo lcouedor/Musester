@@ -219,12 +219,22 @@ def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=Non
     if plan and nt_ctx.get("theme") and score_theme:
         # Thème : l'IA note les candidats, puis on recompose avec ces notes
         # (un titre n'est remplacé que par mieux, jamais pour remplacer)
+        # Jusqu'à trois tours : ce qui entre au tour suivant est noté à son tour
         from daily import theme
-        sc = theme.score(catalog["tracks"], plan["tracks"] + plan.get("candidates", []), nt_ctx["theme"], s["note"])
-        if sc:
-            nt_ctx["theme_scores"] = sc
+        for _ in range(3):
+            got = nt_ctx.get("theme_scores") or {}
+            todo = [x for x in plan["tracks"] + plan.get("candidates", []) + nt_ctx.get("theme_ids", [])
+                    if x not in got]
+            if got and not any(x not in got for x in plan["tracks"]):
+                break
+            sc = theme.score(catalog["tracks"], todo, nt_ctx["theme"], s["note"])
+            if not sc:
+                break
+            nt_ctx["theme_scores"] = {**got, **sc}
             plans = run()
             plan = next((p for p in plans if p["context"] == ctx), None)
+            if not plan:
+                break
     if not plan or not plan["tracks"]:
         raise ValueError("Pas assez de titres autour de celui-ci pour l'instant")
     if name:

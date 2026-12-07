@@ -685,8 +685,8 @@ def test_day_built_from_chosen_tracks(env):
     assert [p["context"] for p in s["playlists"]] == ["sound1", "sound2"] and not s["errors"]
     by = {p["context"]: FakeSpotify.playlists[p["spotify_id"]] for p in s["playlists"]}
     # Nom : ce qu'elle contient + quand l'écouter (deviné, jamais demandé)
-    assert by["sound1"]["items"][0] == "rock3" and by["sound1"]["name"] == "Rock pour la route"
-    assert by["sound2"]["name"] in ("Cinématique pour te concentrer", "Cinématique pour te poser")
+    assert by["sound1"]["items"][0] == "rock3" and by["sound1"]["name"] == "Jour · Rock pour la route"
+    assert by["sound2"]["name"] in ("Jour · Cinématique pour te concentrer", "Jour · Cinématique pour te poser")
     assert by["sound2"]["items"][0] == "score5"
     assert all(t.startswith("rock") for t in by["sound1"]["items"])
     assert all(t.startswith("score") for t in by["sound2"]["items"])
@@ -924,3 +924,13 @@ def test_track_reviewed_by_others_is_shown(client):
     assert t["others_reviewed"] == 1
     items = client.get("/api/browse?kind=track&q=score").get_json()["data"]["items"]
     assert any(i["id"] == "score1" and i["others"] for i in items)
+
+
+def test_same_song_with_article_or_plural_is_a_duplicate():
+    """5.37 : « Les nains de jardin » et « Nains de jardins » (Merzhin) sont
+    la même chanson ; deux titres différents du même artiste ne le sont pas."""
+    from engine.compose import _Songs
+    s = _Songs()
+    s.add({"name": "Les nains de jardin", "artist_names": ["Merzhin"]})
+    assert s.has({"name": "Nains de jardins", "artist_names": ["Merzhin"]})
+    assert not s.has({"name": "L'hacienda", "artist_names": ["Merzhin"]})

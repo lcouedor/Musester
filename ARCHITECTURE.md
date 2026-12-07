@@ -112,6 +112,12 @@ Depuis 5.36 :
 - Découvertes en quatre niveaux : Mes titres, Quelques découvertes, Moitié découvertes, Surtout des découvertes (playlists depuis un titre et radio).
 - L'analyse audio passe quatre fois par jour ; la bibliothèque d'un compte encore peu analysé (moins de 70 %) passe en premier.
 
+Depuis 5.37 :
+- Un thème décide de ce qui entre de loin : seuls les titres que l'IA juge en plein dedans (2 ou 3), pas tout ce qui est festif dans le genre du titre de départ. Hors sujet et titres pas encore jugés sont écartés ; s'il y a assez de titres en plein dans le thème, les « neutres » aussi. Les titres qui entrent après une recomposition sont notés à leur tour (trois tours au plus). Les notes dépendent de la demande complète, pas seulement du thème.
+- Titres d'un thème déjà dans la base commune : repris tels quels (classement IA et analyse audio sont partagés entre comptes), sans recherche Spotify.
+- Même chanson chez un même artiste malgré un article ou un pluriel (« Les nains de jardin » / « Nains de jardins ») : une seule fois.
+- Dans Spotify, les playlists du jour portent le préfixe « Jour · » (pas dans l'app).
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

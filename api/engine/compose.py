@@ -254,7 +254,9 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
                     # entre, au plus près du son (5.35)
                     n_ok = sum(1 for t in inside if ok(t))
                     if nt and mode != "strict" and n_ok < want:
-                        far = sorted((t for t in fits[ctx] if t not in inside and ok(t)),
+                        far_ok = (lambda t: ok(t) and (nt.get("theme_scores") or {}).get(t, 0) >= 2) \
+                            if nt.get("theme") else ok
+                        far = sorted((t for t in fits[ctx] if t not in inside and far_ok(t)),
                                      key=lambda t: -fits[ctx][t])
                         inside.update({t: fits[ctx][t] for t in far[:want - n_ok]})
                 floor = params.get("min_tracks_floor", 15)
@@ -602,6 +604,14 @@ def note_fits(sfit, pool, note, family=None) -> dict:
         return sfit
     for tid in note.get("theme_ids") or []:
         sfit[tid] = max(sfit.get(tid, 0), 0.65)
+    # Un thème (« musique bretonne de festival ») : ce qui entre de loin, c'est
+    # ce que l'IA juge en plein dedans, pas tout ce qui est festif dans le
+    # genre du titre de départ (5.37 : du rap allemand pour un fest-noz)
+    if note.get("theme"):
+        for tid, sc in (note.get("theme_scores") or {}).items():
+            if sc >= 2:
+                sfit[tid] = max(sfit.get(tid, 0), 0.6)
+        return sfit
     if not measurable(note):
         return sfit
     # Style libre, mais dans les genres demandés s'il y en a (« planant, rock
@@ -984,7 +994,10 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     if measurable({**note, "vocals": None}):
         hard.append(("mood", lambda t: not note_ok(t["f"], {**note, "vocals": None}, t)))
     if note.get("theme_scores"):
-        hard.append(("theme", lambda t: note["theme_scores"].get(t["id"], 1) == 0))
+        # Hors sujet ou pas encore jugé par l'IA ; puis, s'il y a assez de
+        # titres en plein dans le thème, les « neutres » aussi (5.37)
+        hard.append(("theme", lambda t: note["theme_scores"].get(t["id"], 0) == 0))
+        hard.append(("theme_strong", lambda t: note["theme_scores"].get(t["id"], 0) < 2))
     if note.get("popularity") == "underground":
         hard.append(("fame", lambda t: (t.get("fame") or 0) >= 78))
     elif note.get("popularity") == "known":
@@ -1238,10 +1251,12 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                         "certains n'y répondent pas tout à fait.")
     smode = (sd or {}).get("scene_mode")
     asked = {"vocals": "sans paroles", "mood": "plus intenses" if (note.get("energy_shift") or 0) > 0 else
-             "dansants" if note.get("dance") else "plus calmes", "fame": "à la notoriété demandée"}
+             "dansants" if note.get("dance") else "plus calmes", "fame": "à la notoriété demandée",
+             "theme": f"qui collent à « {note.get('theme')} »", "theme_strong": f"en plein dans « {note.get('theme')} »"}
+    said = [k for k in kept_hard if not (k == "theme" and "theme_strong" in kept_hard)]
     if dur < target_ms * 0.9 and kept_hard:
         warnings.append(f"{got_min} min sur les {want_min} demandées : il n'y a pas plus de titres "
-                        f"{' et '.join(asked[k] for k in kept_hard)} ici. Plus courte plutôt que de mettre des "
+                        f"{' et '.join(asked[k] for k in said)} ici. Plus courte plutôt que de mettre des "
                         "titres qui ne répondent pas à ta demande.")
     elif dur < target_ms * 0.9 and comfort and any(tracks[t]["_cat"] in ("deep_cut", "new_artist") for t in cands):
         warnings.append(f"{got_min} min sur les {want_min} demandées : pas assez de tes titres ici, et tu as "
@@ -1310,9 +1325,18 @@ class _Songs:
         if len(nt) >= 6 and nt in self.titles:
             return True
         for o in self.by_artist.get(a, []):
-            if o == nt or (min(len(o), len(nt)) >= 4 and (o in nt or nt in o)):
+            if o == nt or (min(len(o), len(nt)) >= 4 and (o in nt or nt in o)) or (len(_loose(nt)) >= 4 and _loose(o) == _loose(nt)):
                 return True
         return False
+
+
+_ARTICLES = {"le", "la", "les", "l", "un", "une", "des", "the", "a", "an", "el", "los", "las", "der", "die", "das"}
+
+
+def _loose(nt: str) -> str:
+    """« Les nains de jardin » ≈ « Nains de jardins » (même artiste) : sans
+    articles ni pluriels."""
+    return " ".join(w.rstrip("sx") for w in nt.replace("'", " ").split() if w not in _ARTICLES)
 
 
 def clean_note(nt: dict) -> dict:
