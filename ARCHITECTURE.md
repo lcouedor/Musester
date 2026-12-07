@@ -123,6 +123,12 @@ Depuis 5.38 :
 - Notation du thème par paquets de 30 en parallèle, oubliés renotés une fois (sur 70 titres d'un coup, l'IA en notait 40).
 - Titres d'un thème : en plus de la vingtaine nommée par l'IA, jusqu'à 4 titres de chacun de leurs artistes (base commune d'abord, sinon Spotify), notés comme les autres.
 
+Depuis 5.39 :
+- Titres d'un thème : l'IA en nomme une quarantaine d'autres dans un appel dédié (en plein dans le thème, au moins 15 artistes, pas de parodie sur le thème), en plus de ceux de la lecture de la demande.
+- Les notes du thème sont gardées avec la playlist : un remplaçant (« Pas ici ») doit être en plein dans le thème (ou au moins neutre s'il n'y a plus rien), sinon pas de remplaçant.
+- Un remplaçant n'est jamais une autre version d'un morceau déjà dans la playlist.
+- Chanson humoristique ou parodique qui parle du thème sans en être : notée 1 au plus.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

@@ -756,6 +756,11 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
         art_cap = min(art_cap, rule_cap)
     skip = set(current) | set(excluded)
     best = None
+    # Pas une autre version d'un morceau déjà là (« Les nains de jardin » /
+    # « Nains de jardins ») ; un thème vaut aussi pour les remplaçants (5.39)
+    songs = _Songs()
+    for t in sel:
+        songs.add(t)
     ss = sound_seeds(catalog, intent, [ctx]).get(ctx) if is_sound(ctx) else None
     if ss and not ss.get("auto"):
         rules = R.waived_for([tracks[i] for i in ss["tracks"] if i in tracks], rules)
@@ -775,8 +780,12 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
         scene, sfit = scene_fits(catalog, ss, sfit, pool)
     scene_w = scene_weight(ss or {})
     duels = duel_memory(catalog, ss) if ss else None
+    th = (note or {}).get("theme_scores") if (note or {}).get("theme") else None
+    th_min = 2 if th and sum(1 for t in pool if th.get(t["id"], 0) >= 2 and t["id"] not in skip) else 1
     for t in pool:
-        if t["id"] in skip:
+        if t["id"] in skip or songs.has(t):
+            continue
+        if th is not None and th.get(t["id"], 0) < th_min:
             continue
         if sfit is not None:
             fit = sfit.get(t["id"], 0)

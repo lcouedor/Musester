@@ -121,7 +121,7 @@ def grow_scene(job, sp, user_id: str, tid: str, settings: dict) -> int:
         note0 = note_of(settings) if settings["note"] else {}
         if note0.get("theme"):
             from daily import theme
-            if theme.find_tracks(sp, user_id, note0, job):
+            if theme.find_tracks(sp, user_id, note0, job, request=settings["note"]):
                 catalog = load_catalog(user_id, params)
         voice = scene_fill.VOICE_ASK.get(settings["vocals"], "")
         if settings["scene"] in ("open", "any"):
@@ -240,8 +240,7 @@ def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=Non
     if name:
         name_plans([plan], catalog["tracks"])
     public = {k: v for k, v in intent.items() if k != "rules"}
-    if public.get("notes"):
-        public["notes"] = {c: {k: v for k, v in n.items() if k != "theme_scores"} for c, n in public["notes"].items()}
+    # Les notes du thème restent : un remplaçant doit aussi y coller (5.39)
     return plan, public
 
 

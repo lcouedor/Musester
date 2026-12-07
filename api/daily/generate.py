@@ -320,9 +320,7 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
 
     # Ce qu'il faut pour recalculer un remplaçant plus tard (correction depuis la playlist)
     run_intent_public = {k: v for k, v in run_intent.items() if k != "rules"}
-    if run_intent_public.get("notes"):
-        run_intent_public["notes"] = {c: {k: v for k, v in n.items() if k != "theme_scores"}
-                                      for c, n in run_intent_public["notes"].items()}
+    # Les notes du thème restent : un remplaçant doit aussi y coller (5.39)
     gen_id = uuid.uuid4().hex
     now = now_iso()
     execute("""INSERT INTO generations (id, user_id, day, mode, answers, intent, status, attempt, created_at, updated_at)

@@ -34,11 +34,35 @@ def known_ids(user_id: str, theme: str) -> list:
     return jloads(r["ids"], []) if r else []
 
 
-def find_tracks(sp, user_id: str, note: dict, job=None) -> list:
+_MORE_SYSTEM = """On te donne une demande de playlist avec un thème (une tradition, une région, une fête, une occasion). Nomme de vrais titres disponibles sur Spotify (artiste principal, titre officiel exact) qui sont EN PLEIN dans ce thème et gardent l'esprit de la demande complète (énergie, ambiance, époque). Variés : au moins 15 artistes différents, des classiques et des titres moins connus, pas plus de 3 titres par artiste. Pas de parodie ni de chanson humoristique sur le thème quand la demande vise une musique (« musique bretonne de festival » : des groupes et musiciens bretons, pas des chansons qui parlent de la Bretagne). Ne reprends pas les titres déjà listés."""
+
+_MORE_SCHEMA = {
+    "type": "object",
+    "properties": {"tracks": {"type": "array", "items": {
+        "type": "object", "properties": {"artist": {"type": "string"}, "title": {"type": "string"}},
+        "required": ["artist", "title"], "additionalProperties": False}}},
+    "required": ["tracks"], "additionalProperties": False,
+}
+
+
+def more_titles(theme: str, request: str, have: list, n: int = 40) -> list:
+    """Une vingtaine de titres nommés à la lecture de la demande ne font pas
+    90 minutes : l'IA en nomme d'autres, dédiés au thème (5.39)."""
+    known = "\n".join(f"- {x.get('artist')} — {x.get('title')}" for x in have[:40])
+    user = f"Thème : {theme}\nDemande complète : {request or theme}\nNombre de titres : {n}\n\nDéjà listés :\n{known or '(aucun)'}"
+    try:
+        out = llm.structured(config.MODEL_DISCOVERY, _MORE_SYSTEM, user, _MORE_SCHEMA, name="theme_more", effort="none")
+    except Exception as e:
+        logger.warning("theme more titles failed: %s", e)
+        return []
+    return [x for x in out.get("tracks") or [] if x.get("artist") and x.get("title")][:n]
+
+
+def find_tracks(sp, user_id: str, note: dict, job=None, request: str = "") -> list:
     """Titres nommés par l'IA pour le thème → ids (déjà connus ou ajoutés aux
     découvertes et classés tout de suite)."""
-    theme, wanted = (note or {}).get("theme"), (note or {}).get("theme_tracks") or []
-    if not theme or not wanted:
+    theme, wanted = (note or {}).get("theme"), list((note or {}).get("theme_tracks") or [])
+    if not theme:
         return known_ids(user_id, theme)
     from ingest.discovery import _Pool, _bad_version, verify_on_spotify
     from ingest.scene_fill import analyse, _artist_tracks
@@ -60,8 +84,9 @@ def find_tracks(sp, user_id: str, note: dict, job=None) -> list:
             return known(x) or verify_on_spotify(sp, x["artist"], x["title"])
         except Exception:
             return None
-    with ThreadPoolExecutor(6) as ex:
-        found = [t for t in ex.map(look, wanted[:24]) if t]
+    wanted = wanted[:24] + more_titles(theme, request or note.get("summary") or theme, wanted)
+    with ThreadPoolExecutor(8) as ex:
+        found = [t for t in ex.map(look, wanted) if t]
 
     # Une vingtaine de titres nommés ne font pas 90 minutes (5.38) : d'autres
     # titres des artistes du thème, pris d'abord dans la base commune, sinon
@@ -80,8 +105,8 @@ def find_tracks(sp, user_id: str, note: dict, job=None) -> list:
         except Exception as e:
             logger.warning("theme artist %s: %s", artist, e)
         return got[:4]
-    artists = list(dict.fromkeys(x["artist"] for x in wanted[:24] if x.get("artist")))[:16]
-    with ThreadPoolExecutor(6) as ex:
+    artists = list(dict.fromkeys(x["artist"] for x in wanted if x.get("artist")))[:24]
+    with ThreadPoolExecutor(8) as ex:
         found += [t for ts in ex.map(more, artists) for t in ts]
     pool = _Pool(user_id)
     ids, added = [], []
@@ -95,7 +120,7 @@ def find_tracks(sp, user_id: str, note: dict, job=None) -> list:
             analyse(added)
         except Exception as e:
             logger.warning("theme analyse failed: %s", e)
-    ids = list(dict.fromkeys(ids + known_ids(user_id, theme)))[:90]
+    ids = list(dict.fromkeys(ids + known_ids(user_id, theme)))[:150]
     execute("""INSERT INTO theme_tracks (user_id, theme, ids, updated_at) VALUES (?, ?, ?, ?)
                ON CONFLICT (user_id, theme) DO UPDATE SET ids = excluded.ids, updated_at = excluded.updated_at""",
             (user_id, _key(theme), jdumps(ids), now_iso()))
@@ -105,7 +130,7 @@ def find_tracks(sp, user_id: str, note: dict, job=None) -> list:
     return ids
 
 
-_SYSTEM = """On te donne une demande de playlist avec un thème (« Noël », « faire le sapin », « musique bretonne de festival »…) et une liste de titres candidats. Note chaque titre selon qu'il colle au THÈME et à la demande complète : 3 = en plein dedans (chanson de Noël pour Noël, groupe breton pour de la musique bretonne), 2 = va très bien avec, 1 = neutre, ne dépare pas, 0 = hors sujet ou à contre-emploi. Quand la demande vise un type de musique (une région, une tradition, une fête), un titre qui n'en fait pas partie vaut 0 même si son ambiance va (un tube festif d'ailleurs, de la chanson parodique, du rap d'un autre pays pour « musique bretonne de festival » ; une chanson triste de rupture pour une fête). Juge le titre, l'artiste, la langue et ce que tu sais de la chanson ; si tu ne connais pas le titre, juge sur l'artiste, et mets 1 seulement si tu ne peux vraiment pas trancher."""
+_SYSTEM = """On te donne une demande de playlist avec un thème (« Noël », « faire le sapin », « musique bretonne de festival »…) et une liste de titres candidats. Note chaque titre selon qu'il colle au THÈME et à la demande complète : 3 = en plein dedans (chanson de Noël pour Noël, groupe breton pour de la musique bretonne), 2 = va très bien avec, 1 = neutre, ne dépare pas, 0 = hors sujet ou à contre-emploi. Quand la demande vise un type de musique (une région, une tradition, une fête), un titre qui n'en fait pas partie vaut 0 même si son ambiance va (un tube festif d'ailleurs, de la chanson parodique, du rap d'un autre pays pour « musique bretonne de festival » ; une chanson triste de rupture pour une fête). Une chanson humoristique ou parodique qui parle du thème sans en être (pour « musique bretonne » : une parodie sur les Bretons, du rap comique régional) vaut 1 au plus. Juge le titre, l'artiste, la langue et ce que tu sais de la chanson ; si tu ne connais pas le titre, juge sur l'artiste, et mets 1 seulement si tu ne peux vraiment pas trancher."""
 
 _SCHEMA = {
     "type": "object",

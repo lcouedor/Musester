@@ -226,7 +226,7 @@ def _apply_text(uid, st, request: str, sp=None, catalog=None, params=None):
         return
     from daily import theme
     try:
-        ids = theme.find_tracks(sp, uid, free) if sp else theme.known_ids(uid, free["theme"])
+        ids = theme.find_tracks(sp, uid, free, request=request) if sp else theme.known_ids(uid, free["theme"])
         params = params or merged(settings_get(uid).get("engine"))
         catalog = cached_catalog(uid, params)
         tracks = catalog["tracks"]

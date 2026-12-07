@@ -951,3 +951,18 @@ def test_theme_holds_even_when_it_makes_the_playlist_shorter(env, monkeypatch):
     r = ft.create(FakeJob(), "u1", "rock5", {"minutes": 90, "scene": "near", "note": "rock doux"})
     ids = jloads(db.fetchone("SELECT track_ids FROM managed_playlists WHERE spotify_id = ?", (r["spotify_id"],))["track_ids"])
     assert ids[0] == "rock5" and set(ids) <= set(on + ["rock5"])
+    # 5.39 : un remplaçant colle aussi au thème, et n'est pas une autre
+    # version d'un morceau déjà là
+    from daily import edit
+    from engine.data import invalidate
+    monkeypatch.setattr(edit, "Spotify", FakeSpotify)
+    monkeypatch.setattr(edit, "get_valid_token", lambda uid: "tok")
+    spare = [x for x in on if x not in ids]
+    if spare:
+        name = db.fetchone("SELECT name, artist_names FROM tracks WHERE id = ?", (ids[1],))
+        for x in spare:
+            db.execute("UPDATE tracks SET name = ?, artist_names = ? WHERE id = ?",
+                       ("Les " + name["name"] + "s", name["artist_names"], x))
+        invalidate("u1")
+    out = edit.remove_from_playlist("u1", r["spotify_id"], ids[-1], "here_excluded")
+    assert out["replacement"] is None
