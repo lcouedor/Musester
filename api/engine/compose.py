@@ -583,6 +583,8 @@ def note_ok(f: dict, note: dict, t: dict = None) -> bool:
         return False
     if note.get("vocals") == "instrumental" and f.get("vocals") == "vocal":
         return False
+    if note.get("vocals") == "vocal" and f.get("vocals") == "instrumental":
+        return False
     if note.get("dance") and (f.get("danceability") or 3) < 3:
         return False
     if t is not None:
@@ -786,6 +788,9 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
         if t["id"] in skip or songs.has(t):
             continue
         if th is not None and th.get(t["id"], 0) < th_min:
+            continue
+        if note and note.get("vocals") in ("vocal", "instrumental") and t.get("f") and \
+                t["f"].get("vocals") == ("instrumental" if note["vocals"] == "vocal" else "vocal"):
             continue
         if sfit is not None:
             fit = sfit.get(t["id"], 0)
@@ -1000,6 +1005,10 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     hard = []
     if note.get("vocals") == "instrumental":
         hard.append(("vocals", lambda t: t["f"].get("vocals") == "vocal"))
+    elif note.get("vocals") == "vocal":
+        # « Chanté » tenu comme « sans paroles » (5.41) : un bagad
+        # instrumental n'entre pas dans une playlist que tu veux chantée
+        hard.append(("vocals", lambda t: t["f"].get("vocals") == "instrumental"))
     if measurable({**note, "vocals": None}):
         hard.append(("mood", lambda t: not note_ok(t["f"], {**note, "vocals": None}, t)))
     if note.get("theme_scores"):
@@ -1250,7 +1259,10 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     got_min, want_min = round(dur / 60000), round(target_ms / 60000)
     for txt in plan.get("waived") or []:
         warnings.append(f"Règle « {txt} » suspendue ici : ton titre de départ la contredit.")
-    if dropped.get("vocals") is not None:
+    if dropped.get("vocals") is not None and note.get("vocals") == "vocal":
+        inst = sum(1 for t in selected if tracks[t]["f"].get("vocals") == "instrumental")
+        warnings.append(f"Pas assez de titres chantés autour de celui-ci : {inst} instrumentaux sur {len(selected)}.")
+    elif dropped.get("vocals") is not None:
         sung = sum(1 for t in selected if tracks[t]["f"].get("vocals") == "vocal")
         warnings.append(f"Pas assez de titres sans paroles autour de celui-ci : {sung} titres chantés sur "
                         f"{len(selected)}. « Tous styles » ou « Le son d'abord » en trouvent davantage.")
@@ -1262,7 +1274,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         warnings.append("Pas assez de titres à la notoriété demandée autour de celui-ci : "
                         "certains n'y répondent pas tout à fait.")
     smode = (sd or {}).get("scene_mode")
-    asked = {"vocals": "sans paroles", "mood": "plus intenses" if (note.get("energy_shift") or 0) > 0 else
+    asked = {"vocals": "chantés" if note.get("vocals") == "vocal" else "sans paroles", "mood": "plus intenses" if (note.get("energy_shift") or 0) > 0 else
              "dansants" if note.get("dance") else "plus calmes", "fame": "à la notoriété demandée",
              "theme": f"qui collent à « {note.get('theme')} »", "theme_strong": f"en plein dans « {note.get('theme')} »"}
     said = [k for k in kept_hard if not (k == "theme" and "theme_strong" in kept_hard)]

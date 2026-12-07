@@ -966,3 +966,20 @@ def test_theme_holds_even_when_it_makes_the_playlist_shorter(env, monkeypatch):
         invalidate("u1")
     out = edit.remove_from_playlist("u1", r["spotify_id"], ids[-1], "here_excluded")
     assert out["replacement"] is None
+
+
+# ------------------------------------------------------------------ 5.41
+def test_sung_setting_keeps_instrumentals_out(env, monkeypatch):
+    """« Chanté » coché : un thème qui compte des instrumentaux (bagadoù)
+    ne les fait pas entrer, même pour faire la durée."""
+    from daily import from_track as ft, theme
+    monkeypatch.setattr(ft, "Spotify", FakeSpotify)
+    monkeypatch.setattr(ft, "get_valid_token", lambda uid: "tok")
+    monkeypatch.setattr(ft, "interpret_free_text", lambda text: {"theme": "Rock doux", "summary": text})
+    on = ["rock1", "rock2", "rock3", "rock4", "score1", "score2", "score3", "score4"]
+    monkeypatch.setattr(theme, "find_tracks", lambda *a, **k: on)
+    monkeypatch.setattr(theme, "known_ids", lambda uid, th: on)
+    monkeypatch.setattr(theme, "score", lambda tracks, ids, th, req="": {i: (3 if i in on + ["rock5"] else 0) for i in ids})
+    r = ft.create(FakeJob(), "u1", "rock5", {"minutes": 90, "scene": "near", "vocals": "vocal", "note": "rock doux"})
+    ids = jloads(db.fetchone("SELECT track_ids FROM managed_playlists WHERE spotify_id = ?", (r["spotify_id"],))["track_ids"])
+    assert ids[0] == "rock5" and not [i for i in ids if i.startswith("score")]
