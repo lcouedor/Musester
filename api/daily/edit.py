@@ -110,10 +110,11 @@ def _remove(user_id: str, sid: str, tid: str, mode: str, sp=None) -> dict:
             day_used[t] = day_used.get(t, 0) + 1
     removed_ever = set(ex.get("removed") or [])
     rest = [t for t in ids if t != tid]
-    new_id, new_ex = pick_replacement(catalog, intent, params, ctx, ex.get("theme") or "pop", rest,
-                                      excluded=skipped_today(user_id, day) | removed_ever | {tid},
-                                      day_used=day_used, seed=len(removed_ever) + 1,
-                                      removed=removed_ever | {tid})
+    new_id, new_ex = checked_replacement(catalog, intent, params, ctx, ex.get("theme") or "pop", rest,
+                                         excluded=skipped_today(user_id, day) | removed_ever | {tid},
+                                         day_used=day_used, seed=len(removed_ever) + 1,
+                                         removed=removed_ever | {tid})
+    ex["intent"] = {**(ex.get("intent") or {}), "notes": intent.get("notes") or {}}
     new_ids = [new_id if t == tid else t for t in ids] if new_id else rest
 
     # 3. Spotify puis base
@@ -142,6 +143,36 @@ def _remove(user_id: str, sid: str, tid: str, mode: str, sp=None) -> dict:
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""",
                     [(user_id, sid, new_id, day, now_iso(), new_ex["cat"], new_ids.index(new_id), ctx)])
     return {"replacement": new_id, "explain": new_ex, "position": ids.index(tid)}
+
+
+def checked_replacement(catalog, intent, params, ctx, theme_name, rest, excluded, **kw):
+    """Le remplaçant passe par la même vérification que la playlist (5.51) :
+    pas encore noté pour ta demande ou ton thème → noté par l'IA ; s'il la
+    contredit, on en prend un autre (3 essais). Les notes rejoignent celles
+    de la playlist."""
+    from daily import theme
+    note = (intent.get("notes") or {}).get(ctx) or {}
+    excluded = set(excluded)
+    new_id, new_ex = None, None
+    for _ in range(3):
+        new_id, new_ex = pick_replacement(catalog, intent, params, ctx, theme_name, rest, excluded=excluded, **kw)
+        if not new_id:
+            break
+        if note.get("theme") and new_id not in (note.get("theme_scores") or {}):
+            got = theme.score(catalog["tracks"], [new_id], note["theme"], note.get("ask") or "")
+            note["theme_scores"] = {**(note.get("theme_scores") or {}), **got}
+            bad = got.get(new_id, 1) == 0
+        elif note.get("ask") and new_id not in (note.get("ask_scores") or {}):
+            got = theme.fit(catalog["tracks"], [new_id], note["ask"])
+            note["ask_scores"] = {**(note.get("ask_scores") or {}), **got}
+            bad = got.get(new_id, 1) == 0
+        else:
+            break
+        if not bad:
+            break
+        excluded.add(new_id)
+        new_id, new_ex = None, None
+    return new_id, new_ex
 
 
 # ---------------------------------------------------- extension d'une correction

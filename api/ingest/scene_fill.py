@@ -191,18 +191,26 @@ def scene_artists(catalog, seed_tid: str, popularity: str = "any", k: int = 14) 
 def _artist_tracks(sp, name: str, titles: list, per: int) -> list:
     """Titres principaux d'un artiste via la recherche Spotify."""
     from ingest.discovery import verify_on_spotify
-    got, seen = [], set()
+    got, seen, ids = [], set(), set()
     for title in titles[:2]:
         st = verify_on_spotify(sp, name, title)
         if st and norm_title(st["name"]) not in seen:
             seen.add(norm_title(st["name"]))
             got.append(st)
+            ids |= {a.get("id") for a in st.get("artists") or [] if norm(a.get("name")) == norm(name)}
     if len(got) < per:
         try:
             res = sp.search_tracks(f'artist:"{name}"', limit=10)
         except SpotifyError:
             res = []
         res = [x for x in res if norm(((x.get("artists") or [{}])[0]).get("name")) == norm(name)]
+        # Homonymes (5.51) : un titre vérifié désigne le bon artiste ; sans
+        # titre vérifié et plusieurs artistes du même nom, on ne devine pas
+        found = {((x.get("artists") or [{}])[0]).get("id") for x in res}
+        if ids:
+            res = [x for x in res if ((x.get("artists") or [{}])[0]).get("id") in ids]
+        elif len(found) > 1:
+            res = []
         res.sort(key=lambda x: -(x.get("popularity") or 0))
         for x in res:
             k = norm_title(x.get("name"))

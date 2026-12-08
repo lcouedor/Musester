@@ -129,6 +129,8 @@ def refine(job, sp, user_id: str, params: dict, catalog: dict, intent: dict, pla
             judged[c] = ("theme", n)
         elif (requests.get(c) or "").strip():
             judged[c] = ("ask", notes.setdefault(c, {"prefer_families": [], "avoid_families": []}))
+            # Gardée avec la playlist : un remplaçant sera vérifié pareil (5.51)
+            judged[c][1]["ask"] = requests[c].strip()[:300]
     if judged:
         if job:
             job.update("Je vérifie que les titres collent à ta demande…", force=True)

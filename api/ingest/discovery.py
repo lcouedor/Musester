@@ -111,15 +111,40 @@ def _seed_artists(user_id: str, catalog: dict, n: int = 25) -> list:
     return [(a, names[a], v) for a, v in ranked[:n]]
 
 
+def _known_titles(name: str, spotify_artist_id: str = None) -> set:
+    """Titres de cet artiste déjà en base (pour le reconnaître ailleurs)."""
+    if spotify_artist_id:
+        rows = fetchall("SELECT name FROM tracks WHERE artist_ids LIKE ? LIMIT 60", (f'%"{spotify_artist_id}"%',))
+    else:
+        rows = fetchall("SELECT name FROM tracks WHERE artist_names LIKE ? LIMIT 60", (f'%"{name}"%',))
+    return {norm_title(r["name"]) for r in rows if r.get("name")}
+
+
+def pick_deezer_artist(name: str, spotify_artist_id: str = None):
+    """L'artiste Deezer de ce nom. Plusieurs homonymes (5.51) : celui dont les
+    titres phares recoupent ceux qu'on lui connaît ; aucun recoupement →
+    None (mieux vaut rien qu'un voisinage d'un autre artiste)."""
+    same = [a for a in deezer.search_artist(name) if norm(a.get("name")) == norm(name)]
+    if len(same) <= 1:
+        return str(same[0]["id"]) if same else None
+    mine = _known_titles(name, spotify_artist_id)
+    best, best_n = None, 0
+    for a in same[:4]:
+        tops = {norm_title(t.get("title")) for t in deezer.artist_top(a["id"], limit=25) if t.get("title")}
+        n = len(tops & mine)
+        if n > best_n:
+            best, best_n = str(a["id"]), n
+    return best
+
+
 def _deezer_artist_id(spotify_artist_id: str, name: str):
     row = fetchall("SELECT deezer_id FROM artists WHERE id = ?", (spotify_artist_id,))
     if row and row[0]["deezer_id"]:
         return row[0]["deezer_id"]
-    for a in deezer.search_artist(name):
-        if norm(a.get("name")) == norm(name):
-            execute("UPDATE artists SET deezer_id = ? WHERE id = ?", (str(a["id"]), spotify_artist_id))
-            return str(a["id"])
-    return None
+    dz = pick_deezer_artist(name, spotify_artist_id)
+    if dz:
+        execute("UPDATE artists SET deezer_id = ? WHERE id = ?", (dz, spotify_artist_id))
+    return dz
 
 
 NEW_RELEASE_DAYS = 60
@@ -473,8 +498,7 @@ def neighbours(sp: Spotify, user_id: str, anchor: dict, avoid_ids=(), avoid_arti
     if not dz and anchor.get("artist_id"):
         dz = _deezer_artist_id(anchor["artist_id"], anchor.get("artist") or "")
     if not dz and anchor.get("artist"):
-        dz = next((str(a["id"]) for a in deezer.search_artist(anchor["artist"])
-                   if norm(a.get("name")) == norm(anchor["artist"])), None)
+        dz = pick_deezer_artist(anchor["artist"])
     if not dz:
         return []
     avoid_a = {norm(a) for a in avoid_artists}

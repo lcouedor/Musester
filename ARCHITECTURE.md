@@ -180,6 +180,11 @@ Depuis 5.50 :
 - Écrans : le catalogue périmé (plus de 10 min, ou après une collecte) est servi tout de suite et reconstruit en arrière-plan ; vérification des playlists supprimées (appel Spotify) et nettoyage des doublons de découvertes faits en arrière-plan.
 - Coût IA : jetons enregistrés par jour, type d'appel et modèle (`llm_usage`), prix dans `services/llm.py` (`PRICES`) ; le banc affiche le coût de chaque création.
 
+Depuis 5.51 :
+- Homonymes : les titres d'un artiste nommé par l'IA sont pris chez l'artiste Spotify désigné par un titre vérifié ; sans titre vérifié et plusieurs artistes du même nom, aucun. L'artiste Deezer (voisinages, radio d'artiste) est départagé par ses titres phares recoupés avec ceux qu'on lui connaît (`pick_deezer_artist`), sinon aucun.
+- Remplacement d'un titre et duels : `edit.checked_replacement`, même vérification que la playlist (la demande est gardée dans sa note, `ask`) : un remplaçant pas encore noté l'est par l'IA, rejeté s'il contredit (3 essais) ; les titres notés 2-3 passent avant les neutres.
+- Radio : toute demande écrite (pas seulement un thème) note les titres proches du départ, puis chaque titre choisi pas encore noté ; ce qui contredit est retiré.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

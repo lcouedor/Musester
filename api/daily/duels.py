@@ -15,7 +15,7 @@ import random
 from daily import rules as rules_mod
 from daily.edit import remove_from_playlist, skipped_today
 from db import fetchall, fetchone, execute, executemany
-from engine.compose import pick_replacement, family_mix, CATEGORIES
+from engine.compose import family_mix, CATEGORIES
 from engine.data import cached_catalog
 from engine.params import merged
 from services.auth import get_valid_token
@@ -58,11 +58,12 @@ def next_duel(user_id: str, sid: str) -> dict:
     weak = inside[0]
     intent = dict(ex.get("intent") or {"contexts": [row["context"]], "discovery": 0.4})
     intent["rules"] = rules_mod.active(user_id)
-    out_tid, _ = pick_replacement(catalog, intent, params, row["context"], ex.get("theme") or "pop",
-                                  [t for t in ids if t != weak],
-                                  excluded=set(ids) | judged | set(ex.get("removed") or []) |
-                                  set(ex.get("duel_out") or []) | skipped_today(user_id, row["day"]),
-                                  seed=len(seen) + 7)
+    from daily.edit import checked_replacement
+    out_tid, _ = checked_replacement(catalog, intent, params, row["context"], ex.get("theme") or "pop",
+                                     [t for t in ids if t != weak],
+                                     excluded=set(ids) | judged | set(ex.get("removed") or []) |
+                                     set(ex.get("duel_out") or []) | skipped_today(user_id, row["day"]),
+                                     seed=len(seen) + 7)
     if not out_tid:
         return {}
     from routes import _track_meta

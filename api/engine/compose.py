@@ -801,14 +801,16 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
     duels = duel_memory(catalog, ss) if ss else None
     th = (note or {}).get("theme_scores") if (note or {}).get("theme") else None
     th_min = 2 if th and sum(1 for t in pool if th.get(t["id"], 0) >= 2 and t["id"] not in skip) else 1
+    ask = (note or {}).get("ask_scores") or {}
+    ask_min = 2 if sum(1 for t in pool if ask.get(t["id"], 0) >= 2 and t["id"] not in skip) >= 3 else 1
     cands = []
     for t in pool:
         if t["id"] in skip or songs.has(t):
             continue
         if th is not None and th.get(t["id"], 0) < th_min:
             continue
-        if ((note or {}).get("ask_scores") or {}).get(t["id"], 1) == 0:
-            continue  # contredit ta demande (5.49)
+        if ((note or {}).get("ask_scores") or {}).get(t["id"], 1) < ask_min:
+            continue  # contredit ta demande (5.49), ou neutre quand mieux existe (5.51)
         if note and note.get("vocals") in ("vocal", "instrumental") and t.get("f") and \
                 t["f"].get("vocals") == ("instrumental" if note["vocals"] == "vocal" else "vocal"):
             continue

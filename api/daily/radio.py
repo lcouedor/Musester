@@ -107,6 +107,8 @@ def _note(st) -> dict:
     if free.get("theme"):
         note["theme_ids"] = st.get("theme_ids") or []
         note["theme_scores"] = st.get("theme_scores") or {}
+    elif st.get("ask_scores"):
+        note["ask_scores"] = st["ask_scores"]
     return note
 _locks = {}
 _locks_guard = threading.Lock()
@@ -219,9 +221,20 @@ def _apply_text(uid, st, request: str, sp=None, catalog=None, params=None):
     from daily.questions import interpret_free_text
     st["text"] = request
     st["free"] = clean_note(interpret_free_text(request) or {}) if request else None
-    st["theme_ids"], st["theme_scores"] = [], {}
+    st["theme_ids"], st["theme_scores"], st["ask_scores"] = [], {}, {}
     st["fresh"] = []  # les voisins prévus suivaient l'ancienne demande
     free = st["free"] or {}
+    if request and not free.get("theme") and st.get("seed"):
+        # Toute demande, pas seulement un thème (5.51, comme une playlist) :
+        # les titres qui sonnent comme le départ sont notés par l'IA
+        try:
+            from daily import theme
+            params = params or merged(settings_get(uid).get("engine"))
+            tracks = cached_catalog(uid, params)["tracks"]
+            st["ask_scores"] = theme.fit(tracks, _near(tracks, st["seed"], params), request)
+        except Exception as e:
+            logger.warning("radio request check failed: %s", e)
+        return
     if not free.get("theme") or not st.get("seed"):
         return
     from daily import theme
@@ -232,14 +245,37 @@ def _apply_text(uid, st, request: str, sp=None, catalog=None, params=None):
         catalog = cached_catalog(uid, params)
         tracks = catalog["tracks"]
         st["theme_ids"] = [x for x in ids if x in tracks]
-        seed = tracks.get(st["seed"])
-        ew = (params.get("audio") or {}).get("emb_weight", 0.5)
-        sv = sound_vec(seed) if seed and seed.get("f") else None
-        near = sorted((t for t in tracks.values() if t.get("f")),
-                      key=lambda t: -sound_sim(sound_vec(t), sv, ew))[:120] if sv is not None else []
-        st["theme_scores"] = theme.score(tracks, st["theme_ids"] + [t["id"] for t in near], free["theme"], request, style)
+        st["theme_scores"] = theme.score(tracks, st["theme_ids"] + _near(tracks, st["seed"], params),
+                                         free["theme"], request, style)
     except Exception as e:
         logger.warning("radio theme failed: %s", e)
+
+
+def _near(tracks, seed_id, params, k: int = 120) -> list:
+    """Les k titres qui sonnent le plus comme le titre de départ."""
+    seed = tracks.get(seed_id)
+    if not seed or not seed.get("f"):
+        return []
+    ew = (params.get("audio") or {}).get("emb_weight", 0.5)
+    sv = sound_vec(seed)
+    return [t["id"] for t in sorted((t for t in tracks.values() if t.get("f")),
+                                    key=lambda t: -sound_sim(sound_vec(t), sv, ew))[:k]]
+
+
+def _checked(uid, st, catalog, picked: list) -> list:
+    """Les titres choisis pas encore notés pour ta demande le sont ; ceux
+    qui la contredisent sont retirés (5.51)."""
+    if not st.get("text") or (st.get("free") or {}).get("theme") or not picked:
+        return picked
+    sc = st.setdefault("ask_scores", {})
+    todo = [t for t in picked if t not in sc]
+    if todo:
+        from daily import theme
+        try:
+            sc.update(theme.fit(catalog["tracks"], todo, st["text"]))
+        except Exception as e:
+            logger.warning("radio request check failed: %s", e)
+    return [t for t in picked if sc.get(t, 1) != 0]
 
 
 def set_text(uid: str, text: str, sp=None) -> dict:
@@ -278,7 +314,11 @@ def _pick(uid, st, catalog, params, n) -> list:
     """n titres de plus, dans la continuité des derniers titres écoutés (hors
     skips) et du thème du moment."""
     if st.get("seed"):
-        return _pick_similar(uid, st, catalog, params, n)
+        out = _checked(uid, st, catalog, _pick_similar(uid, st, catalog, params, n))
+        if len(out) < n:  # un tour de plus pour remplacer ce qui contredisait
+            out += _checked(uid, st, catalog, [t for t in _pick_similar(uid, st, catalog, params, n - len(out) + 2)
+                                               if t not in out])[:n - len(out)]
+        return out
     tracks = catalog["tracks"]
     # Radio d'un moment : dès que tu gardes un titre, elle s'y accroche et
     # reste dans sa scène (avant, elle passait d'un genre à l'autre)
@@ -409,6 +449,8 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
                 continue
             if note.get("theme") and th_sc.get(tid) == 0:
                 continue  # hors sujet selon l'IA
+            if (note.get("ask_scores") or {}).get(tid, 1) == 0:
+                continue  # contredit ta demande selon l'IA (5.51)
             th = on_theme(tid)
             # Style libre (« le style passe après ta demande ») : ce qui y
             # répond peut venir d'ailleurs que la scène, s'il sonne proche

@@ -1165,3 +1165,82 @@ def test_ai_tokens_are_counted_per_day_and_kind(env):
     row = db.fetchone("SELECT calls, input, cached, output FROM llm_usage WHERE name = 'songs'")
     assert (row["calls"], row["input"], row["cached"], row["output"]) == (2, 2000, 400, 1000)
     assert abs(llm.cost("gpt-6.1-terra", 2000, 400, 1000) - (1600 * 1 + 400 * 0.05 + 1000 * 5) / 1e6) < 1e-12
+
+
+def _sp_track(tid, title, artist, aid, pop=50):
+    return {"id": tid, "name": title, "popularity": pop, "artists": [{"id": aid, "name": artist}],
+            "album": {"id": "al" + tid, "name": title, "album_type": "single"}}
+
+
+def test_homonym_artists_are_not_mixed(env):
+    """5.51 : deux artistes « Nova » sur Spotify. Le titre que l'IA cite
+    désigne le bon ; sans titre vérifié, on ne devine pas."""
+    from ingest.scene_fill import _artist_tracks
+    mine = [_sp_track("a1", "Lune froide", "Nova", "good"), _sp_track("a2", "Nuit blanche", "Nova", "good", 40)]
+    other = [_sp_track("b1", "Party Hard", "Nova", "bad", 90), _sp_track("b2", "Club Mix", "Nova", "bad", 80)]
+
+    class SP:
+        def search_tracks(self, q, limit=10):
+            if "Lune froide" in q:
+                return [mine[0]]
+            return other + mine if q.startswith("artist:") else []
+    got = _artist_tracks(SP(), "Nova", ["Lune froide"], 3)
+    assert [t["id"] for t in got] == ["a1", "a2"]
+    assert _artist_tracks(SP(), "Nova", [], 3) == []
+
+
+def test_deezer_homonym_picked_by_known_titles(env, monkeypatch):
+    from ingest import discovery as d
+    db.execute("""INSERT INTO tracks (id, name, artist_ids, artist_names, album_id, album_name, release_date,
+                  duration_ms, popularity, explicit, isrc, updated_at)
+                  VALUES ('t1', 'Lune froide', '["good"]', '["Nova"]', 'al', 'al', '2020', 1, 1, 0, NULL, 'x')""")
+    monkeypatch.setattr(d.deezer, "search_artist", lambda n: [{"id": 1, "name": "Nova"}, {"id": 2, "name": "NOVA"}])
+    monkeypatch.setattr(d.deezer, "artist_top", lambda i, limit=25:
+                        [{"title": "Party Hard"}] if i == 1 else [{"title": "Lune Froide"}])
+    assert d.pick_deezer_artist("Nova", "good") == "2"
+    monkeypatch.setattr(d.deezer, "artist_top", lambda i, limit=25: [{"title": "Autre"}])
+    assert d.pick_deezer_artist("Nova", "good") is None
+
+
+def test_a_replacement_is_checked_against_the_request(monkeypatch):
+    """5.51 : un remplaçant jamais noté pour ta demande est noté ; s'il la
+    contredit, on en prend un autre."""
+    from daily import edit, theme
+    order = iter(["x_bad", "x_good"])
+    seen = []
+
+    def fake_pick(catalog, intent, params, ctx, th, rest, excluded=(), **kw):
+        seen.append(set(excluded))
+        return next(order), {"cat": "favorite"}
+    monkeypatch.setattr(edit, "pick_replacement", fake_pick)
+    monkeypatch.setattr(theme, "fit", lambda tracks, ids, req: {i: (0 if i == "x_bad" else 3) for i in ids})
+    intent = {"notes": {"sound1": {"ask": "pour coder concentré", "ask_scores": {"a": 3}}}}
+    got, _ = edit.checked_replacement({"tracks": {}}, intent, {}, "sound1", "pop", [], excluded={"old"})
+    assert got == "x_good"
+    assert "x_bad" in seen[1]
+    assert intent["notes"]["sound1"]["ask_scores"] == {"a": 3, "x_bad": 0, "x_good": 3}
+
+
+def test_radio_checks_any_written_request_track_by_track(env, monkeypatch):
+    """5.51 : une demande écrite à la radio (pas seulement un thème) est
+    vérifiée titre par titre ; ce qui la contredit ne passe pas."""
+    from daily import radio, theme
+    monkeypatch.setattr(radio, "get_valid_token", lambda uid: "tok")
+    monkeypatch.setattr(radio, "missing_scopes", lambda uid: [])
+    asked = []
+
+    def fake_fit(tracks, ids, request):
+        asked.append(request)
+        return {i: (0 if i in banned else 2) for i in ids}
+    monkeypatch.setattr(theme, "fit", fake_fit)
+    # Sans vérification, la radio passerait d'abord ces titres-là
+    banned = set()
+    FakePlayer.queue, FakePlayer.current = [], None
+    radio.start("u1", None, seed_track="rock1", sp=FakePlayer())
+    banned = set(FakePlayer.queue)
+    assert banned
+    radio.stop("u1")
+    FakePlayer.queue, FakePlayer.current = [], None
+    radio.start("u1", None, seed_track="rock1", sp=FakePlayer(), text="rock calme pour lire")
+    assert asked and "lire" in asked[0]
+    assert FakePlayer.queue and not set(FakePlayer.queue) & banned
