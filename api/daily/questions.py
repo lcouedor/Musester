@@ -361,3 +361,33 @@ def interpret_free_text(text: str) -> dict:
         _FT_CACHE.clear()
     _FT_CACHE[key] = out
     return dict(out)
+
+
+_SCOPE_SYSTEM = """On prépare plusieurs playlists pour la journée, chacune construite autour d'un ou plusieurs titres de départ. La personne a écrit une demande libre. Dis à quelles playlists cette demande se rapporte.
+
+- Une demande qui nomme un style, un artiste, une région, un thème ou un univers qui correspond à certaines playlists seulement (« des musiques bretonnes type Matmatah » quand une playlist part de Matmatah et une autre de Hans Zimmer) ne vaut que pour celles-là.
+- Une demande générale sur la journée (énergie, durée, découverte, « plus calme aujourd'hui », « underground », « pour bosser ») vaut pour toutes.
+- Dans le doute, toutes."""
+
+_SCOPE_SCHEMA = {
+    "type": "object",
+    "properties": {"all": {"type": "boolean"}, "playlists": {"type": "array", "items": {"type": "integer"}}},
+    "required": ["all", "playlists"], "additionalProperties": False,
+}
+
+
+def scope_free_text(text: str, playlists: list) -> list:
+    """playlists : [description] → indices des playlists visées par la
+    demande (toutes si elle vaut pour la journée ou si l'IA échoue)."""
+    every = list(range(len(playlists)))
+    if len(playlists) < 2 or not (text or "").strip():
+        return every
+    user = f"Demande : {text.strip()[:500]}\n\nPlaylists :\n" + "\n".join(
+        f"{i}. {d}" for i, d in enumerate(playlists))
+    try:
+        out = llm.structured(config.MODEL_LIGHT, _SCOPE_SYSTEM, user, _SCOPE_SCHEMA, name="scope")
+    except Exception as e:
+        logger.warning("free text scope failed: %s", e)
+        return every
+    picked = sorted({i for i in out.get("playlists") or [] if isinstance(i, int) and 0 <= i < len(playlists)})
+    return every if out.get("all") or not picked else picked

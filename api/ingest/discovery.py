@@ -614,10 +614,7 @@ def resolve_crawl(sp: Spotify, user_id: str, limit: int = 40) -> dict:
     with ThreadPoolExecutor(6) as ex:
         found = list(ex.map(check, rows))
     ids = [st["id"] for _, st in found if st]
-    played = set()
-    if ids:
-        ph = ",".join("?" * len(ids))
-        played = remembered(user_id, ids)
+    played = remembered(user_id, ids) if ids else set()
     now, added, upd = now_iso(), 0, []
     for r, st in found:
         if st and st["id"] not in played and pool.add(st, "crawl", f"Proche de {r['anchor']}"[:80], r["anchor"], 0.62):

@@ -39,7 +39,8 @@ api/
   daily/
     questions.py   questions du matin, habitudes, lecture du texte libre
     seeds.py       les 9 titres proposés le matin
-    generate.py    playlists du jour : intention → moteur → Spotify
+    pipeline.py    chaîne commune à toute création : chercher → composer → vérifier
+    generate.py    playlists du jour : intention → chaîne commune → Spotify
     from_track.py  « Mes playlists » depuis un titre
     edit.py        corrections depuis une playlist
     duels.py       duels « lequel va mieux ici ? »
@@ -153,6 +154,12 @@ Depuis 5.44 :
 Depuis 5.45 :
 - Plus de préférences horaires : l'heure, le jour et l'appareil d'écoute ne servent plus (tu écoutes de tout à toute heure, surtout en aléatoire, et tu composes le matin ce que tu écoutes le soir).
 - Souvenir d'un titre (`engine/familiar.py`) : chaque écoute de plus de 30 s pèse 0.5^(âge / 1 an). Un titre est « connu » au-delà de 0.9 (une écoute ces deux derniers mois, 2 il y a un an, 4 il y a deux ans) ; en dessous, il peut revenir comme découverte (pool, scène, proches). Oublié mais écouté au moins 3 fois autrefois : « Redécouverte : tu l'écoutais en 2020 ». « Déjà écouté » (catégorie heard) suit ce seuil, plus « 3 écoutes en 18 mois ». Un artiste dont les titres pèsent ensemble 3 ou plus est connu, même sans like ni abonnement.
+
+Depuis 5.46 :
+- Une seule chaîne (`daily/pipeline.py`) pour les playlists du jour, depuis un titre et « Refaire » : comprendre le message (IA, sautée sans message) → chercher (`gather` : titres du thème, scène qui manque de titres selon « Sa scène » / « et ses voisines » / « le son d'abord », demande que la scène ne sert pas) → composer → vérifier (`refine` : thème noté par l'IA, découvertes cherchées autour du titre de départ, règles vérifiées par l'IA) → nommer → écrire. Avant, seule la playlist du jour cherchait des découvertes et vérifiait les règles, et elle cherchait toujours « et ses voisines » sans passer la demande au thème.
+- Texte du matin et plusieurs playlists : l'IA dit à laquelle il se rapporte (`questions.scope_free_text`). Restreint, il devient le message de ces playlists seulement ; les autres ne le voient pas, et le nom des playlists ne l'utilise que par leur message.
+- Titres du matin regroupés seulement s'ils sont aussi de la même scène (proximité ≥ 0.5).
+- Proches « ai: » ignorés : l'IA nommait des artistes pour une demande (« musiques bretonnes ») qui étaient rangés comme proches du titre de départ, ici OOMPH! (de son groupe avec Matmatah), et la scène les croyait voisins. Seuls les artistes nommés pour la scène seule sont retenus (« ais: »).
 
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;

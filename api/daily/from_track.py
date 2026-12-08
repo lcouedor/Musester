@@ -31,7 +31,7 @@ from db import fetchall, fetchone, execute, executemany
 from engine.compose import compose_day, short_title
 from engine.data import load_catalog
 from engine.params import merged
-from engine.vocab import DISCOVERY_LEVELS, FAMILY_FR
+from engine.vocab import DISCOVERY_LEVELS
 from services.auth import get_valid_token
 from services.spotify import Spotify, SpotifyError
 from util import jdumps, jloads, now_iso, settings_get
@@ -106,58 +106,6 @@ def _add_to_pool(user_id, tid):
             (user_id, tid, now_iso(), now_iso()))
 
 
-def grow_scene(job, sp, user_id: str, tid: str, settings: dict) -> int:
-    """Peu de titres connus dans la scène du titre : on en cherche tout de
-    suite (plutôt qu'une playlist raccourcie en attendant la nuit).
-    « Le son d'abord » (5.25) : si tu as écrit ce que tu veux (« planant »)
-    ou si le titre est presque seul dans sa scène, l'IA cherche des artistes
-    qui y répondent en gardant quelque chose de son son, tous genres
-    confondus : c'est là que la découverte sert le plus."""
-    from ingest import scene_fill
-    try:
-        params = merged(settings_get(user_id).get("engine"))
-        catalog = load_catalog(user_id, params)
-        # Un thème (« Noël ») : ses titres, cherchés sur Spotify (5.36)
-        note0 = note_of(settings) if settings["note"] else {}
-        if note0.get("theme"):
-            from daily import theme
-            if theme.find_tracks(sp, user_id, note0, job, request=settings["note"],
-                                 style=theme.style_of(catalog["tracks"].get(tid), note0)):
-                catalog = load_catalog(user_id, params)
-        voice = scene_fill.VOICE_ASK.get(settings["vocals"], "")
-        if settings["scene"] in ("open", "any"):
-            alone = scene_fill.shortfall(catalog, tid, settings["minutes"], "near")
-            ask = ", ".join(x for x in (settings["note"], voice) if x)
-            if not ask and alone < 10:
-                return 0
-            artists = scene_fill.open_artists(catalog, tid, ask, settings["popularity"])
-            got = scene_fill.widen(sp, user_id, catalog, tid, 24, settings["popularity"], job=job,
-                                   artists=artists, source="open")
-        else:
-            got = []
-            short = scene_fill.shortfall(catalog, tid, settings["minutes"], settings["scene"])
-            if short:
-                got = scene_fill.widen(sp, user_id, catalog, tid, min(45, short), settings["popularity"], job=job)
-            # Ce que tu demandes (message, voix) que la scène n'a pas en
-            # assez de titres : artistes de la scène qui y répondent (5.27).
-            # Une scène bien fournie peut n'avoir presque rien de « planant »
-            note = note_of(settings)
-            ask = ", ".join(x for x in (settings["note"], voice) if x)
-            vshort = scene_fill.request_shortfall(load_catalog(user_id, params) if got else catalog, tid,
-                                                  settings["minutes"], settings["scene"], note) if ask else 0
-            if vshort:
-                artists = scene_fill.scene_ask_artists(catalog, tid, ask, settings["popularity"])
-                got += scene_fill.widen(sp, user_id, catalog, tid, min(30, vshort), settings["popularity"],
-                                        job=job, artists=artists, source="scene")
-        if got:
-            from engine.data import invalidate
-            invalidate(user_id)
-        return len(got)
-    except Exception as e:
-        logger.warning("grow scene failed: %s", e)
-        return 0
-
-
 def _interpret(s: dict) -> dict:
     """Message + réglages explicites (qui priment) → ce qui est demandé."""
     nt = dict(interpret_free_text(s["note"]) or {}) if s["note"] else {}
@@ -177,69 +125,68 @@ def note_of(s: dict) -> dict:
     return clean_note(_interpret(s))
 
 
-def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=None, rnd=None, previous=None,
-                name: bool = False, removed=None, score_theme: bool = True):
-    """→ (plan, intent public, settings) sans rien écrire."""
-    params = params or merged(settings_get(user_id).get("engine"))
-    catalog = catalog or load_catalog(user_id, params)
+def build(job, sp, user_id: str, tid: str, settings: dict, previous=None, removed=None, rnd=None):
+    """La chaîne commune (daily/pipeline.py) pour une playlist depuis un
+    titre : comprendre → chercher → composer → vérifier → nommer.
+    → (plan, intent public) sans rien écrire."""
+    from daily import pipeline
+    params = merged(settings_get(user_id).get("engine"))
     # La durée que tu demandes fait foi
     params = {**params, "min_minutes": min(params["min_minutes"], settings["minutes"])}
-    t = catalog["tracks"].get(tid)
-    if not t or not t.get("f"):
-        raise ValueError("Ce titre n'est pas encore classé : réessaie dans un instant")
+    catalog = load_catalog(user_id, params)
     s = settings
-    nt = _interpret(s)
-    sound = {"id": tid, "label": short_title(t["name"]), "solo": True,
-             **({"note": s["note"]} if s["note"] else {}), **({"_note": nt} if nt else {})}
     rules = rules_mod.active(user_id)
-    intent = build_intent({"sounds": [sound]}, params, catalog, rules)
-    ctx = intent["contexts"][0]
-    intent["discovery"] = DISCOVERY_LEVELS.get(s["discovery"], 0.4)
-    intent["durations"] = {ctx: s["minutes"]}
-    intent["seeds"][ctx]["scene"] = s["scene"]
-    intent["rules"] = rules
+
+    def make_intent(cat):
+        t = cat["tracks"].get(tid)
+        if not t or not t.get("f"):
+            raise ValueError("Ce titre n'est pas encore classé : réessaie dans un instant")
+        nt = _interpret(s)
+        sound = {"id": tid, "label": short_title(t["name"]), "solo": True,
+                 **({"note": s["note"]} if s["note"] else {}), **({"_note": nt} if nt else {})}
+        it = build_intent({"sounds": [sound]}, params, cat, rules)
+        c = it["contexts"][0]
+        it["discovery"] = DISCOVERY_LEVELS.get(s["discovery"], 0.4)
+        it["durations"] = {c: s["minutes"]}
+        it["seeds"][c]["scene"] = s["scene"]
+        it["rules"] = rules
+        return it, c
+
+    # 1-2. Comprendre, chercher
+    intent, ctx = make_intent(catalog)
+    catalog, got = pipeline.gather(job, sp, user_id, params, catalog,
+                                   pipeline.recipe(intent, ctx, params, ask=s["note"]))
+    if got:
+        intent, ctx = make_intent(catalog)
+    if job:
+        job.update("Composition autour du titre…", force=True)
     # Pas les mêmes titres que tes playlists du jour et celles créées aujourd'hui
-    today_used, today_artists = {}, {}
+    today_used = {}
     for r in fetchall("""SELECT track_ids FROM managed_playlists WHERE user_id = ? AND
                          ((status = 'active' AND day = ?) OR (status = 'kept' AND created_at >= ?))""",
                       (user_id, date.today().isoformat(), date.today().isoformat())):
         for x in jloads(r["track_ids"], []):
             today_used[x] = today_used.get(x, 0) + 1
     seed_n = rnd if rnd is not None else random.randrange(1 << 30)
-    nt_ctx = (intent.get("notes") or {}).get(ctx) or {}
-    if nt_ctx.get("theme"):
-        from daily import theme
-        nt_ctx["theme_ids"] = [x for x in theme.known_ids(user_id, nt_ctx["theme"]) if x in catalog["tracks"]]
 
-    def run():
-        return compose_day(catalog, intent, params, seed=seed_n, today_used=dict(today_used),
-                           today_artists=dict(today_artists),
-                           previous={ctx: set(previous or ())}, banned={ctx: set(removed or ())})
-    plans = run()
+    def compose(cat=None, soft=None):
+        return compose_day(cat or catalog, intent, params, seed=seed_n, today_used=dict(today_used),
+                           today_artists={}, previous={ctx: set(previous or ())},
+                           banned={ctx: set(removed or ())}, soft=soft)
+    # 3-4. Composer, vérifier (thème, découvertes, règles)
+    pipeline.prepare_themes(user_id, intent, catalog)
+    plans = compose()
+    plans, catalog, checks = pipeline.refine(job, sp, user_id, params, catalog, intent, plans, compose,
+                                             {ctx: s["note"]}, rules)
     plan = next((p for p in plans if p["context"] == ctx), None)
-    if plan and nt_ctx.get("theme") and score_theme:
-        # Thème : l'IA note les candidats, puis on recompose avec ces notes
-        # (un titre n'est remplacé que par mieux, jamais pour remplacer)
-        # Jusqu'à trois tours : ce qui entre au tour suivant est noté à son tour
-        from daily import theme
-        for _ in range(3):
-            got = nt_ctx.get("theme_scores") or {}
-            todo = [x for x in plan["tracks"] + plan.get("candidates", []) + nt_ctx.get("theme_ids", [])
-                    if x not in got]
-            if got and not any(x not in got for x in plan["tracks"]):
-                break
-            sc = theme.score(catalog["tracks"], todo, nt_ctx["theme"], s["note"], theme.style_of(t, nt_ctx))
-            if not sc:
-                break
-            nt_ctx["theme_scores"] = {**got, **sc}
-            plans = run()
-            plan = next((p for p in plans if p["context"] == ctx), None)
-            if not plan:
-                break
     if not plan or not plan["tracks"]:
         raise ValueError("Pas assez de titres autour de celui-ci pour l'instant")
-    if name:
-        name_plans([plan], catalog["tracks"])
+    if checks.get(ctx):
+        plan["rules"] = checks[ctx]
+    # 5. Nommer
+    if job:
+        job.update("Je trouve un nom à la playlist…", force=True)
+    name_plans([plan], catalog["tracks"])
     public = {k: v for k, v in intent.items() if k != "rules"}
     # Les notes du thème restent : un remplaçant doit aussi y coller (5.39)
     return plan, public
@@ -247,7 +194,7 @@ def compose_one(user_id: str, tid: str, settings: dict, catalog=None, params=Non
 
 def _explain(plan, intent_public, settings, tid):
     return {**{k: plan.get(k) for k in ("explain", "mix", "targets", "theme", "theme_masses", "warnings",
-                                         "musts", "pool_size", "families", "diag", "moments")},
+                                         "musts", "pool_size", "families", "diag", "moments", "rules")},
             "from": plan.get("seed"), "intent": intent_public, "settings": settings, "seed_id": tid,
             "understood": understood(intent_public, settings)}
 
@@ -306,9 +253,7 @@ def create(job, user_id: str, tid: str, raw_settings: dict) -> dict:
     sp = Spotify(get_valid_token(user_id))
     job.update("Préparation du titre…", force=True)
     ensure_track(sp, user_id, tid)
-    grow_scene(job, sp, user_id, tid, settings)
-    job.update("Composition autour du titre…", force=True)
-    plan, ip = compose_one(user_id, tid, settings, name=True)
+    plan, ip = build(job, sp, user_id, tid, settings)
     job.update("Création sur Spotify…", force=True)
     name, desc = plan["label"], _description(plan)
     pl = sp.create_playlist(user_id, name, desc)
@@ -333,14 +278,11 @@ def refresh(job, user_id: str, sid: str, raw_settings: dict = None) -> dict:
     settings = clean_settings({**(ex.get("settings") or {}), **(raw_settings or {})})
     tid = ex.get("seed_id")
     sp = Spotify(get_valid_token(user_id))
-    grow_scene(job, sp, user_id, tid, settings)
-    job.update("Composition autour du titre…", force=True)
     # « Pas ici » : retirés de cette playlist, ils n'y reviennent pas
     removed = (jloads(row["explain"], {}) or {}).get("removed") or []
     # Les deux versions d'avant reculent (5.34) : sinon la 3e revenait à la 1re
     earlier = [jloads(row["track_ids"], [])] + list(ex.get("earlier") or [])[:2]
-    plan, ip = compose_one(user_id, tid, settings, previous=[t for v in earlier for t in v], name=True,
-                           removed=removed)
+    plan, ip = build(job, sp, user_id, tid, settings, previous=[t for v in earlier for t in v], removed=removed)
     name = plan["label"]
     try:
         sp.update_details(sid, name=name, description=_description(plan))

@@ -90,7 +90,10 @@ def build_index(catalog) -> dict:
     # Proches Deezer : ensembles de noms (pour les voisins en commun) et liens
     rel = {}
     try:
-        rows = fetchall("SELECT artist_id, rel_norm, rank FROM artist_related")
+        # « ai: » (avant 5.46) : artistes nommés par l'IA pour une DEMANDE
+        # (« musiques bretonnes ») rangés à tort comme proches du titre de
+        # départ (OOMPH! se retrouvait voisin de Matmatah) : ignorés
+        rows = fetchall("SELECT artist_id, rel_norm, rank FROM artist_related WHERE rel_dz NOT LIKE ?", ("ai:%",))
     except Exception:  # table pas encore créée (tests)
         rows = []
     for r in rows:

@@ -103,7 +103,7 @@ def scene_artists(theme: str, request: str, artists: list, k: int = 20, style: s
     if not ids:
         return []
     rel = fetchall(f"SELECT rel_name, rank FROM artist_related WHERE artist_id IN ({','.join('?' * len(ids))}) "
-                   "AND rel_dz NOT LIKE ?", ids + ["ai:%"])
+                   "AND rel_dz NOT LIKE ? AND rel_dz NOT LIKE ?", ids + ["ai:%", "ais:%"])
     count = {}
     for r in rel:
         if norm(r["rel_name"]) in names:

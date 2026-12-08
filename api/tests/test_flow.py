@@ -1029,3 +1029,57 @@ def test_old_plays_fade_so_a_forgotten_track_can_come_back(client):
     sc = familiar.scores("u1", ["old5", "new1"])
     assert familiar.is_rediscovery(sc["old5"]) and sc["old5"]["last"].startswith("2019")
     assert not familiar.is_rediscovery(sc["new1"])
+
+
+# ------------------------------------------------------------------ 5.46
+def test_daily_and_from_a_track_go_through_the_same_steps(env, monkeypatch):
+    """Playlist du jour, depuis un titre, « Refaire » : mêmes étapes
+    (chercher, composer, vérifier), rien de propre à l'une ou l'autre."""
+    from daily import pipeline, from_track as ft
+    monkeypatch.setattr(ft, "Spotify", FakeSpotify)
+    monkeypatch.setattr(ft, "get_valid_token", lambda uid: "tok")
+    monkeypatch.setattr(ft, "interpret_free_text", lambda text: {"summary": text})
+    calls = []
+    real_gather, real_refine = pipeline.gather, pipeline.refine
+
+    def gather(job, sp, uid, params, catalog, rc):
+        calls.append(("gather", rc["seed"], rc["scene"]))
+        return real_gather(job, sp, uid, params, catalog, rc)
+
+    def refine(job, sp, uid, params, catalog, intent, plans, recompose, requests=None, rules=None):
+        calls.append(("refine", tuple(sorted(p["context"] for p in plans))))
+        return real_refine(job, sp, uid, params, catalog, intent, plans, recompose, requests, rules)
+    monkeypatch.setattr(pipeline, "gather", gather)
+    monkeypatch.setattr(pipeline, "refine", refine)
+    env.run(FakeJob(), "u1", "2026-12-01", "guided", S("rock1", discovery="balanced"))
+    assert [c[0] for c in calls] == ["gather", "refine"] and calls[0][1:] == ("rock1", "near")
+    calls.clear()
+    r = ft.create(FakeJob(), "u1", "rock5", {"minutes": 45, "scene": "strict"})
+    assert [c[0] for c in calls] == ["gather", "refine"] and calls[0][1:] == ("rock5", "strict")
+    calls.clear()
+    ft.refresh(FakeJob(), "u1", r["spotify_id"])
+    assert [c[0] for c in calls] == ["gather", "refine"]
+
+
+def test_morning_text_goes_only_to_the_playlist_it_is_about(env, monkeypatch):
+    """« Des musiques bretonnes type Matmatah » ne transforme pas la playlist
+    de Hans Zimmer : l'IA dit à quelle playlist la demande se rapporte."""
+    from daily import questions
+    gen = env
+    seen = {}
+
+    def scope(text, playlists):
+        seen["n"] = len(playlists)
+        return [i for i, d in enumerate(playlists) if "rock1" in d or "Rock" in d or "rock" in d][:1]
+    monkeypatch.setattr(questions, "scope_free_text", scope)
+    monkeypatch.setattr(gen, "interpret_free_text",
+                        lambda text: {"prefer_families": ["rock"], "summary": text} if "breton" in text else {})
+    s = gen.run(FakeJob(), "u1", "2026-12-01", "guided",
+                S("score1", "rock1", discovery="balanced", free_text="musiques bretonnes"))
+    assert seen["n"] == 2 and len(s["playlists"]) == 2
+    rows = {jloads(r["explain"])["from"]["id"]: jloads(r["explain"]) for r in db.fetchall(
+        "SELECT explain FROM managed_playlists WHERE status = 'active'")}
+    assert rows["rock1"]["from"].get("note") == "musiques bretonnes"
+    assert not rows["score1"]["from"].get("note")
+    assert not ((rows["score1"]["intent"].get("notes") or {}).get(
+        next(c for c, sd in rows["score1"]["intent"]["seeds"].items() if sd["id"] == "score1")) or {}).get("prefer_families")

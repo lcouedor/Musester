@@ -5,18 +5,14 @@ historique. Idempotent : régénérer réutilise les playlists Spotify du jour
 import hashlib
 import logging
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
-from daily import rules as rules_mod
-from engine import rules as R
+from daily import pipeline, rules as rules_mod
 from daily.naming import name_plans
 from daily.questions import habits, interpret_free_text, ENERGY_SHIFT, TIME_FACTOR
 from db import fetchall, fetchone, execute, executemany
-from engine.compose import compose_day, category_targets, CATEGORY_FR
+from engine.compose import compose_day, CATEGORY_FR
 from engine.data import load_catalog
-from engine.fit import theme_coherence
-from ingest import classify, discovery
 from engine.params import merged
 from engine.slots import assign_slots, FREE_NAME, FREE_DESC
 from engine.vocab import DISCOVERY_LEVELS, CONTEXTS, FAMILY_FR, SOUND_CONTEXTS
@@ -181,12 +177,26 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
     intent = build_intent(answers, params, catalog, rules_mod.active(user_id))
     sp = Spotify(get_valid_token(user_id))
 
-    # Ce que tu demandes (message d'un titre, texte du matin, voix) que la
-    # scène ne sait pas servir : artistes de la scène qui y répondent, cherchés
-    # avant de composer, comme pour une playlist depuis un titre (5.28)
-    if _grow_for_requests(job, sp, user_id, catalog, intent, answers, params, only_context):
-        catalog = load_catalog(user_id, params)
-        intent = build_intent(answers, params, catalog, rules_mod.active(user_id))
+    # Texte du matin et plusieurs playlists : l'IA dit à laquelle il se
+    # rapporte (« musiques bretonnes type Matmatah » ne vaut que pour celle
+    # de Matmatah) ; il devient alors son message (5.46)
+    if answers.get("free_text") and len(intent["contexts"]) > 1 and "_scope" not in answers:
+        job.update("Je regarde à quelle playlist ta demande se rapporte…", force=True)
+        if _scope_free_text(answers, intent, catalog):
+            intent = build_intent(answers, params, catalog, rules_mod.active(user_id))
+    request = "" if answers.get("_scope") else (answers.get("free_text") or "").strip()
+
+    # Étape 2 de la chaîne commune (daily/pipeline.py) : thème, scène qui
+    # manque de titres, demande que la scène ne sert pas
+    requests = {}
+    for c, sd in (intent.get("seeds") or {}).items():
+        requests[c] = " ; ".join(x for x in ((sd.get("note") or "").strip(), request) if x)
+        if only_context and c != only_context:
+            continue
+        catalog, got = pipeline.gather(job, sp, user_id, params, catalog,
+                                       pipeline.recipe(intent, c, params, ask=requests[c]))
+        if got:
+            intent = build_intent(answers, params, catalog, rules_mod.active(user_id))
 
     active_today = fetchall("""SELECT * FROM managed_playlists WHERE user_id = ? AND day = ? AND status = 'active'""",
                             (user_id, day))
@@ -238,87 +248,20 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
         if removed_by_seed.get(key):
             removed_here[c] = removed_by_seed[key]
 
-    def compose(soft=None):
+    def compose(cat=None, soft=None):
         banned = {**removed_here, **({"*": set(skip)} if skip else {})}
-        return compose_day(catalog, run_intent, params, seed=seed, today_used=today_used,
+        return compose_day(cat or catalog, run_intent, params, seed=seed, today_used=today_used,
                            today_artists=today_artists, today_themes=today_themes, banned=banned, soft=soft,
                            previous=previous)
-    # Thème (« Noël ») (5.36) : ses titres trouvés entrent en lice, puis l'IA
-    # note les candidats et on recompose avec ces notes
-    from daily import theme as theme_mod
-    themed = {c: n for c, n in (run_intent.get("notes") or {}).items() if n.get("theme")}
-    for c, n in themed.items():
-        n["theme_ids"] = [x for x in theme_mod.known_ids(user_id, n["theme"]) if x in catalog["tracks"]]
+    # Étapes 3 et 4 : composer, puis vérifier (thème noté par l'IA,
+    # découvertes qui manquent, règles), comme depuis un titre
+    pipeline.prepare_themes(user_id, run_intent, catalog)
     plans = compose()
-    if themed:
-        job.update("Je vérifie que les titres collent au thème…", force=True)
-        # Jusqu'à trois tours : ce qui entre au tour suivant est noté à son tour
-        for _ in range(3):
-            again = False
-            for p in plans:
-                n = themed.get(p["context"])
-                if not n:
-                    continue
-                got = n.get("theme_scores") or {}
-                if got and not any(x not in got for x in p["tracks"]):
-                    continue
-                todo = [x for x in p["tracks"] + p.get("candidates", []) + n.get("theme_ids", []) if x not in got]
-                sd_id = ((run_intent.get("seeds") or {}).get(p["context"]) or {}).get("id")
-                sc = theme_mod.score(catalog["tracks"], todo, n["theme"], answers.get("free_text") or "",
-                                     theme_mod.style_of(catalog["tracks"].get(sd_id), n))
-                if sc:
-                    n["theme_scores"] = {**got, **sc}
-                    again = True
-            if not again:
-                break
-            plans = compose()
-
-    # Découverte dynamique : si une playlist du jour manque de titres à te
-    # faire découvrir dans SON style et SON contexte, on en cherche maintenant.
-    if intent["discovery"] >= 0.35:
-        gaps = _discovery_gaps(plans, catalog, params, intent)
-        if gaps:
-            job.update("Je cherche des découvertes pour " + ", ".join(
-                f"« {intent['seeds'][c]['label']} »" for c, _, _ in gaps) + "…", force=True)
-            if _fetch_discoveries(sp, user_id, catalog, gaps, intent):
-                catalog = load_catalog(user_id, params)
-                plans = compose()
-
-    # Règles personnelles : vérification par l'IA. Un titre contraire est
-    # freiné (remplacé s'il y a mieux), jamais un titre de départ, et une
-    # règle que ce titre contredit ne compte pas pour sa playlist (5.17)
-    checks = {}
-    if active_rules:
-        job.update("Je vérifie tes règles…", force=True)
-        viol = rules_mod.verify(plans, active_rules, catalog["tracks"])
-        by_ctx = {p["context"]: p for p in plans}
-        keep = []
-        for v in viol:
-            p = by_ctx.get(v["context"]) or {}
-            seeds = set((p.get("seed") or {}).get("ids") or []) if not (p.get("seed") or {}).get("auto") else set()
-            if v["track_id"] in seeds:
-                continue
-            if seeds:
-                still = {r["id"] for r in R.waived_for([catalog["tracks"][i] for i in seeds
-                                                                  if i in catalog["tracks"]], active_rules)}
-                if v["rule_id"] not in still:
-                    continue
-            keep.append(v)
-        viol = keep
-        if viol:
-            soft = {}
-            for v in viol:
-                soft.setdefault(v["context"], set()).add(v["track_id"])
-            plans = compose(soft)
-        for p in plans:
-            now_in = set(p["tracks"])
-            removed = [{"name": catalog["tracks"][v["track_id"]]["name"],
-                        "artist": (catalog["tracks"][v["track_id"]]["artist_names"] or [""])[0], "why": v["why"]}
-                       for v in viol if v["context"] == p["context"] and v["track_id"] not in now_in]
-            checks[p["context"]] = {"rules": len(active_rules), "removed": removed}
+    plans, catalog, checks = pipeline.refine(job, sp, user_id, params, catalog, run_intent, plans, compose,
+                                             requests, active_rules)
 
     job.update("Je trouve un nom à chaque playlist…", force=True)
-    name_plans(plans, catalog["tracks"], answers.get("free_text") or "")
+    name_plans(plans, catalog["tracks"], request)
 
     # Ce qu'il faut pour recalculer un remplaçant plus tard (correction depuis la playlist)
     run_intent_public = {k: v for k, v in run_intent.items() if k != "rules"}
@@ -446,115 +389,42 @@ def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_conte
     return summary
 
 
-def _grow_for_requests(job, sp, user_id, catalog, intent, answers, params, only_context=None) -> int:
-    from engine.compose import plan_note
-    from ingest import scene_fill
-    moment = intent.get("moment") or {}
-    got = 0
-    for ctx, sd in (intent.get("seeds") or {}).items():
-        if only_context and ctx != only_context:
-            continue
-        note = dict(plan_note(intent, ctx) or {})
-        for k in ("vocals", "calm"):
-            if moment.get(k) and not note.get(k):
-                note[k] = moment[k]
-        voice = scene_fill.VOICE_ASK.get(note.get("vocals"), "")
-        ask = ", ".join(x for x in ((sd.get("note") or "").strip(), (answers.get("free_text") or "").strip(), voice) if x)
-        if sd.get("id") not in catalog["tracks"]:
-            continue
-        minutes = (intent.get("durations") or {}).get(ctx) or params["durations"].get(ctx, 60)
-        pop = note.get("popularity") or "any"
-        try:
-            # Thème : ses titres cherchés sur Spotify (5.36)
-            if note.get("theme"):
-                from daily import theme
-                if theme.find_tracks(sp, user_id, note, job, style=theme.style_of(catalog["tracks"].get(sd["id"]), note)):
-                    got += 1
-            # Scène peu fournie (petite bibliothèque, niche) : on cherche des
-            # titres de la scène avant de composer, comme depuis un titre (5.36)
-            short = scene_fill.shortfall(catalog, sd["id"], minutes, "near")
-            if short and intent.get("discovery", 0.4) > 0.15:
-                job.update(f"Je cherche d'autres titres autour de « {sd.get('label') or 'ton titre'} »…", force=True)
-                got += len(scene_fill.widen(sp, user_id, catalog, sd["id"], min(30, short), pop, job=job))
-        except Exception as e:
-            logger.warning("grow scene (%s): %s", ctx, e)
-        if not ask:
-            continue
-        note = {"prefer_families": [], "avoid_families": [], **note}
-        try:
-            short = scene_fill.request_shortfall(catalog, sd["id"], minutes, "near", note)
-            if not short:
-                continue
-            job.update(f"Je cherche des titres qui collent à ta demande pour « {sd.get('label') or 'ta playlist'} »…",
-                       force=True)
-            artists = scene_fill.scene_ask_artists(catalog, sd["id"], ask, pop)
-            got += len(scene_fill.widen(sp, user_id, catalog, sd["id"], min(30, short), pop, job=job,
-                                        artists=artists, source="scene"))
-        except Exception as e:
-            logger.warning("grow for request failed (%s): %s", ctx, e)
-    if got:
-        from engine.data import invalidate
-        invalidate(user_id)
-    return got
+def _scope_free_text(answers: dict, intent: dict, catalog: dict) -> bool:
+    """Le texte du matin ne vaut que pour certaines playlists : il devient
+    leur message (ajouté au leur s'il y en a un) et ne touche plus les
+    autres. → True si la demande a été ainsi restreinte."""
+    from daily.questions import scope_free_text
+    from engine.vocab import FAMILY_FR as FFR
+    ctxs = [c for c in intent["contexts"] if c in (intent.get("seeds") or {})]
+    desc = []
+    for c in ctxs:
+        sd = intent["seeds"][c]
+        parts = []
+        for tid in sd.get("ids") or [sd["id"]]:
+            t = catalog["tracks"].get(tid) or {}
+            f = t.get("f") or {}
+            parts.append(f"« {t.get('name') or '?'} » de {', '.join((t.get('artist_names') or ['?'])[:2])}"
+                         f" ({FFR.get(f.get('family'), f.get('family') or '?')}, {f.get('subgenre') or '?'})")
+        desc.append(" + ".join(parts))
+    picked = scope_free_text(answers["free_text"], desc)
+    if len(picked) == len(ctxs):
+        answers["_scope"] = []
+        return False
+    text = answers["free_text"].strip()
+    chosen = {intent["seeds"][ctxs[i]]["id"] for i in picked}
+    for s_ in sound_answers(answers):
+        if s_["id"] in chosen:
+            s_["note"] = f"{s_['note'].strip()} ; {text}" if (s_.get("note") or "").strip() else text
+            s_["_note"] = interpret_free_text(s_["note"])
+    answers["_scope"] = [intent["seeds"][ctxs[i]]["label"] for i in picked]
+    answers["_free"] = {}
+    return True
 
 
 def _auto_sounds(user_id: str, day: str, n: int = 2) -> list:
     """« Fais-moi confiance » : les premières propositions du jour."""
     from daily.seeds import suggest
     return [{"id": s["id"], "label": s["label"]} for s in suggest(user_id, day)[:n]]
-
-
-def _discovery_gaps(plans, catalog, params, intent) -> list:
-    """[(contexte, thème, nombre voulu)] pour les playlists où le pool ne
-    contient pas assez de découvertes compatibles (contexte + style)."""
-    gaps = []
-    for p in plans:
-        d = intent["discovery"]
-        if d < 0.35:
-            continue
-        n_tracks = max(10, len(p["tracks"]))
-        tg = category_targets(d, params["novelty_factor"].get(p["context"], 0.8))
-        needed = max(2, round((tg["new_artist"] + tg["deep_cut"]) * n_tracks))
-        avail = 0
-        for t in catalog["tracks"].values():
-            if t["liked"] or not t.get("f") or not t.get("disc"):
-                continue
-            if theme_coherence(t["f"], p["theme"]) < params["coherence_floor"]:
-                continue
-            avail += 1
-        if avail < 2 * needed:
-            gaps.append((p["context"], p["theme"], min(12, 2 * needed - avail + 2)))
-    return gaps[:3]
-
-
-def _fetch_discoveries(sp, user_id, catalog, gaps, intent) -> int:
-    seeds = intent.get("seeds") or {}
-
-    def one(g):
-        ctx, _theme, n = g
-        try:
-            # Autour du titre de départ : sa scène, de proche en proche
-            return discovery.around(sp, user_id, catalog, seeds[ctx]["id"], n)
-        except Exception as e:
-            logger.warning("discovery around %s failed: %s", ctx, e)
-            return []
-    with ThreadPoolExecutor(3) as ex:
-        ids = [i for lst in ex.map(one, gaps) for i in lst]
-    if not ids:
-        return 0
-    # Analyse immédiate des nouveaux titres (paroles + classement IA)
-    ph = ",".join("?" * len(ids))
-    rows = fetchall(f"""SELECT id, name, artist_ids, artist_names, album_name, release_date, duration_ms, isrc
-                        FROM tracks WHERE id IN ({ph})""", ids)
-    for r in rows:
-        r["artist_names"] = jloads(r["artist_names"], [])
-        r["artist_ids"] = jloads(r["artist_ids"], [])
-    try:
-        classify.enrich(rows)
-        return classify.classify(rows)
-    except Exception as e:
-        logger.warning("discovery classify failed: %s", e)
-        return 0
 
 
 def _delete(sp: Spotify, p: dict, reason: str) -> bool:

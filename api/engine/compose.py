@@ -642,8 +642,12 @@ def group_sounds(catalog, sounds, params) -> list:
     """Titres cochés le matin → groupes : deux titres partagent une
     playlist s'ils ont les mêmes voisins dans ta bibliothèque, ou s'ils sont
     de genres proches avec des sons assez voisins (5.16). Chaque titre doit
-    aller avec tous ceux de son groupe."""
+    aller avec tous ceux de son groupe. Depuis 5.46, seulement s'ils sont
+    aussi de la même scène (proximité ≥ 0.5) : deux sons voisins de scènes
+    différentes (Matmatah et OOMPH!) font deux playlists."""
+    from engine.scene import build_index, track_sim
     tracks = catalog["tracks"]
+    sidx = build_index(catalog)
     ew = (params.get("audio") or {}).get("emb_weight", 0.5)
     pool = [t for t in tracks.values() if t.get("f")]
     for t in pool:
@@ -663,6 +667,8 @@ def group_sounds(catalog, sounds, params) -> list:
         # Énergies trop éloignées (une ballade et du métal) : deux playlists,
         # même si les genres se touchent (5.34)
         if abs((tracks[a]["f"].get("energy") or 3) - (tracks[b]["f"].get("energy") or 3)) > 1:
+            return 0.0
+        if (sidx["has_graph"] or sidx["has_scenes"]) and track_sim(sidx, tracks[a], tracks[b]) < 0.5:
             return 0.0
         na, nb = neigh[a], neigh[b]
         ov = len(na & nb) / max(1, min(len(na), len(nb)))

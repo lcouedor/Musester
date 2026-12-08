@@ -97,10 +97,12 @@ def request_shortfall(catalog, seed_tid: str, minutes: int, mode: str, note: dic
 
 
 def scene_ask_artists(catalog, seed_tid: str, ask: str, popularity: str = "any", k: int = 14) -> list:
-    """Artistes de la scène du titre qui répondent à une demande précise."""
+    """Artistes de la scène du titre qui répondent à une demande précise.
+    Pas retenus comme proches de l'artiste (5.46) : ils répondent à la
+    demande (« musiques bretonnes »), pas à sa scène, et le titre de départ
+    d'un groupe n'est pas forcément celui que la demande vise."""
     t = catalog["tracks"].get(seed_tid) or {}
     ai = _ai_artists(t, popularity, k, ask, in_scene=True)
-    _remember(t, ai)
     return [{"name": a["artist"], "titles": a.get("tracks") or []} for a in ai]
 
 
@@ -110,7 +112,9 @@ def _remember(t: dict, ai: list):
     a_ids = (t.get("artist_ids") or [])[:1]
     if not a_ids or not ai:
         return
-    rows = [(a_ids[0], "ai:" + norm(a["artist"]), a["artist"], norm(a["artist"]), 10 + i, None)
+    # « ais: » (5.46) : la scène seule, sans demande ; les anciens « ai: »
+    # mêlaient des demandes et ne sont plus lus
+    rows = [(a_ids[0], "ais:" + norm(a["artist"]), a["artist"], norm(a["artist"]), 10 + i, None)
             for i, a in enumerate(ai)]
     try:
         executemany("""INSERT INTO artist_related (artist_id, rel_dz, rel_name, rel_norm, rank, nb_fan)
@@ -147,7 +151,8 @@ def scene_artists(catalog, seed_tid: str, popularity: str = "any", k: int = 14) 
     if not a_ids:
         return []
     ph = ",".join("?" * len(a_ids))
-    first = fetchall(f"SELECT rel_name, rel_norm, rank, nb_fan FROM artist_related WHERE artist_id IN ({ph})", a_ids)
+    first = fetchall(f"""SELECT rel_name, rel_norm, rank, nb_fan FROM artist_related WHERE artist_id IN ({ph})
+                         AND rel_dz NOT LIKE ?""", a_ids + ["ai:%"])
     # Un pas plus loin : les proches des proches que tu connais déjà
     by_norm = {}
     for x in catalog["tracks"].values():
@@ -158,7 +163,7 @@ def scene_artists(catalog, seed_tid: str, popularity: str = "any", k: int = 14) 
     if hop:
         ph2 = ",".join("?" * len(hop))
         second = fetchall(f"""SELECT rel_name, rel_norm, rank, nb_fan FROM artist_related
-                              WHERE artist_id IN ({ph2}) AND rank <= 8""", hop)
+                              WHERE artist_id IN ({ph2}) AND rank <= 8 AND rel_dz NOT LIKE ?""", hop + ["ai:%"])
     cands = {}
     for rows, base in ((first, 0), (second, 30)):
         for r in rows:
