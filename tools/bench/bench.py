@@ -193,14 +193,35 @@ _JUDGE_SCHEMA = {
 
 _PERSONA_SCHEMA = {
     "type": "object",
-    "properties": {"score": {"type": "integer"}, "keep": {"type": "boolean"}, "feedback": {"type": "string"}},
-    "required": ["score", "keep", "feedback"], "additionalProperties": False,
+    "properties": {"score": {"type": "integer"}, "keep": {"type": "boolean"}, "feedback": {"type": "string"},
+                   "wanted": {"type": "array", "items": {"type": "object", "properties": {
+                       "artist": {"type": "string"}, "title": {"type": "string"}},
+                       "required": ["artist", "title"], "additionalProperties": False}}},
+    "required": ["score", "keep", "feedback", "wanted"], "additionalProperties": False,
 }
+
+
+def wanted_on_spotify(sp, wanted):
+    """Les titres qu'un auditeur aurait voulu entendre, cherchés sur Spotify :
+    existent-ils, et sont-ils déjà dans ta bibliothèque ou dans le pool de
+    l'app ? (ce que l'app rate, ou ne pouvait pas trouver)."""
+    from ingest.discovery import verify_on_spotify
+    out = []
+    for w in (wanted or [])[:3]:
+        st = verify_on_spotify(sp, w["artist"], w["title"])
+        if not st:
+            out.append({**w, "spotify": False})
+            continue
+        liked = fetchone("SELECT 1 AS x FROM library WHERE user_id = ? AND track_id = ? AND removed_at IS NULL",
+                         (USER, st["id"]))
+        known = fetchone("SELECT 1 AS x FROM tracks WHERE id = ?", (st["id"],))
+        out.append({**w, "spotify": True, "id": st["id"], "liked": bool(liked), "in_base": bool(known)})
+    return out
 
 SCENE_FR = {"strict": "sa scène", "near": "sa scène et ses voisines", "open": "le son d'abord", "any": "tous styles"}
 
 
-def judge(case, pl, personas):
+def judge(case, pl, personas, sp=None):
     seed = fetchone("SELECT name, artist_names FROM tracks WHERE id = ?", (pl["seed"],)) or {}
     asked = " ; ".join(x for x in (pl.get("note"), pl.get("day_text")) if x) or "(rien d'écrit)"
     head = (f"Titre de départ : {', '.join(jloads(seed.get('artist_names'), []) or ['?'])} — {seed.get('name')}\n"
@@ -218,8 +239,10 @@ def judge(case, pl, personas):
         try:
             v = llm.structured(config.MODEL_LIGHT, f"Tu es {p['who']} Tu écoutes une playlist qu'une application t'a "
                                "faite. Réagis en auditeur honnête : note de 0 à 10, garderais-tu cette playlist, "
-                               "et en deux phrases ce qui va et ce qui cloche.", head, _PERSONA_SCHEMA,
+                               "en deux phrases ce qui va et ce qui cloche, et jusqu'à 3 titres précis (artiste, "
+                               "titre exact) que tu aurais voulu y entendre.", head, _PERSONA_SCHEMA,
                                name="bench_persona")
+            v["wanted"] = wanted_on_spotify(sp, v.get("wanted"))
             views.append({"persona": p["id"], **v})
         except Exception as e:
             views.append({"persona": p["id"], "error": str(e)[:100]})
@@ -279,7 +302,7 @@ def main():
         spent = _spent(before)
         print(f"   coût IA de la création : {spent['usd']:.4f} $ ({spent['calls']} appels)", flush=True)
         for pl in pls:
-            j, views = judge(case, pl, personas)
+            j, views = judge(case, pl, personas, sp)
             m = measures(pl)
             names = _describe(pl["tracks"]).split("\n")
             res = {"case": case["id"], "label": pl.get("label"), "seed": pl["seed"], **m,
@@ -299,6 +322,10 @@ def main():
                 if "score" in v:
                     print(f"      {v['persona']} : {v['score']}/10 {'garde' if v['keep'] else 'jette'} — {v['feedback']}",
                           flush=True)
+                    for w in v.get("wanted") or []:
+                        where = ("introuvable sur Spotify" if not w["spotify"] else "dans tes likes" if w["liked"]
+                                 else "déjà en base" if w["in_base"] else "nouveau pour l'app")
+                        print(f"         + {w['artist']} — {w['title']} ({where})", flush=True)
 
     ok = [r for r in results if "prompt" in r]
     summary = {"version": VERSION, "at": datetime.now(timezone.utc).isoformat()[:19], "cases": len(cases),
