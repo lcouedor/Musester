@@ -120,7 +120,8 @@ def run_track(sp, case):
     return [{"seed": tid, "label": plan.get("label"), "tracks": plan["tracks"], "duration_ms": plan["duration_ms"],
              "warnings": plan.get("warnings") or [], "explain": plan.get("explain") or {},
              "minutes": settings["minutes"], "discovery": settings["discovery"], "scene": settings["scene"],
-             "note": settings["note"], "vocals": settings["vocals"], "popularity": settings["popularity"]}]
+             "note": settings["note"], "vocals": settings["vocals"], "popularity": settings["popularity"],
+             "notes": next(iter((ip.get("notes") or {}).values()), {}) or {}}]
 
 
 def run_day(sp, case):
@@ -288,6 +289,13 @@ def main():
     personas = [] if args.no_personas else json.load(open(os.path.join(HERE, "personas.json")))["personas"]
     from app import VERSION
     sp = BenchSpotify()
+    # Tes playlists d'aujourd'hui (copiées de la vraie base) ne comptent pas :
+    # sinon l'app évite leurs titres (pas deux fois le même titre par jour)
+    from datetime import date
+    from db import execute
+    today = date.today().isoformat()
+    execute("""UPDATE managed_playlists SET day = '2000-01-01', created_at = '2000-01-01T00:00:00Z'
+               WHERE user_id = ? AND (day >= ? OR created_at >= ?)""", (USER, today, today))
     results = []
     for case in cases:
         print(f"== {case['id']}", flush=True)
@@ -305,7 +313,7 @@ def main():
             j, views = judge(case, pl, personas, sp)
             m = measures(pl)
             names = _describe(pl["tracks"]).split("\n")
-            res = {"case": case["id"], "label": pl.get("label"), "seed": pl["seed"], **m,
+            res = {"case": case["id"], "label": pl.get("label"), "seed": pl["seed"], **m, "list": names,
                    "prompt": j["prompt"], "scene": j["scene"], "intruders": [
                        {"track": names[i["n"]] if 0 <= i["n"] < len(names) else i["n"], "why": i["why"]}
                        for i in j["intruders"]],
@@ -316,8 +324,13 @@ def main():
             print(f"   {pl.get('label')} : demande {j['prompt']}/10, scène {j['scene']}/10, "
                   f"{m['minutes']} min ({m.get('duration_ratio', '-')}), découvertes {m['discoveries']:.0%}, "
                   f"{len(j['intruders'])} intrus", flush=True)
-            for i in res["intruders"][:6]:
-                print(f"      ✗ {i['track']} — {i['why']}", flush=True)
+            nts = pl.get("notes") or {}
+            for i in j["intruders"][:6]:
+                tid = pl["tracks"][i["n"]] if 0 <= i["n"] < len(pl["tracks"]) else None
+                sc = "".join(f" {k[0]}={(nts.get(k) or {}).get(tid, '-')}" for k in ("theme_scores", "ask_scores")
+                             if nts.get(k)) if tid else ""
+                print(f"      ✗ {names[i['n']] if 0 <= i['n'] < len(names) else i['n']} — {i['why']}"
+                      f"{' [IA' + sc + ']' if sc else ''}", flush=True)
             for v in views:
                 if "score" in v:
                     print(f"      {v['persona']} : {v['score']}/10 {'garde' if v['keep'] else 'jette'} — {v['feedback']}",

@@ -1318,3 +1318,40 @@ def test_changes_made_in_spotify_are_kept(env, monkeypatch):
     assert ps.pull("u1", FakeSpotify(), sid) == {}
     FakeSpotify.playlists.pop(sid)
     assert ps.pull("u1", FakeSpotify(), sid) == {}
+
+
+def test_a_theme_request_is_also_checked_as_a_whole(env, monkeypatch):
+    """5.55 : « musiques bretonnes cultes des années 90 » : le thème juge
+    « est-ce breton ? », la demande entière juge « culte, années 90 ». Un
+    titre breton mais obscur ne passe plus."""
+    from daily import from_track as ft, theme
+    monkeypatch.setattr(ft, "Spotify", FakeSpotify)
+    monkeypatch.setattr(ft, "get_valid_token", lambda uid: "tok")
+    monkeypatch.setattr(ft, "interpret_free_text",
+                        lambda text: {"theme": "Musique bretonne", "summary": text, "prefer_families": ["rock"]})
+    monkeypatch.setattr(theme, "score", lambda tracks, ids, th, req="", style="": {i: 3 for i in ids})
+    asked = []
+
+    def fit(tracks, ids, request):
+        asked.append(request)
+        return {i: (0 if i in ("rock3", "rock4") else 3) for i in ids}
+    monkeypatch.setattr(theme, "fit", fit)
+    r = ft.create(FakeJob(), "u1", "rock1", {"minutes": 45, "scene": "near", "note": "musiques bretonnes cultes"})
+    ids = FakeSpotify.playlists[r["spotify_id"]]["items"]
+    assert asked and asked[0] == "musiques bretonnes cultes"
+    assert "rock3" not in ids and "rock4" not in ids
+
+
+def test_classics_means_the_songs_themselves_are_known(env, monkeypatch):
+    """5.55 : « cultes » / « connus » : un titre que Spotify classe très peu
+    écouté n'entre pas, même d'un artiste connu."""
+    from daily import from_track as ft
+    monkeypatch.setattr(ft, "Spotify", FakeSpotify)
+    monkeypatch.setattr(ft, "get_valid_token", lambda uid: "tok")
+    monkeypatch.setattr(ft, "interpret_free_text", lambda text: {"popularity": "known", "summary": text})
+    db.execute("UPDATE tracks SET popularity = 60")
+    low = ["rock18", "rock15", "rock12", "rock19", "rock25", "rock10"]  # pris sans la demande
+    db.execute(f"UPDATE tracks SET popularity = 5 WHERE id IN ({','.join('?' * len(low))})", low)
+    r = ft.create(FakeJob(), "u1", "rock1", {"minutes": 45, "scene": "near", "note": "les classiques"})
+    ids = FakeSpotify.playlists[r["spotify_id"]]["items"]
+    assert len(ids) >= 5 and not set(low) & set(ids)

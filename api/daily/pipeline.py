@@ -29,7 +29,7 @@ from engine.compose import category_targets, plan_note
 from engine.data import load_catalog
 from engine.fit import theme_coherence
 from ingest import classify, discovery
-from util import jloads
+from util import norm, jloads
 
 logger = logging.getLogger(__name__)
 
@@ -125,12 +125,18 @@ def refine(job, sp, user_id: str, params: dict, catalog: dict, intent: dict, pla
     for p in plans:
         c = p["context"]
         n = notes.get(c)
+        ask = (requests.get(c) or "").strip()
+        kinds = []
         if n and n.get("theme"):
-            judged[c] = ("theme", n)
-        elif (requests.get(c) or "").strip():
-            judged[c] = ("ask", notes.setdefault(c, {"prefer_families": [], "avoid_families": []}))
-            # Gardée avec la playlist : un remplaçant sera vérifié pareil (5.51)
-            judged[c][1]["ask"] = requests[c].strip()[:300]
+            kinds.append(("theme", n))
+        if ask and not (n and n.get("theme") and norm(ask) == norm(n["theme"])):
+            # Avec un thème aussi (5.55) : le thème juge « est-ce breton ? »,
+            # la demande entière juge le reste (« cultes », « des années 90 »)
+            n = notes.setdefault(c, {"prefer_families": [], "avoid_families": []})
+            n["ask"] = ask[:300]  # gardée avec la playlist : un remplaçant sera vérifié pareil (5.51)
+            kinds.append(("ask", n))
+        if kinds:
+            judged[c] = kinds
     if judged:
         if job:
             job.update("Je vérifie que les titres collent à ta demande…", force=True)
@@ -139,23 +145,21 @@ def refine(job, sp, user_id: str, params: dict, catalog: dict, intent: dict, pla
         for _ in range(3):
             again = False
             for p in plans:
-                kind, n = judged.get(p["context"], (None, None))
-                if not kind:
-                    continue
-                key = "theme_scores" if kind == "theme" else "ask_scores"
-                got = n.get(key) or {}
-                if got and not any(x not in got for x in p["tracks"]):
-                    continue
-                todo = [x for x in p["tracks"] + p.get("candidates", []) + n.get("theme_ids", []) if x not in got]
-                if kind == "theme":
-                    sd_id = (seeds.get(p["context"]) or {}).get("id")
-                    sc = theme.score(catalog["tracks"], todo, n["theme"], requests.get(p["context"], ""),
-                                     theme.style_of(catalog["tracks"].get(sd_id), n))
-                else:
-                    sc = theme.fit(catalog["tracks"], todo, requests[p["context"]])
-                if sc:
-                    n[key] = {**got, **sc}
-                    again = True
+                for kind, n in judged.get(p["context"], ()):
+                    key = "theme_scores" if kind == "theme" else "ask_scores"
+                    got = n.get(key) or {}
+                    if got and not any(x not in got for x in p["tracks"]):
+                        continue
+                    todo = [x for x in p["tracks"] + p.get("candidates", []) + n.get("theme_ids", []) if x not in got]
+                    if kind == "theme":
+                        sd_id = (seeds.get(p["context"]) or {}).get("id")
+                        sc = theme.score(catalog["tracks"], todo, n["theme"], requests.get(p["context"], ""),
+                                         theme.style_of(catalog["tracks"].get(sd_id), n))
+                    else:
+                        sc = theme.fit(catalog["tracks"], todo, n["ask"])
+                    if sc:
+                        n[key] = {**got, **sc}
+                        again = True
             if not again:
                 break
             plans = recompose(catalog)

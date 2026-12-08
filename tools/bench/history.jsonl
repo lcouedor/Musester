@@ -8,3 +8,7 @@
 {"version": "5.52.0", "at": "2026-12-08T19:24:57", "cases": 4, "failed": 0, "prompt": 7.0, "scene": 7.83, "duration": 0.97, "intruders": 25, "llm_usd": 0.1806, "only": ["day-three-seeds-scoped", "genre-film", "theme-breton", "mood-rain"]}
 {"version": "5.53.0", "at": "2026-12-08T19:26:26", "cases": 1, "failed": 0, "prompt": 7.0, "scene": 9.0, "duration": 1.0, "intruders": 2, "llm_usd": 0.0007, "only": ["underground-rapfr"]}
 {"version": "5.53.0", "at": "2026-12-08T19:52:43", "cases": 10, "failed": 0, "prompt": 6.75, "scene": 8.0, "duration": 0.99, "intruders": 39, "llm_usd": 0.4251, "only": null}
+{"version": "5.54.0", "at": "2026-12-08T20:17:38", "cases": 1, "failed": 0, "prompt": 5.0, "scene": 9.0, "duration": 0.76, "intruders": 9, "llm_usd": 0.0269, "only": ["theme-breton-cultes"]}
+{"version": "5.54.0", "at": "2026-12-08T20:20:06", "cases": 1, "failed": 0, "prompt": 6.0, "scene": 9.0, "duration": 0.73, "intruders": 7, "llm_usd": 0.0226, "only": ["theme-breton-cultes"]}
+{"version": "5.54.0", "at": "2026-12-08T20:24:34", "cases": 2, "failed": 0, "prompt": 6.0, "scene": 8.5, "duration": 0.73, "intruders": 11, "llm_usd": 0.0544, "only": ["theme-breton-cultes", "theme-breton"]}
+{"version": "5.54.0", "at": "2026-12-08T20:27:23", "cases": 1, "failed": 0, "prompt": 6.0, "scene": 9.0, "duration": 0.54, "intruders": 4, "llm_usd": 0.0119, "only": ["theme-breton-cultes"]}

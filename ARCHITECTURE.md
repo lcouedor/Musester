@@ -195,6 +195,11 @@ Depuis 5.53 :
 Depuis 5.54 :
 - Les playlists de l'app sont relues sur Spotify (`daily/playlist_sync.py`) avant toute réécriture (retrait d'un titre, duel gagné par le candidat, Refaire) et à chaque collecte horaire. Un titre ajouté à la main est gardé (`user_added`, « Ajouté par toi dans Spotify »), stocké et analysé s'il est nouveau, et reste à un « Refaire » ; un titre retiré à la main rejoint `removed` et ne revient pas. Une lecture ratée ne conclut jamais à des retraits.
 
+Depuis 5.55 :
+- Avec un thème, la demande entière est aussi vérifiée (`ask_scores` en plus de `theme_scores`) : le thème juge « est-ce breton ? », la demande « cultes, années 90 ». Consigne de l'IA : la notoriété porte sur la chanson, une époque nettement hors cadre la contredit.
+- « Cultes », « connus » : la popularité Spotify du titre lui-même tranche (`hits` : sous 25, il sort, tenu dès qu'il reste 5 titres ; recul progressif sous 45), là où l'IA ne connaît pas assez une scène.
+- Avertissements : ce qu'a tenu « mood » est nommé (époque, langue) au lieu de « plus calmes ».
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

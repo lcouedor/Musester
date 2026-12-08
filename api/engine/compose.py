@@ -1063,6 +1063,10 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         hard.append(("fame", lambda t: (t.get("fame") or 0) >= 78))
     elif note.get("popularity") == "known":
         hard.append(("fame", lambda t: t.get("fame") is not None and t["fame"] < 35))
+        # « Cultes », « connus » : la chanson elle-même (5.55). La popularité
+        # Spotify du titre tranche là où l'IA ne connaît pas la scène (un
+        # titre d'album d'Armens n'est pas un classique breton)
+        hard.append(("hits", lambda t: t.get("pop") is not None and t["pop"] < 25))
     # Humeur du titre de départ (5.50) : sans demande d'humeur, un rap
     # introspectif ne se mêle pas de rap potache ni un titre paisible de
     # titres agressifs. Une humeur demandée l'emporte
@@ -1077,7 +1081,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         # Le thème (« musique bretonne ») tient toujours (5.38) : une playlist
         # plus courte plutôt qu'à moitié hors sujet
         if len(ctx_fits) - len(out) >= max(floor_n, need * 0.8) or \
-                (key in ("theme", "ask") and len(ctx_fits) - len(out) >= 5):
+                (key in ("theme", "ask", "hits") and len(ctx_fits) - len(out) >= 5):
             kept_hard.append(key)
             ctx_fits = {tid: f for tid, f in ctx_fits.items() if tid not in out}
         else:
@@ -1321,6 +1325,17 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             "liked_ok": sum(1 for t in strict if tracks[t].get("liked")),
             "disc_ok": sum(1 for t in strict if not tracks[t].get("liked"))}
     warnings = []
+    # Ce que « mood » a tenu (5.55) : énergie, danse, ou seulement époque / langue
+    if (note.get("energy_shift") or 0) > 0 or note.get("energy_min"):
+        mood_w = "plus intenses"
+    elif note.get("dance"):
+        mood_w = "dansants"
+    elif (note.get("energy_shift") or 0) < 0 or note.get("calm") or note.get("energy_max"):
+        mood_w = "plus calmes"
+    else:
+        mood_w = " et ".join(x for x in ("de l'époque demandée" if note.get("era_from") else "",
+                                         "dans la langue demandée" if note.get("languages") else "") if x) \
+            or "qui répondent à ta demande"
     got_min, want_min = round(dur / 60000), round(target_ms / 60000)
     if comfort and dur > capped_ms + 60000 and capped_ms < target_ms:
         warnings.append("Pas assez de tes titres dans ce style : quelques découvertes complètent la durée.")
@@ -1334,19 +1349,18 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         warnings.append(f"Pas assez de titres sans paroles autour de celui-ci : {sung} titres chantés sur "
                         f"{len(selected)}. « Tous styles » ou « Le son d'abord » en trouvent davantage.")
     if "mood" in dropped:
-        warnings.append("Peu de titres " + ("plus intenses" if (note.get("energy_shift") or 0) > 0 else
-                                            "dansants" if note.get("dance") else "plus calmes")
-                        + " autour de celui-ci : d'autres complètent la playlist.")
+        warnings.append(f"Peu de titres {mood_w} autour de celui-ci : d'autres complètent la playlist.")
     if "fame" in dropped:
         warnings.append("Pas assez de titres à la notoriété demandée autour de celui-ci : "
                         "certains n'y répondent pas tout à fait.")
     smode = (sd or {}).get("scene_mode")
-    asked = {"vocals": "chantés" if note.get("vocals") == "vocal" else "sans paroles", "mood": "plus intenses" if (note.get("energy_shift") or 0) > 0 else
-             "dansants" if note.get("dance") else "plus calmes", "fame": "à la notoriété demandée",
+    asked = {"vocals": "chantés" if note.get("vocals") == "vocal" else "sans paroles", "mood": mood_w,
+             "fame": "à la notoriété demandée",
              "theme": f"qui collent à « {note.get('theme')} »", "theme_strong": f"en plein dans « {note.get('theme')} »",
-             "ask": "qui répondent à ta demande", "ask_strong": "qui répondent vraiment à ta demande"}
+             "ask": "qui répondent à ta demande", "ask_strong": "qui répondent vraiment à ta demande",
+             "hits": "vraiment connus"}
     said = [k for k in kept_hard if not (k == "theme" and "theme_strong" in kept_hard)
-            and not (k == "ask" and "ask_strong" in kept_hard)]
+            and not (k == "ask" and "ask_strong" in kept_hard) and not (k == "fame" and "hits" in kept_hard)]
     if dur < target_ms * 0.9 and kept_hard:
         warnings.append(f"{got_min} min sur les {want_min} demandées : il n'y a pas plus de titres "
                         f"{' et '.join(asked[k] for k in said)} ici. Plus courte plutôt que de mettre des "
@@ -1556,6 +1570,10 @@ def _note_bonus(t, note) -> float:
         b -= 0.1 * max(0, fame - 50) + (1.0 if fame >= 80 else 0)
     elif fame is not None and note.get("popularity") == "known":
         b -= 0.08 * max(0, 60 - fame) + (1.0 if fame < 30 else 0)
+    if note.get("popularity") == "known" and t.get("pop") is not None:
+        # « Connus », « cultes » : la chanson elle-même (5.55), pas seulement
+        # l'artiste ; un titre d'album d'un groupe connu recule
+        b -= 0.04 * max(0, 45 - t["pop"])
     # Bornes d'énergie absolues (« planant », « pour s'endormir », « à fond »)
     if note.get("energy_max"):
         b -= 0.8 * max(0, e - note["energy_max"])
