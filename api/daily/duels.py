@@ -75,6 +75,9 @@ def next_duel(user_id: str, sid: str) -> dict:
 
 def decide(user_id: str, sid: str, inside: str, outside: str, choice: str) -> dict:
     """choice : 'inside' | 'outside' | 'none'."""
+    if choice == "outside":  # réécrit la playlist : tes changements Spotify d'abord (5.54)
+        from daily.playlist_sync import before_write
+        before_write(user_id, sid)
     row = _row(user_id, sid)
     ex = jloads(row["explain"], {}) or {}
     ids = jloads(row["track_ids"], [])

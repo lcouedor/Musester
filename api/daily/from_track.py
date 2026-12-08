@@ -298,15 +298,27 @@ def refresh(job, user_id: str, sid: str, raw_settings: dict = None) -> dict:
                    (sid, user_id))
     if not row:
         raise LookupError("Playlist introuvable")
+    sp = Spotify(get_valid_token(user_id))
+    # Tes ajouts / retraits faits dans Spotify d'abord (5.54) : gardés / respectés
+    from daily.playlist_sync import before_write, keep_user_added
+    if before_write(user_id, sid, sp):
+        row = fetchone("SELECT * FROM managed_playlists WHERE spotify_id = ?", (sid,))
     ex = jloads(row["explain"], {}) or {}
     settings = clean_settings({**(ex.get("settings") or {}), **(raw_settings or {})})
     tid = ex.get("seed_id")
-    sp = Spotify(get_valid_token(user_id))
     # « Pas ici » : retirés de cette playlist, ils n'y reviennent pas
     removed = (jloads(row["explain"], {}) or {}).get("removed") or []
     # Les deux versions d'avant reculent (5.34) : sinon la 3e revenait à la 1re
     earlier = [jloads(row["track_ids"], [])] + list(ex.get("earlier") or [])[:2]
     plan, ip = build(job, sp, user_id, tid, settings, previous=[t for v in earlier for t in v], removed=removed)
+    user_added = [t for t in ex.get("user_added") or [] if t not in removed]
+    if user_added:
+        plan["tracks"] = keep_user_added(plan["tracks"], {**ex, "user_added": user_added,
+                                                          "_order": jloads(row["track_ids"], [])})
+        for t in user_added:
+            plan["explain"].setdefault(t, {"cat": "familiar", "why": ["Ajouté par toi dans Spotify"], "reason": "ajout"})
+        plan["duration_ms"] = sum((r["duration_ms"] or 200000) for r in fetchall(
+            f"SELECT duration_ms FROM tracks WHERE id IN ({','.join('?' * len(plan['tracks']))})", plan["tracks"]))
     name = plan["label"]
     try:
         sp.update_details(sid, name=name, description=_description(plan))
@@ -316,16 +328,17 @@ def refresh(job, user_id: str, sid: str, raw_settings: dict = None) -> dict:
             execute("UPDATE managed_playlists SET status = 'gone', deleted_at = ? WHERE spotify_id = ?", (now_iso(), sid))
             raise LookupError("Cette playlist a été supprimée dans Spotify")
         raise
-    _store(user_id, sid, plan, ip, settings, tid, name, removed, earlier)
+    _store(user_id, sid, plan, ip, settings, tid, name, removed, earlier, user_added)
     return {"spotify_id": sid, "name": name, "tracks": len(plan["tracks"])}
 
 
-def _store(user_id, sid, plan, ip, settings, tid, name, removed=(), earlier=()):
+def _store(user_id, sid, plan, ip, settings, tid, name, removed=(), earlier=(), user_added=()):
     day = date.today().isoformat()
     execute("""UPDATE managed_playlists SET name = ?, context = ?, duration_ms = ?, track_ids = ?, explain = ?,
                sync_status = 'ok', updated_at = ? WHERE spotify_id = ?""",
             (name, plan["context"], plan["duration_ms"], jdumps(plan["tracks"]),
-             jdumps({**_explain(plan, ip, settings, tid), "removed": sorted(removed), "earlier": list(earlier)}),
+             jdumps({**_explain(plan, ip, settings, tid), "removed": sorted(removed), "earlier": list(earlier),
+                     **({"user_added": list(user_added)} if user_added else {})}),
              now_iso(), sid))
     execute("DELETE FROM proposals WHERE user_id = ? AND playlist_id = ? AND day = ?", (user_id, sid, day))
     executemany("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category, position, context)

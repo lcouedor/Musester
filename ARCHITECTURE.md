@@ -192,6 +192,9 @@ Depuis 5.53 :
 - Les playlists du jour sont composées en « sa scène et ses voisines » (`scene: "near"` sur leur titre de départ), comme depuis un titre et comme la recherche les traitait déjà ; elles l'étaient en « ouvert », reste de l'ancienne séparation des chemins (11 titres de metalcore autour d'OOMPH!). Sans index de scène, ouvert comme avant.
 - Pour finir la durée, le remplissage assoupli ne prend plus de titre tout à fait hors scène (proximité < 0,15) quand la scène est tenue ; seul le plancher de titres le permet encore.
 
+Depuis 5.54 :
+- Les playlists de l'app sont relues sur Spotify (`daily/playlist_sync.py`) avant toute réécriture (retrait d'un titre, duel gagné par le candidat, Refaire) et à chaque collecte horaire. Un titre ajouté à la main est gardé (`user_added`, « Ajouté par toi dans Spotify »), stocké et analysé s'il est nouveau, et reste à un « Refaire » ; un titre retiré à la main rejoint `removed` et ne revient pas. Une lecture ratée ne conclut jamais à des retraits.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

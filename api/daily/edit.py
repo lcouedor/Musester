@@ -67,6 +67,9 @@ def remove_from_playlist(user_id: str, sid: str, tid: str, mode: str, sp=None) -
 
 
 def _remove(user_id: str, sid: str, tid: str, mode: str, sp=None) -> dict:
+    # Ce que tu as changé dans Spotify d'abord (5.54) : sinon effacé à la réécriture
+    from daily.playlist_sync import before_write
+    before_write(user_id, sid, sp)
     row = fetchone("SELECT * FROM managed_playlists WHERE spotify_id = ? AND user_id = ? AND status IN ('active', 'kept')",
                    (sid, user_id))
     if not row:

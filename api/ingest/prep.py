@@ -195,6 +195,12 @@ def collect_all():
                 gone.check(uid, force=True, sp=sp)
             except Exception as e:
                 logger.warning("gone check failed for %s: %s", uid, e)
+            # Tes ajouts / retraits faits dans Spotify (5.54)
+            try:
+                from daily.playlist_sync import pull_all
+                pull_all(uid, sp)
+            except Exception as e:
+                logger.warning("playlist pull failed for %s: %s", uid, e)
             res[uid] = {"plays": library.collect_plays(sp, uid),
                         "likes": library.sync_likes(sp, uid, full=False)["new"]}
             # Titres écoutés souvent mais inconnus (historique importé) → base,

@@ -46,6 +46,17 @@ class FakeSpotify:
         FakeSpotify.deleted.append(pid)
         FakeSpotify.playlists.pop(pid, None)
 
+    def _pages(self, path, params, key=None):
+        from services.spotify import SpotifyError
+        pid = path.split("/")[2]
+        if pid not in FakeSpotify.playlists:
+            raise SpotifyError(404, "not found")
+        for t in FakeSpotify.playlists[pid]["items"]:
+            yield {"item": {"id": t, "type": "track"}}
+
+    def tracks(self, ids):
+        return []
+
 
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
@@ -1276,3 +1287,34 @@ def test_daily_playlists_hold_their_scene_like_one_from_a_track(env):
     assert "scene" not in gen.build_intent(S("rock1"), merged(), cat)["seeds"]["sound1"]
     cat["_scene_idx"] = {**build_index(cat), "has_scenes": True}
     assert gen.build_intent(S("rock1"), merged(), cat)["seeds"]["sound1"]["scene"] == "near"
+
+
+def test_changes_made_in_spotify_are_kept(env, monkeypatch):
+    """5.54 : un titre ajouté à la main dans Spotify reste (même après
+    « Refaire »), un titre retiré dans Spotify ne revient pas ; la collecte
+    horaire relit aussi les playlists."""
+    from daily import from_track as ft, playlist_sync as ps
+    monkeypatch.setattr(ft, "Spotify", FakeSpotify)
+    monkeypatch.setattr(ft, "get_valid_token", lambda uid: "tok")
+    r = ft.create(FakeJob(), "u1", "rock5", {"minutes": 45, "scene": "strict"})
+    sid = r["spotify_id"]
+    ids = jloads(db.fetchone("SELECT track_ids FROM managed_playlists WHERE spotify_id = ?", (sid,))["track_ids"])
+    gone = ids[2]
+    assert "score3" not in ids
+    FakeSpotify.playlists[sid]["items"] = [t for t in ids if t != gone][:3] + ["score3"] + \
+        [t for t in ids if t != gone][3:]
+    ft.refresh(FakeJob(), "u1", sid)
+    now = FakeSpotify.playlists[sid]["items"]
+    assert "score3" in now and gone not in now and now[0] == "rock5"
+    ex = jloads(db.fetchone("SELECT explain FROM managed_playlists WHERE spotify_id = ?", (sid,))["explain"])
+    assert ex["user_added"] == ["score3"] and gone in ex["removed"]
+    assert ex["explain"]["score3"]["why"] == [ps.WHY]
+    # Collecte horaire : un nouvel ajout est vu sans rien faire dans l'app
+    FakeSpotify.playlists[sid]["items"] = now + ["score4"]
+    assert ps.pull_all("u1", FakeSpotify())["added"] == 1
+    row = db.fetchone("SELECT track_ids, explain FROM managed_playlists WHERE spotify_id = ?", (sid,))
+    assert jloads(row["track_ids"])[-1] == "score4" and "score4" in jloads(row["explain"])["user_added"]
+    # Rien de changé : rien à faire ; Spotify illisible : on ne conclut rien
+    assert ps.pull("u1", FakeSpotify(), sid) == {}
+    FakeSpotify.playlists.pop(sid)
+    assert ps.pull("u1", FakeSpotify(), sid) == {}
