@@ -15,7 +15,7 @@ ton historique Spotify.
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
-from db import fetchall
+from db import fetchall, fetchone
 from util import jloads
 
 UNKNOWN_CATS = ("new_artist", "deep_cut", "radio")
@@ -26,42 +26,69 @@ def _since(days: int) -> str:
 
 
 def _meta(ids: list) -> dict:
-    if not ids:
-        return {}
-    ph = ",".join("?" * len(ids))
-    return {r["id"]: r for r in fetchall(f"""SELECT id, name, artist_ids, artist_names, cover_url
-                                            FROM tracks WHERE id IN ({ph})""", ids)}
+    out = {}
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        out.update({r["id"]: r for r in fetchall(f"""SELECT id, name, artist_ids, artist_names, cover_url
+                                                    FROM tracks WHERE id IN ({",".join("?" * len(chunk))})""", chunk)})
+    return out
+
+
+# Une écoute de moins de 30 s (historique importé) est un passage, pas une écoute
+_HEARD = "(ms_played IS NULL OR ms_played >= 30000)"
+_CACHE = {}
+
+
+def _per_track(user_id: str, ids: list, sql: str) -> dict:
+    """Agrégat par titre pour une liste de titres (par lots : SQLite)."""
+    out = {}
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        for r in fetchall(sql.format(ph=",".join("?" * len(chunk))), [user_id] + chunk):
+            out[r["track_id"]] = r["v"]
+    return out
 
 
 def compute(user_id: str, days: int) -> dict:
+    """Les comptes sont faits par la base (5.47) : avant, les 160 000 écoutes
+    d'un historique importé étaient chargées à chaque visite (lent, et plus
+    de 100 Mo de mémoire). Résultat gardé tant que rien n'a changé."""
+    stamp = fetchone("""SELECT (SELECT MAX(played_at) FROM plays WHERE user_id = ?) AS p,
+                               (SELECT MAX(proposed_at) FROM proposals WHERE user_id = ?) AS q,
+                               (SELECT MAX(added_at) FROM library WHERE user_id = ?) AS l""",
+                     (user_id, user_id, user_id))
+    key = (user_id, days, _since(days)[:13], tuple((stamp or {}).values()))
+    if key in _CACHE:
+        return _CACHE[key]
+    out = _compute(user_id, days)
+    if len(_CACHE) > 20:
+        _CACHE.clear()
+    _CACHE[key] = out
+    return out
+
+
+def _compute(user_id: str, days: int) -> dict:
     since = _since(days)
-    plays = fetchall("SELECT track_id, played_at, ms_played FROM plays WHERE user_id = ? ORDER BY played_at",
-                     (user_id,))
-    first_play = {}
-    for p in plays:
-        first_play.setdefault(p["track_id"], p["played_at"])
-    # Une écoute de moins de 30 s (historique importé) est un passage, pas une écoute
-    in_range = [p for p in plays if p["played_at"] >= since and (p["ms_played"] is None or p["ms_played"] >= 30000)]
-    oldest = plays[0]["played_at"] if plays else None
+    tcount = Counter({r["track_id"]: r["n"] for r in fetchall(
+        f"""SELECT track_id, COUNT(*) AS n FROM plays WHERE user_id = ? AND played_at >= ? AND {_HEARD}
+            GROUP BY track_id""", (user_id, since))})
+    oldest = (fetchone("SELECT MIN(played_at) AS m FROM plays WHERE user_id = ?", (user_id,)) or {}).get("m")
 
     # Ce que tu écoutes
-    tcount = Counter(p["track_id"] for p in in_range)
     meta = _meta(list(tcount))
     acount, aname = Counter(), {}
-    for tid, n in tcount.items():
-        m = meta.get(tid)
-        if not m:
-            continue
+    for tid, m in meta.items():
         ids, names = jloads(m["artist_ids"], []), jloads(m["artist_names"], [])
         if ids:
-            acount[ids[0]] += n
+            acount[ids[0]] += tcount[tid]
             aname[ids[0]] = names[0] if names else "?"
     top_tracks = [{"id": t, "name": meta[t]["name"], "artists": jloads(meta[t]["artist_names"], []),
                    "cover": meta[t]["cover_url"], "plays": n}
                   for t, n in tcount.most_common(30) if t in meta][:10]
     a_cover = {}
-    for t, m in meta.items():
-        ids = jloads(m["artist_ids"], [])
+    for t, _ in tcount.most_common():
+        m = meta.get(t)
+        ids = jloads(m["artist_ids"], []) if m else []
         if ids and ids[0] not in a_cover:
             a_cover[ids[0]] = m["cover_url"]
     top_artists = [{"id": a, "name": aname[a], "plays": n, "cover": a_cover.get(a)} for a, n in acount.most_common(10)]
@@ -83,12 +110,17 @@ def compute(user_id: str, days: int) -> dict:
         la = liked_at.get(tid)
         return not (la and la < fp)
 
-    discovered = [t for t, fp in first_play.items()
-                  if fp >= since and unknown_when_proposed(t) and fp >= first_prop[t]]
+    # Première écoute et écoutes totales : seulement pour les titres proposés
+    proposed = [t for t in first_prop if unknown_when_proposed(t)]
+    first_play = _per_track(user_id, proposed, """SELECT track_id, MIN(played_at) AS v FROM plays
+                                                  WHERE user_id = ? AND track_id IN ({ph}) GROUP BY track_id""")
+    discovered = [t for t, fp in first_play.items() if fp >= since and fp >= first_prop[t]]
+    all_plays = Counter(_per_track(user_id, discovered, """SELECT track_id, COUNT(*) AS v FROM plays
+                                                           WHERE user_id = ? AND track_id IN ({ph})
+                                                           GROUP BY track_id"""))
     disc_meta = _meta(discovered)
     new_artists = {jloads(disc_meta[t]["artist_ids"], ["?"])[0] for t in discovered
                    if t in disc_meta and first_cat.get(t) == "new_artist"}
-    all_plays = Counter(p["track_id"] for p in plays)
     disc_sorted = sorted((t for t in discovered if t in disc_meta), key=lambda t: -all_plays[t])
     na_list, seen = [], set()
     for t in disc_sorted:
@@ -102,7 +134,7 @@ def compute(user_id: str, days: int) -> dict:
     liked_thanks = [t for t, la in liked_at.items() if la >= since and unknown_when_proposed(t) and la >= first_prop[t]]
     lk_meta = _meta(liked_thanks)
     return {
-        "days": days, "plays": len(in_range), "oldest_play": oldest,
+        "days": days, "plays": sum(tcount.values()), "oldest_play": oldest,
         "top_tracks": top_tracks, "top_artists": top_artists,
         "discovered_tracks": len(discovered), "discovered_artists": len(new_artists),
         "liked_thanks": len(liked_thanks),

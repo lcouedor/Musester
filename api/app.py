@@ -15,7 +15,21 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logging.getLogger("urllib3").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-VERSION = "5.47.0"
+VERSION = "5.48.0"
+
+
+def _limit_malloc_arenas():
+    """Un process, 8 threads : glibc crée une zone mémoire par thread et en
+    rend peu au système ; avec quelques catalogues chargés en parallèle on
+    dépassait les 512 Mo de Render (5.47). Deux zones suffisent."""
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").mallopt(-8, 2)  # M_ARENA_MAX
+    except Exception:
+        pass  # autre système (macOS en local) : sans objet
+
+
+_limit_malloc_arenas()
 FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "..", "web")
 
 

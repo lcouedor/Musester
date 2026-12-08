@@ -165,6 +165,10 @@ Depuis 5.47 :
 - Ordre des priorités d'une playlist : la demande, puis la scène, puis la durée, puis la part de découvertes. Faute de tes titres dans le style (même en « surtout les tiens »), des découvertes du même style complètent la durée (« Pas assez de tes titres dans ce style… »), avant tout assouplissement du style.
 - Titres de l'historique inconnus de la base : récupérés d'un coup par la préparation (lancée aussi par « Récupérer l'activité récente »), par lots de 100 enregistrés au fur et à mesure, puis analysés.
 
+Depuis 5.48 :
+- Statistiques comptées par la base (GROUP BY), plus en chargeant toutes les écoutes (160 000 avec l'historique : plus de 100 Mo et ~1 s à chaque visite) ; résultat gardé en mémoire tant qu'aucune écoute, proposition ou like n'est arrivé.
+- Mémoire (Render, 512 Mo) : un seul catalogue construit à la fois (`_BUILD_LOCK`), deux zones d'allocation au plus pour les 8 threads (`mallopt`), souvenir des titres calculé sur 5 ans au plus.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

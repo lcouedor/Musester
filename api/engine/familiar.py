@@ -33,7 +33,13 @@ def _rows(user_id: str, ids=None) -> list:
 
 def _query(user_id: str, ids) -> list:
     cond, args = "", [user_id]
-    if ids is not None:
+    if ids is None:
+        # Au-delà de 5 ans, une écoute pèse moins de 1/32 : sans objet, et
+        # l'historique complet ne se charge pas en mémoire pour rien
+        from datetime import timedelta
+        cond = " AND played_at >= ?"
+        args.append((datetime.now(timezone.utc) - timedelta(days=5 * 365)).strftime("%Y-%m-%d"))
+    else:
         if not ids:
             return []
         cond = f" AND track_id IN ({','.join('?' * len(ids))})"

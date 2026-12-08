@@ -66,7 +66,17 @@ def _duels(user_id) -> list:
         return []
 
 
+# Un catalogue construit à la fois (5.47) : deux constructions simultanées
+# (préparation + écran) faisaient dépasser la mémoire du serveur
+_BUILD_LOCK = threading.Lock()
+
+
 def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
+    with _BUILD_LOCK:
+        return _load_catalog(user_id, params, with_meta)
+
+
+def _load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
     now = datetime.now(timezone.utc)
     lib = {r["track_id"]: r["added_at"] for r in fetchall(
         "SELECT track_id, added_at FROM library WHERE user_id = ? AND removed_at IS NULL", (user_id,))}
