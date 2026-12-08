@@ -188,27 +188,42 @@ def collect_plays(sp: Spotify, user_id: str) -> int:
     return len(items)
 
 
+def _heard_missing_ids(user_id: str) -> list:
+    from ingest.classify import _heard_since
+    tried = set(state_get(user_id, "heard_fetch_tried", []) or [])
+    return [r["track_id"] for r in fetchall("""
+        SELECT track_id FROM plays WHERE user_id = ? AND played_at >= ?
+        AND (ms_played IS NULL OR ms_played >= 30000)
+        AND track_id NOT IN (SELECT id FROM tracks)
+        GROUP BY track_id HAVING COUNT(*) >= 3 ORDER BY COUNT(*) DESC""", (user_id, _heard_since()))
+        if r["track_id"] not in tried]
+
+
+def heard_missing(user_id: str) -> int:
+    return len(_heard_missing_ids(user_id))
+
+
 def fetch_heard_tracks(sp: Spotify, user_id: str, limit: int = 300) -> int:
     """Titres écoutés souvent (≥ 3 fois en 18 mois, comme le catalogue) mais
     inconnus de la base, typiquement après l'import de l'historique complet :
     leurs infos, par lots (la collecte horaire reprend où on s'est arrêté).
     Un titre que Spotify ne rend pas n'est pas redemandé."""
-    from ingest.classify import _heard_since
-    tried = set(state_get(user_id, "heard_fetch_tried", []) or [])
-    ids = [r["track_id"] for r in fetchall("""
-        SELECT track_id FROM plays WHERE user_id = ? AND played_at >= ?
-        AND (ms_played IS NULL OR ms_played >= 30000)
-        AND track_id NOT IN (SELECT id FROM tracks)
-        GROUP BY track_id HAVING COUNT(*) >= 3 ORDER BY COUNT(*) DESC""", (user_id, _heard_since()))]
-    ids = [t for t in ids if t not in tried][:limit]
+    ids = _heard_missing_ids(user_id)[:limit]
     if not ids:
         return 0
-    got = sp.tracks(ids)
-    # Titre relié (autre édition servie à sa place) : gardé aussi sous l'id écouté
-    extra = [dict(t, id=t["linked_from"]["id"]) for t in got if (t.get("linked_from") or {}).get("id")]
-    store_tracks(got + extra)
-    state_set(user_id, "heard_fetch_tried", sorted(tried | set(ids)))
-    return len(got)
+    tried = set(state_get(user_id, "heard_fetch_tried", []) or [])
+    n = 0
+    # Par lots de 100, enregistrés au fur et à mesure (une coupure ne perd rien)
+    for i in range(0, len(ids), 100):
+        chunk = ids[i:i + 100]
+        got = sp.tracks(chunk)
+        # Titre relié (autre édition servie à sa place) : gardé aussi sous l'id écouté
+        extra = [dict(t, id=t["linked_from"]["id"]) for t in got if (t.get("linked_from") or {}).get("id")]
+        store_tracks(got + extra)
+        tried |= set(chunk)
+        state_set(user_id, "heard_fetch_tried", sorted(tried))
+        n += len(got)
+    return n
 
 
 def fetch_artist_details(sp: Spotify, limit: int = 2000, job=None) -> int:

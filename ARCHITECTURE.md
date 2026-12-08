@@ -161,6 +161,10 @@ Depuis 5.46 :
 - Titres du matin regroupés seulement s'ils sont aussi de la même scène (proximité ≥ 0.5).
 - Proches « ai: » ignorés : l'IA nommait des artistes pour une demande (« musiques bretonnes ») qui étaient rangés comme proches du titre de départ, ici OOMPH! (de son groupe avec Matmatah), et la scène les croyait voisins. Seuls les artistes nommés pour la scène seule sont retenus (« ais: »).
 
+Depuis 5.47 :
+- Ordre des priorités d'une playlist : la demande, puis la scène, puis la durée, puis la part de découvertes. Faute de tes titres dans le style (même en « surtout les tiens »), des découvertes du même style complètent la durée (« Pas assez de tes titres dans ce style… »), avant tout assouplissement du style.
+- Titres de l'historique inconnus de la base : récupérés d'un coup par la préparation (lancée aussi par « Récupérer l'activité récente »), par lots de 100 enregistrés au fur et à mesure, puis analysés.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

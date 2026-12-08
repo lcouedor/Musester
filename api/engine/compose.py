@@ -1154,8 +1154,10 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             targets["new_artist"] += 0.7 * gap
             targets["deep_cut"] += 0.3 * gap
             unknown_cap += gap
-    # « Surtout les tiens » : la limite tient même pour atteindre la durée
-    # (5.34) ; une playlist plus courte de tes titres plutôt que 25 % d'inconnus
+    # « Surtout les tiens » : limite plus stricte. Mais la durée passe avant
+    # la part de découvertes (5.47, ordre voulu : demande > scène > durée >
+    # découvertes) : faute de tes titres, des inconnus de la même scène
+    # complètent, au lieu d'une playlist raccourcie
     comfort = discovery <= 0.15
     if comfort:
         unknown_cap = targets["deep_cut"] + targets["new_artist"] + 0.02
@@ -1163,7 +1165,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     if plan.get("scene") and (sd or {}).get("solo"):
         explore_cap = 99  # depuis un titre : découvrir la scène est le but
 
-    def fill_until(limit, relaxed=False):
+    def fill_until(limit, relaxed=False, uncapped=False):
         # La durée demandée est l'objectif (5.34) : plus de nombre minimal de
         # titres qui allongeait une playlist d'une heure à 1 h 20
         while dur < limit:
@@ -1195,7 +1197,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                     continue
                 if explore_n is not None and explore_n[0] >= explore_cap and _exploring(t):
                     continue
-                if (comfort or (not relaxed and n >= 3)) and t["_cat"] in ("deep_cut", "new_artist") and \
+                if not uncapped and (comfort or (not relaxed and n >= 3)) and t["_cat"] in ("deep_cut", "new_artist") and \
                         (cat_n["deep_cut"] + cat_n["new_artist"] + 1) / (n + 1) > unknown_cap:
                     continue
                 u = static
@@ -1239,9 +1241,14 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         _jokers(n_jokers, ctx_fits, cands, tracks, explain, centroid, day_used, art_n, art_cap,
                 params, rng, fam_n or {}, add, theme, ctx, songs)
     fill_until(target_ms)
+    capped_ms = dur
+    # Tes titres ne suffisent pas : des découvertes du même style d'abord
+    # (la cohérence tient), puis seulement on assouplit le style
+    if dur < target_ms:
+        fill_until(target_ms, uncapped=True)
     n_strict = len(selected)
     if dur < target_ms:
-        fill_until(target_ms, relaxed=True)
+        fill_until(target_ms, relaxed=True, uncapped=True)
     # Plancher (5.17) : plus courte si peu de titres collent, mais jamais une
     # playlist de 2 titres. On élargit alors à tout ce qui convient au moment,
     # même hors du style, en prenant les plus proches du son. Proportionnel à
@@ -1253,7 +1260,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                 cands[tid] = (_ctx_utility(t, fit, w, vibe, ctx, rules) - 0.5, fit, cohs.get(tid, 0))
         while len(selected) < floor_n:
             n0 = len(selected)
-            fill_until(dur + 1, relaxed=True)
+            fill_until(dur + 1, relaxed=True, uncapped=True)
             if len(selected) == n0:
                 break
 
@@ -1264,6 +1271,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             "disc_ok": sum(1 for t in strict if not tracks[t].get("liked"))}
     warnings = []
     got_min, want_min = round(dur / 60000), round(target_ms / 60000)
+    if comfort and dur > capped_ms + 60000 and capped_ms < target_ms:
+        warnings.append("Pas assez de tes titres dans ce style : quelques découvertes complètent la durée.")
     for txt in plan.get("waived") or []:
         warnings.append(f"Règle « {txt} » suspendue ici : ton titre de départ la contredit.")
     if dropped.get("vocals") is not None and note.get("vocals") == "vocal":

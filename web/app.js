@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.46.0'
+const VERSION = '5.47.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -1945,6 +1945,7 @@ async function collectRecent() {
     const parts = [`${r.plays} nouvelle${r.plays > 1 ? 's' : ''} écoute${r.plays > 1 ? 's' : ''}`]
     if (r.gone) parts.push(`${r.gone} playlist${r.gone > 1 ? 's' : ''} supprimée${r.gone > 1 ? 's' : ''} dans Spotify retirée${r.gone > 1 ? 's' : ''}`)
     if (r.likes) parts.push(`${r.likes} nouveau${r.likes > 1 ? 'x' : ''} like${r.likes > 1 ? 's' : ''}${r.prep_job ? ' (analyse en cours)' : ''}`)
+    else if (r.prep_job) parts.push('analyse de nouveaux titres en cours')
     if ($('collect-res')) $('collect-res').innerHTML = `<div class="info">${ic('check')} ${parts.join(' · ')}</div>`
     await refreshStatus()
   } catch (e) { if ($('collect-res')) $('collect-res').innerHTML = ''; toast(e.message, true) } finally { if ($('collect-go')) $('collect-go').disabled = false }

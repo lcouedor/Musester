@@ -96,6 +96,17 @@ def run(job, user_id: str, force: bool = False) -> dict:
                 logger.warning("prep step %s failed: %s", key, e)
                 out[key] = f"error: {e}"
 
+    # Titres de ton historique écoutés souvent mais inconnus de la base
+    # (5.47) : tous d'un coup ici, analysés juste après comme tes likes
+    try:
+        if library.heard_missing(user_id):
+            job.update("Titres de ton historique…", force=True)
+            out["heard"] = library.fetch_heard_tracks(sp, user_id, limit=1500)
+    except Cancelled:
+        raise
+    except Exception as e:
+        logger.warning("heard tracks fetch failed: %s", e)
+
     job.update("Détails des artistes…", force=True)
     try:
         out["artists"] = library.fetch_artist_details(sp, job=job)
@@ -147,7 +158,7 @@ def collect_recent(user_id: str, sp=None) -> dict:
     out = {"plays": library.collect_plays(sp, user_id),
            "likes": library.sync_likes(sp, user_id, full=False)["new"]}
     invalidate(user_id)
-    if classify.pending_tracks(user_id, "ai", limit=1):
+    if classify.pending_tracks(user_id, "ai", limit=1) or library.heard_missing(user_id):
         from services import jobs
         out["prep_job"] = jobs.running("prep", user_id) or jobs.start("prep", user_id, run, user_id, False)
     return out

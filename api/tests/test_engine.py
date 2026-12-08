@@ -582,3 +582,17 @@ def test_free_text_keywords_negations_and_moods():
     assert k("rien que du doux", {})["calm"] is True
     assert "melancholic" in k("soirée pluvieuse", {})["moods"]
     assert k("que des tubes pour faire danser", {})["dance"] is True
+
+
+def test_duration_comes_before_the_discovery_share():
+    """5.47 : « surtout les tiens » mais trop peu de tes titres dans ce style :
+    des découvertes du même style complètent la durée (on le dit), plutôt
+    qu'une playlist raccourcie ; le style, lui, tient."""
+    cat = make_catalog([("rock", 8, 4, True), ("rock", 40, 15, False), ("pop", 60, 10, True)])
+    intent = {"contexts": ["sound1"], "discovery": 0.1, "durations": {"sound1": 60},
+              "seeds": {"sound1": {"kind": "track", "id": "rock_l0", "ids": ["rock_l0"], "label": "r"}}}
+    r = compose_day(cat, intent, merged(), seed=2)[0]
+    assert r["duration_ms"] >= 55 * 60000
+    assert all(cat["tracks"][t]["f"]["family"] == "rock" for t in r["tracks"])
+    assert sum(1 for t in r["tracks"] if not cat["tracks"][t]["liked"]) >= 5
+    assert any("découvertes complètent" in w for w in r["warnings"])
