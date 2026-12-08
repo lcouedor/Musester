@@ -10,7 +10,8 @@ thème ; découverte « mes titres » → pas de découvertes cherchées).
    quand elle manque de titres (selon « Sa scène » / « et ses voisines » /
    « le son d'abord »), puis ce que la demande réclame et que la scène n'a pas.
 3. Composer (appelant : compose_day).
-4. Vérifier (`refine`) : l'IA note le thème, les découvertes qui manquent
+4. Vérifier (`refine`) : l'IA note chaque titre contre ta demande (thème ou
+   toute autre demande écrite), les découvertes qui manquent
    sont cherchées autour du titre, les règles sont vérifiées.
 5. Nommer, puis écrire (playlist du jour ou gardée : appelant).
 
@@ -115,27 +116,43 @@ def refine(job, sp, user_id: str, params: dict, catalog: dict, intent: dict, pla
     from daily import theme
     requests = requests or {}
     seeds = intent.get("seeds") or {}
-    themed = {c: n for c, n in (intent.get("notes") or {}).items() if n.get("theme")}
-    if themed:
+    # Ta demande, vérifiée titre par titre par l'IA (5.49) : un thème
+    # (« Noël ») comme toute autre demande écrite (« mélancolique mais pas
+    # déprimant », « dessin animé remixé électro »). Les humeurs notées une
+    # fois par titre sont trop grossières pour tenir une demande fine
+    notes = intent.setdefault("notes", {})
+    judged = {}
+    for p in plans:
+        c = p["context"]
+        n = notes.get(c)
+        if n and n.get("theme"):
+            judged[c] = ("theme", n)
+        elif (requests.get(c) or "").strip():
+            judged[c] = ("ask", notes.setdefault(c, {"prefer_families": [], "avoid_families": []}))
+    if judged:
         if job:
-            job.update("Je vérifie que les titres collent au thème…", force=True)
+            job.update("Je vérifie que les titres collent à ta demande…", force=True)
         # Jusqu'à trois tours : ce qui entre au tour suivant est noté à son
         # tour (un titre n'est remplacé que par mieux)
         for _ in range(3):
             again = False
             for p in plans:
-                n = themed.get(p["context"])
-                if not n:
+                kind, n = judged.get(p["context"], (None, None))
+                if not kind:
                     continue
-                got = n.get("theme_scores") or {}
+                key = "theme_scores" if kind == "theme" else "ask_scores"
+                got = n.get(key) or {}
                 if got and not any(x not in got for x in p["tracks"]):
                     continue
                 todo = [x for x in p["tracks"] + p.get("candidates", []) + n.get("theme_ids", []) if x not in got]
-                sd_id = (seeds.get(p["context"]) or {}).get("id")
-                sc = theme.score(catalog["tracks"], todo, n["theme"], requests.get(p["context"], ""),
-                                 theme.style_of(catalog["tracks"].get(sd_id), n))
+                if kind == "theme":
+                    sd_id = (seeds.get(p["context"]) or {}).get("id")
+                    sc = theme.score(catalog["tracks"], todo, n["theme"], requests.get(p["context"], ""),
+                                     theme.style_of(catalog["tracks"].get(sd_id), n))
+                else:
+                    sc = theme.fit(catalog["tracks"], todo, requests[p["context"]])
                 if sc:
-                    n["theme_scores"] = {**got, **sc}
+                    n[key] = {**got, **sc}
                     again = True
             if not again:
                 break

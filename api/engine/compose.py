@@ -785,6 +785,8 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
             continue
         if th is not None and th.get(t["id"], 0) < th_min:
             continue
+        if ((note or {}).get("ask_scores") or {}).get(t["id"], 1) == 0:
+            continue  # contredit ta demande (5.49)
         if note and note.get("vocals") in ("vocal", "instrumental") and t.get("f") and \
                 t["f"].get("vocals") == ("instrumental" if note["vocals"] == "vocal" else "vocal"):
             continue
@@ -1023,6 +1025,10 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         # titres en plein dans le thème, les « neutres » aussi (5.37)
         hard.append(("theme", lambda t: note["theme_scores"].get(t["id"], 0) == 0))
         hard.append(("theme_strong", lambda t: note["theme_scores"].get(t["id"], 0) < 2))
+    if note.get("ask_scores"):
+        # Ta demande écrite, jugée par l'IA (5.49) : ce qui la contredit
+        # n'entre pas (un titre pas encore jugé passe)
+        hard.append(("ask", lambda t: note["ask_scores"].get(t["id"], 1) == 0))
     if note.get("popularity") == "underground":
         hard.append(("fame", lambda t: (t.get("fame") or 0) >= 78))
     elif note.get("popularity") == "known":
@@ -1036,7 +1042,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         # Le thème (« musique bretonne ») tient toujours (5.38) : une playlist
         # plus courte plutôt qu'à moitié hors sujet
         if len(ctx_fits) - len(out) >= max(floor_n, need * 0.8) or \
-                (key == "theme" and len(ctx_fits) - len(out) >= 5):
+                (key in ("theme", "ask") and len(ctx_fits) - len(out) >= 5):
             kept_hard.append(key)
             ctx_fits = {tid: f for tid, f in ctx_fits.items() if tid not in out}
         else:
@@ -1292,7 +1298,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     smode = (sd or {}).get("scene_mode")
     asked = {"vocals": "chantés" if note.get("vocals") == "vocal" else "sans paroles", "mood": "plus intenses" if (note.get("energy_shift") or 0) > 0 else
              "dansants" if note.get("dance") else "plus calmes", "fame": "à la notoriété demandée",
-             "theme": f"qui collent à « {note.get('theme')} »", "theme_strong": f"en plein dans « {note.get('theme')} »"}
+             "theme": f"qui collent à « {note.get('theme')} »", "theme_strong": f"en plein dans « {note.get('theme')} »",
+             "ask": "qui répondent à ta demande"}
     said = [k for k in kept_hard if not (k == "theme" and "theme_strong" in kept_hard)]
     if dur < target_ms * 0.9 and kept_hard:
         warnings.append(f"{got_min} min sur les {want_min} demandées : il n'y a pas plus de titres "
@@ -1527,6 +1534,10 @@ def _note_bonus(t, note) -> float:
         sc = (note.get("theme_scores") or {}).get(t["id"])
         if sc is not None:
             b += 0.8 * sc - (1.0 if sc == 0 else 0)
+    # Toute demande écrite jugée par l'IA (5.49) : « exactement ça » passe devant
+    sc = (note.get("ask_scores") or {}).get(t.get("id"))
+    if sc is not None:
+        b += 0.7 * (sc - 1) - (1.0 if sc == 0 else 0)
     return b
 
 

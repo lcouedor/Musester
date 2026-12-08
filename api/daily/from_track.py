@@ -125,6 +125,22 @@ def note_of(s: dict) -> dict:
     return clean_note(_interpret(s))
 
 
+def same_song(catalog: dict, tid: str) -> str:
+    """tid, ou l'édition de ce morceau présente dans le catalogue (5.49)."""
+    if tid in catalog["tracks"]:
+        return tid
+    from util import norm, norm_title
+    row = fetchone("SELECT name, artist_names FROM tracks WHERE id = ?", (tid,))
+    names = jloads((row or {}).get("artist_names"), []) if row else []
+    if not names:
+        return tid
+    key = (norm(names[0]), norm_title(row["name"]))
+    for x in catalog["tracks"].values():
+        if x.get("liked") and x.get("artist_names") and (norm(x["artist_names"][0]), norm_title(x["name"])) == key:
+            return x["id"]
+    return tid
+
+
 def build(job, sp, user_id: str, tid: str, settings: dict, previous=None, removed=None, rnd=None):
     """La chaîne commune (daily/pipeline.py) pour une playlist depuis un
     titre : comprendre → chercher → composer → vérifier → nommer.
@@ -152,6 +168,9 @@ def build(job, sp, user_id: str, tid: str, settings: dict, previous=None, remove
         it["rules"] = rules
         return it, c
 
+    # Une autre édition d'un titre que tu as liké (single / album, trouvée
+    # par la recherche) : le catalogue ne garde que la tienne, on part d'elle
+    tid = same_song(catalog, tid)
     # 1-2. Comprendre, chercher
     intent, ctx = make_intent(catalog)
     catalog, got = pipeline.gather(job, sp, user_id, params, catalog,

@@ -225,13 +225,32 @@ def _combine(t: int, s: int) -> int:
 _CACHE = {}
 
 
-def _score_batch(tracks: dict, todo: list, theme: str, request: str, style: str = "") -> dict:
+_FIT_SYSTEM = """On te donne une demande de playlist (une humeur, une énergie, une ambiance, un usage, un genre, ou une idée plus abstraite) et des titres candidats (avec leur sous-genre entre crochets quand il est connu). Note chaque titre de 0 à 3 : est-ce qu'il répond à la demande ?
+
+3 = exactement ce qui est demandé ; 2 = y répond bien ; 1 = neutre, ne la contredit pas ; 0 = la contredit (trop énergique ou agressif pour une demande douce, festif ou joyeux pour une demande mélancolique, déprimant pour « mélancolique mais pas déprimant », chanté quand on veut sans paroles, hors du genre ou de l'univers demandé, rien à voir avec l'idée demandée).
+
+Juge la chanson elle-même (ce que tu sais de son ambiance, de son son, de ses paroles), pas seulement l'artiste ; si tu ne connais pas le titre, juge sur l'artiste et le sous-genre. Le style du titre de départ n'est pas à juger ici, seulement la demande."""
+
+_FIT_SCHEMA = {
+    "type": "object",
+    "properties": {"scores": {"type": "array", "items": {
+        "type": "object", "properties": {"i": {"type": "integer"}, "t": {"type": "integer", "enum": [0, 1, 2, 3]}},
+        "required": ["i", "t"], "additionalProperties": False}}},
+    "required": ["scores"], "additionalProperties": False,
+}
+
+
+def _lines(tracks: dict, todo: list) -> str:
     def sub(i):
         g = (tracks[i].get("f") or {}).get("subgenre")
         return f" [{g}]" if g else ""
-    lines = "\n".join(f"{n}. {tracks[i]['name']} — {', '.join(tracks[i].get('artist_names') or [])}{sub(i)}"
-                      for n, i in enumerate(todo))
-    user = f"Thème : {theme}\nDemande complète : {request or theme}{_style_line(style)}\n\nTitres ({len(todo)}, note-les tous) :\n{lines}"
+    return "\n".join(f"{n}. {tracks[i]['name']} — {', '.join(tracks[i].get('artist_names') or [])}{sub(i)}"
+                     for n, i in enumerate(todo))
+
+
+def _score_batch(tracks: dict, todo: list, theme: str, request: str, style: str = "") -> dict:
+    user = (f"Thème : {theme}\nDemande complète : {request or theme}{_style_line(style)}\n\n"
+            f"Titres ({len(todo)}, note-les tous) :\n{_lines(tracks, todo)}")
     try:
         out = llm.structured(config.MODEL_LIGHT, _SYSTEM, user, _SCHEMA, name="theme_scores", effort="none")
     except Exception as e:
@@ -241,12 +260,32 @@ def _score_batch(tracks: dict, todo: list, theme: str, request: str, style: str 
             for x in out.get("scores") or [] if 0 <= x.get("i", -1) < len(todo)}
 
 
+def _fit_batch(tracks: dict, todo: list, theme: str, request: str, style: str = "") -> dict:
+    user = f"Demande : {request}\n\nTitres ({len(todo)}, note-les tous) :\n{_lines(tracks, todo)}"
+    try:
+        out = llm.structured(config.MODEL_LIGHT, _FIT_SYSTEM, user, _FIT_SCHEMA, name="ask_scores", effort="none")
+    except Exception as e:
+        logger.warning("request scoring failed: %s", e)
+        return {}
+    return {todo[x["i"]]: int(x["t"]) for x in out.get("scores") or [] if 0 <= x.get("i", -1) < len(todo)}
+
+
+def fit(tracks: dict, ids: list, request: str) -> dict:
+    """Toute demande écrite (5.49), pas seulement un thème : → {id: 0..3},
+    0 = la contredit. Même mécanique que score()."""
+    return _score(tracks, ids, "", request, "", _fit_batch)
+
+
 def score(tracks: dict, ids: list, theme: str, request: str = "", style: str = "") -> dict:
+    return _score(tracks, ids, theme, request, style, _score_batch)
+
+
+def _score(tracks: dict, ids: list, theme: str, request: str, style: str, _batch) -> dict:
     """→ {id: 0..3}. Par paquets de 30 en parallèle : sur une longue liste,
     l'IA en oubliait près de la moitié (5.38) ; les oubliés sont renotés une
     fois. Mémorisé par thème."""
     ids = [i for i in dict.fromkeys(ids) if i in tracks]
-    key = _key(theme) + "|" + norm(request or "")[:120] + "|" + norm(style)[:80]
+    key = _batch.__name__ + "|" + _key(theme) + "|" + norm(request or "")[:120] + "|" + norm(style)[:80]
     memo = _CACHE.setdefault(key, {})
     # Second tour en petits paquets : un paquet refusé en entier (un titre
     # paillard peut faire refuser la demande) ne perd plus que quelques titres
@@ -255,7 +294,7 @@ def score(tracks: dict, ids: list, theme: str, request: str = "", style: str = "
         if not todo:
             break
         with ThreadPoolExecutor(8) as ex:
-            for got in ex.map(lambda b: _score_batch(tracks, b, theme, request, style),
+            for got in ex.map(lambda b: _batch(tracks, b, theme, request, style),
                               [todo[k:k + size] for k in range(0, len(todo), size)]):
                 memo.update(got)
     if len(_CACHE) > 50:

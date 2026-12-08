@@ -1,0 +1,8 @@
+{
+  "_doc": "Auditeurs simulés : ils voient la playlist réelle (titres, années, genres, popularité Spotify) et réagissent. 'toi' reprend les goûts tirés de l'historique d'écoute.",
+  "personas": [
+    {"id": "toi", "who": "un auditeur de 30 ans qui écoute surtout Hans Zimmer et la musique de film, le rap français (Hugo TSR, Orelsan, Nekfeu, Scylla, Lefa), le rock et métal alternatif (Linkin Park, Bring Me The Horizon, LANDMVRKS, Muse) et l'électro mélodique (Euphonik, KIK). Exigeant sur la cohérence : un seul titre hors sujet gâche une playlist."},
+    {"id": "puriste", "who": "un passionné qui connaît chaque scène par cœur (rap alternatif, musiques bretonnes, métal, musique de film). Tu repères immédiatement un artiste qui n'appartient pas à la scène demandée."},
+    {"id": "curieux", "who": "un auditeur qui veut découvrir des artistes qu'il ne connaît pas, s'ennuie avec les tubes et les playlists prévisibles, mais refuse le hors-sujet."}
+  ]
+}

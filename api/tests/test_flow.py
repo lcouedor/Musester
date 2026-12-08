@@ -1083,3 +1083,46 @@ def test_morning_text_goes_only_to_the_playlist_it_is_about(env, monkeypatch):
     assert not rows["score1"]["from"].get("note")
     assert not ((rows["score1"]["intent"].get("notes") or {}).get(
         next(c for c, sd in rows["score1"]["intent"]["seeds"].items() if sd["id"] == "score1")) or {}).get("prefer_families")
+
+
+# ------------------------------------------------------------------ 5.49
+def test_any_written_request_is_checked_track_by_track(env, monkeypatch):
+    """« Mélancolique mais pas déprimant » n'est pas un thème : chaque titre
+    est quand même jugé contre la demande, et ce qui la contredit n'entre pas,
+    ni à la création ni en remplacement."""
+    from daily import from_track as ft, theme, edit
+    monkeypatch.setattr(ft, "Spotify", FakeSpotify)
+    monkeypatch.setattr(ft, "get_valid_token", lambda uid: "tok")
+    monkeypatch.setattr(ft, "interpret_free_text", lambda text: {"moods": ["melancholic"], "summary": text})
+    bad = {"rock1", "rock2", "rock3", "rock4"}
+    asked = []
+
+    def fit(tracks, ids, request):
+        asked.append(request)
+        return {i: (0 if i in bad else 2) for i in ids}
+    monkeypatch.setattr(theme, "fit", fit)
+    r = ft.create(FakeJob(), "u1", "rock5", {"minutes": 45, "scene": "near", "note": "mélancolique mais pas déprimant"})
+    ids = jloads(db.fetchone("SELECT track_ids FROM managed_playlists WHERE spotify_id = ?", (r["spotify_id"],))["track_ids"])
+    assert asked and asked[0] == "mélancolique mais pas déprimant"
+    assert ids[0] == "rock5" and not bad & set(ids)
+    monkeypatch.setattr(edit, "Spotify", FakeSpotify)
+    monkeypatch.setattr(edit, "get_valid_token", lambda uid: "tok")
+    out = edit.remove_from_playlist("u1", r["spotify_id"], ids[-1], "here_excluded")
+    assert out["replacement"] not in bad
+
+
+def test_starting_from_another_edition_of_a_liked_track(env, monkeypatch):
+    """La recherche rend souvent une autre édition (single, album) d'un titre
+    liké : la playlist part de ton édition au lieu d'échouer (« pas encore
+    classé »)."""
+    from daily import from_track as ft
+    monkeypatch.setattr(ft, "Spotify", FakeSpotify)
+    monkeypatch.setattr(ft, "get_valid_token", lambda uid: "tok")
+    row = db.fetchone("SELECT name, artist_ids, artist_names FROM tracks WHERE id = 'rock5'")
+    db.execute("INSERT INTO tracks (id, name, artist_ids, artist_names, duration_ms, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+               ("rock5single", row["name"], row["artist_ids"], row["artist_names"], 200000, "2026-01-01"))
+    db.execute("INSERT INTO track_ai (track_id, data, model, version, classified_at) "
+               "SELECT 'rock5single', data, model, version, classified_at FROM track_ai WHERE track_id = 'rock5'")
+    r = ft.create(FakeJob(), "u1", "rock5single", {"minutes": 45})
+    ids = jloads(db.fetchone("SELECT track_ids FROM managed_playlists WHERE spotify_id = ?", (r["spotify_id"],))["track_ids"])
+    assert ids[0] == "rock5"

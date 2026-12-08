@@ -9,3 +9,4 @@ decisions.log
 .cache*
 .pytest_cache/
 *.zip
+tools/bench/results/

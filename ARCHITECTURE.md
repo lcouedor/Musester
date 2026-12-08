@@ -169,6 +169,11 @@ Depuis 5.48 :
 - Statistiques comptées par la base (GROUP BY), plus en chargeant toutes les écoutes (160 000 avec l'historique : plus de 100 Mo et ~1 s à chaque visite) ; résultat gardé en mémoire tant qu'aucune écoute, proposition ou like n'est arrivé.
 - Mémoire (Render, 512 Mo) : un seul catalogue construit à la fois (`_BUILD_LOCK`), deux zones d'allocation au plus pour les 8 threads (`mallopt`), souvenir des titres calculé sur 5 ans au plus.
 
+Depuis 5.49 :
+- Toute demande écrite (message d'un titre, texte du matin, Refaire) est vérifiée titre par titre par l'IA (`theme.fit`, 0 à 3), comme un thème : les titres à 0 sont écartés s'il en reste au moins 5, les autres reçoivent un bonus selon leur note (`ask_scores` dans la note d'intention) ; le remplacement d'un titre ignore aussi les titres à 0.
+- Partir d'une autre édition d'un titre aimé (single, réédition, compilation) retombe sur l'édition du catalogue (`from_track.same_song`), au lieu de « titre pas encore classé ».
+- Banc d'essai `tools/bench/` : rejoue des demandes de référence (`cases.json`) avec le vrai code sur une branche Neon « bench » remise à zéro depuis la production, recherche et découverte Spotify réelles (jeton d'application, écritures de playlists simulées) ; un juge IA note la cohérence demande et scène et liste les intrus, des auditeurs simulés (`personas.json`) donnent leur avis ; durée et part de découvertes mesurées. Lancement : `tools/bench/run.sh [cas…]`, résultats dans `tools/bench/results/` (non versionné) et `history.jsonl`.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;
