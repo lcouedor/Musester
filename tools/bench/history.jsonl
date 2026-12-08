@@ -12,3 +12,6 @@
 {"version": "5.54.0", "at": "2026-12-08T20:20:06", "cases": 1, "failed": 0, "prompt": 6.0, "scene": 9.0, "duration": 0.73, "intruders": 7, "llm_usd": 0.0226, "only": ["theme-breton-cultes"]}
 {"version": "5.54.0", "at": "2026-12-08T20:24:34", "cases": 2, "failed": 0, "prompt": 6.0, "scene": 8.5, "duration": 0.73, "intruders": 11, "llm_usd": 0.0544, "only": ["theme-breton-cultes", "theme-breton"]}
 {"version": "5.54.0", "at": "2026-12-08T20:27:23", "cases": 1, "failed": 0, "prompt": 6.0, "scene": 9.0, "duration": 0.54, "intruders": 4, "llm_usd": 0.0119, "only": ["theme-breton-cultes"]}
+{"version": "5.55.0", "at": "2026-12-08T20:46:24", "cases": 2, "failed": 0, "prompt": 6.0, "scene": 9.0, "duration": 0.7, "intruders": 11, "llm_usd": 0.0303, "only": ["theme-breton-cultes-voisines", "theme-breton-cultes"]}
+{"version": "5.55.0", "at": "2026-12-08T20:51:22", "cases": 1, "failed": 0, "prompt": 6.0, "scene": 9.0, "duration": 0.54, "intruders": 4, "llm_usd": 0.0112, "only": ["theme-breton-cultes-voisines"]}
+{"version": "5.55.0", "at": "2026-12-08T20:57:20", "cases": 2, "failed": 0, "prompt": 6.0, "scene": 8.5, "duration": 0.78, "intruders": 11, "llm_usd": 0.043, "only": ["theme-breton-cultes-voisines", "theme-breton-cultes"]}

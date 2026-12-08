@@ -200,6 +200,11 @@ Depuis 5.55 :
 - « Cultes », « connus » : la popularité Spotify du titre lui-même tranche (`hits` : sous 25, il sort, tenu dès qu'il reste 5 titres ; recul progressif sous 45), là où l'IA ne connaît pas assez une scène.
 - Avertissements : ce qu'a tenu « mood » est nommé (époque, langue) au lieu de « plus calmes ».
 
+Depuis 5.56 :
+- Époque demandée : ce qu'on écoutait alors (un classique de 1976 encore très écouté dans les années 90 y répond) ; un titre que l'IA juge de l'époque (`ask_scores` ≥ 2) n'est plus écarté ni freiné par sa date de sortie.
+- Élargissement de la scène : ne compte comme utilisables que les titres que les vérifications suivantes garderont (demande, notoriété) ; sinon il n'élargissait pas et la playlist sortait courte.
+- Vérification de la demande par le modèle solide (`MODEL_DISCOVERY`) : le léger ne connaissait pas assez une scène et variait d'un passage à l'autre.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

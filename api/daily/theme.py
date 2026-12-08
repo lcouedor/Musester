@@ -231,7 +231,7 @@ _FIT_SYSTEM = """On te donne une demande de playlist (une humeur, une énergie, 
 
 Notoriété (« cultes », « classiques », « incontournables », « les tubes », « connus ») : elle porte sur la CHANSON, pas seulement sur l'artiste. 3 = un classique que tout amateur du genre reconnaît, 2 = un titre phare de l'artiste, 1 = un titre mineur d'un artiste connu, 0 = un titre obscur ou un artiste confidentiel.
 
-Époque demandée (« années 90 », « 1990 à 2010 ») : un titre sorti nettement en dehors (plus de 2 ans) la contredit (0) ; juge sur la sortie originale, pas sur une réédition.
+Époque demandée (« années 90 », « 1990 à 2010 ») : ce qu'on écoutait à cette époque. Un titre nouveau, sorti nettement après, la contredit (0) ; un classique plus ancien que l'artiste jouait encore, réenregistrait ou qui restait très écouté pendant cette période y répond (2) ; un titre ancien oublié à cette époque vaut 1.
 
 Pour un usage (travailler, se concentrer, coder, lire, dormir, fond sonore) : ce qui capte l'attention la contredit (0) — épique, triomphal, tendu, spectaculaire, thème très connu, voix en avant ; ce qui reste discret et régulier y répond (2 ou 3).
 
@@ -269,7 +269,9 @@ def _score_batch(tracks: dict, todo: list, theme: str, request: str, style: str 
 def _fit_batch(tracks: dict, todo: list, theme: str, request: str, style: str = "") -> dict:
     user = f"Demande : {request}\n\nTitres ({len(todo)}, note-les tous) :\n{_lines(tracks, todo)}"
     try:
-        out = llm.structured(config.MODEL_LIGHT, _FIT_SYSTEM, user, _FIT_SCHEMA, name="ask_scores", effort="none")
+        # Modèle solide (5.56) : le léger ne connaissait pas assez une scène
+        # (un titre d'album d'Armens noté « titre phare ») et variait d'un passage à l'autre
+        out = llm.structured(config.MODEL_DISCOVERY, _FIT_SYSTEM, user, _FIT_SCHEMA, name="ask_scores", effort="none")
     except Exception as e:
         logger.warning("request scoring failed: %s", e)
         return {}

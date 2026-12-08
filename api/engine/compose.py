@@ -241,7 +241,13 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
                 # scène de 60 titres dont 15 « plus intenses » ne suffit pas
                 # pour 2 h « plus intenses » ; les voisines qui y répondent entrent
                 nt = plan_note(intent, ctx)
-                ok = (lambda t: note_ok(tracks[t]["f"], nt, tracks[t]) and (nt.get("theme_scores") or {}).get(t, 1) > 0) \
+                # … et que les vérifications suivantes garderont (5.56) : sinon
+                # on croyait en avoir assez, et la playlist sortait courte
+                ok = (lambda t: note_ok(tracks[t]["f"], nt, tracks[t])
+                      and (nt.get("theme_scores") or {}).get(t, 1) > 0
+                      and (nt.get("ask_scores") or {}).get(t, 1) > 0
+                      and not (nt.get("popularity") == "known" and tracks[t].get("pop") is not None
+                               and tracks[t]["pop"] < 25)) \
                     if nt else (lambda t: True)
                 n_ok = sum(1 for t in inside if ok(t))
                 if n_ok < want:
@@ -611,7 +617,10 @@ def note_ok(f: dict, note: dict, t: dict = None) -> bool:
         return False
     if t is not None:
         y = _year(t)
-        if note.get("era_from") and y and not (note["era_from"] - 2 <= y <= (note.get("era_to") or 2100) + 2):
+        if note.get("era_from") and y and not (note["era_from"] - 2 <= y <= (note.get("era_to") or 2100) + 2) \
+                and (note.get("ask_scores") or {}).get(t.get("id"), 0) < 2:
+            # Sauf si l'IA l'a jugé de l'époque demandée (5.56) : un classique
+            # de 1976 encore très écouté dans les années 90 y répond
             return False
         lg = _lang(t)
         if note.get("languages") and lg and f.get("vocals") != "instrumental" and lg not in note["languages"]:
@@ -1582,7 +1591,7 @@ def _note_bonus(t, note) -> float:
     if note.get("energy_min"):
         b -= 0.8 * max(0, note["energy_min"] - e)
     # Époque et langue demandées
-    if note.get("era_from"):
+    if note.get("era_from") and (note.get("ask_scores") or {}).get(t.get("id"), 0) < 2:
         y = _year(t)
         if y:
             b -= 0.12 * max(0, note["era_from"] - y, y - (note.get("era_to") or 2100))

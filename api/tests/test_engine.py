@@ -606,3 +606,14 @@ def test_mood_clash_with_the_starting_track():
     assert mood_clash(["dark", "aggressive"], seed) == 0
     assert mood_clash(["aggressive"], {"peaceful", "dreamy"}) == 1.0
     assert mood_clash(["festive"], {"festive", "melancholic"}) == 0      # départ lui-même mêlé
+
+
+def test_an_old_classic_judged_of_the_era_is_kept():
+    """5.56 : « années 90 à 2010 » : un classique de 1976 que l'IA juge encore
+    très écouté à cette époque n'est plus écarté par sa date de sortie."""
+    from engine.compose import note_ok
+    t = {"id": "jument", "release_date": "1976-01-01"}
+    note = {"era_from": 1990, "era_to": 2010}
+    assert not note_ok({"energy": 3}, note, t)
+    assert note_ok({"energy": 3}, {**note, "ask_scores": {"jument": 3}}, t)
+    assert not note_ok({"energy": 3}, {**note, "ask_scores": {"jument": 1}}, t)
