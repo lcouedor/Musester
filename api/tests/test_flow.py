@@ -1244,3 +1244,21 @@ def test_radio_checks_any_written_request_track_by_track(env, monkeypatch):
     radio.start("u1", None, seed_track="rock1", sp=FakePlayer(), text="rock calme pour lire")
     assert asked and "lire" in asked[0]
     assert FakePlayer.queue and not set(FakePlayer.queue) & banned
+
+
+def test_morning_grouping_is_shown_and_can_be_split(client):
+    """5.52 : avant de composer, l'app montre les titres cochés qui
+    partageront une playlist ; « Séparer » leur donne chacun la leur."""
+    pick = [{"id": "rock1"}, {"id": "rock2"}, {"id": "score1"}]
+    g = client.post("/api/today/groups", json={"sounds": pick}).get_json()["data"]
+    together = [x["ids"] for x in g if len(x["ids"]) > 1]
+    assert together and set(together[0]) == {"rock1", "rock2"}
+    apart = [{**x, "apart": x["id"] in together[0]} for x in pick]
+    g = client.post("/api/today/groups", json={"sounds": apart}).get_json()["data"]
+    assert all(len(x["ids"]) == 1 for x in g) and len(g) == 3
+    from daily import generate as gen
+    from engine.data import load_catalog
+    from engine.params import merged
+    intent = gen.build_intent({"sounds": [{**x, "label": x["id"]} for x in apart]}, merged(),
+                              load_catalog("u1", merged()))
+    assert len(intent["contexts"]) == 3

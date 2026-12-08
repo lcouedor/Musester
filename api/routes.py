@@ -304,6 +304,23 @@ def today_suggestions(uid):
                       round_=int(request.args.get("round", 1) or 1)))
 
 
+@bp.route("/api/today/groups", methods=["POST"])
+@auth
+def today_groups(uid):
+    """Aperçu, avant de composer, des titres cochés qui partageront une
+    playlist (5.52) : [{ids}], dans l'ordre des titres."""
+    from engine.compose import group_sounds
+    from daily.generate import sound_answers
+    b = request.get_json(silent=True) or {}
+    sounds = sound_answers({"sounds": [{"id": str(x.get("id")), "apart": bool(x.get("apart"))}
+                                       for x in (b.get("sounds") or []) if isinstance(x, dict) and x.get("id")]})
+    if len(sounds) < 2:
+        return ok([{"ids": [x["id"]]} for x in sounds])
+    params = merged(settings_get(uid).get("engine"))
+    groups = group_sounds(cached_catalog(uid, params), sounds, params)
+    return ok([{"ids": [x["id"] for x in g]} for g in groups])
+
+
 @bp.route("/api/generate", methods=["POST"])
 @auth
 def generate(uid):

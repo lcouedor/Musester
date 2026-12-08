@@ -185,6 +185,9 @@ Depuis 5.51 :
 - Remplacement d'un titre et duels : `edit.checked_replacement`, même vérification que la playlist (la demande est gardée dans sa note, `ask`) : un remplaçant pas encore noté l'est par l'IA, rejeté s'il contredit (3 essais) ; les titres notés 2-3 passent avant les neutres.
 - Radio : toute demande écrite (pas seulement un thème) note les titres proches du départ, puis chaque titre choisi pas encore noté ; ce qui contredit est retiré.
 
+Depuis 5.52 :
+- Le matin, dès 2 titres cochés, l'écran montre ceux qui partageront une playlist (`POST /api/today/groups`, même `group_sounds` que la génération) ; « Séparer » marque ces titres `apart` : chacun aura sa playlist (« Laisser regrouper » annule).
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

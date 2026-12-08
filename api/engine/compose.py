@@ -701,12 +701,14 @@ def group_sounds(catalog, sounds, params) -> list:
 
     groups = []
     for s in sounds:
-        if s.get("solo"):  # choisi depuis un titre : toujours sa propre playlist
+        # Choisi depuis un titre, ou séparé à la main le matin (5.52) :
+        # toujours sa propre playlist
+        if s.get("solo") or s.get("apart"):
             groups.append([s])
             continue
         best, best_v = None, 1.0
         for g in groups:
-            if g[0].get("solo"):
+            if g[0].get("solo") or g[0].get("apart"):
                 continue
             v = min(score(s["id"], m["id"]) for m in g)
             if v >= best_v:

@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.51.0'
+const VERSION = '5.52.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -756,10 +756,12 @@ function renderQuestion() {
         <span class="pvw" onclick="event.stopPropagation()">${pvButton(x.id, 'btn round pv')}</span></span>
       <span class="t">${esc(x.label)}</span><span class="s">${esc((x.artists || [])[0] || '')}</span>${x.genre ? `<span class="g">${esc(x.genre)}</span>` : ''}</div>`
     body = `<div class="seed-grid">${[...extra, ...sug].map(x => card(x, sel.some(y => y.id === x.id))).join('')}</div>
+      <div id="seed-groups">${groupsHtml()}</div>
       <button class="btn block" style="margin-top:14px" onclick="moreSuggestions()">${ic('refresh')}Autres titres <span class="muted small">(garde ceux cochés)</span></button>
       <div class="search" style="margin-top:14px">${ic('search')}<input type="search" id="seed-q" placeholder="Un autre titre…" oninput="seedSearch()"></div>
       <div id="seed-res"></div>`
     setTimeout(() => loadPreviews([...extra, ...sug].map(x => x.id)), 0)
+    refreshGroups()
   } else if (q.dimension === 'avoid') {
     hint = 'Aucun = rien à éviter. Seulement pour aujourd\'hui.'
     body = `<div class="chips">${(S.questions.families || []).map(o => chip((cur || []).includes(o.value), `pick('avoid','${o.value}',true)`, o.label)).join('')}</div>`
@@ -819,6 +821,50 @@ function pickSound(x) {
   S.qDir = 0
   renderQuestion()
   window.scrollTo(0, y)
+}
+
+// Regroupement des titres cochés, montré avant de composer (5.52) : ceux
+// qui partageront une playlist, séparables d'un geste
+let _gt
+function groupsKey() { return (S.answers.sounds || []).map(x => x.id + (x.apart ? '!' : '')).join(',') }
+function refreshGroups() {
+  const key = groupsKey()
+  if ((S.answers.sounds || []).length < 2) { S.seedGroups = null; paintGroups(); return }
+  if (S.seedGroups?.key === key) return
+  clearTimeout(_gt)
+  _gt = setTimeout(async () => {
+    try {
+      const g = await api('/api/today/groups', { method: 'POST', body: { sounds: (S.answers.sounds || []).map(x => ({ id: x.id, apart: !!x.apart })) } })
+      if (groupsKey() !== key) return
+      S.seedGroups = { key, groups: g }
+      paintGroups()
+    } catch (e) { /* l'aperçu est un plus : la génération regroupe de toute façon */ }
+  }, 300)
+}
+function groupsHtml() {
+  const sel = S.answers.sounds || []
+  const g = S.seedGroups?.key === groupsKey() ? S.seedGroups.groups : null
+  if (!g || sel.length < 2) return ''
+  const name = (id) => esc(sel.find(x => x.id === id)?.label || '?')
+  const together = g.filter(x => x.ids.length > 1)
+  const apart = sel.some(x => x.apart)
+  if (!together.length && !apart) return `<p class="muted small" style="margin-top:12px">${sel.length} playlists : chaque titre aura la sienne.</p>`
+  return `<div class="card" style="margin-top:12px;padding:12px 14px">${together.map((x, i) => `<div class="row between">
+      <span class="small">Une seule playlist pour ${x.ids.map(name).join(' + ')}</span>
+      <button class="btn small" onclick="splitGroup(${i})">Séparer</button></div>`).join('')}
+    ${apart ? `<div class="row between"${together.length ? ' style="margin-top:8px"' : ''}>
+      <span class="small muted">Titres séparés à la main</span><button class="btn small" onclick="unsplitGroups()">Laisser regrouper</button></div>` : ''}</div>`
+}
+function paintGroups() { const box = $('seed-groups'); if (box) box.innerHTML = groupsHtml() }
+function splitGroup(i) {
+  const g = (S.seedGroups?.groups || []).filter(x => x.ids.length > 1)[i]
+  if (!g) return
+  for (const x of S.answers.sounds || []) if (g.ids.includes(x.id)) x.apart = true
+  refreshGroups()
+}
+function unsplitGroups() {
+  for (const x of S.answers.sounds || []) delete x.apart
+  refreshGroups()
 }
 
 let _st
