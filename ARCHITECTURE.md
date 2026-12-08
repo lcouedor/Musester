@@ -188,6 +188,10 @@ Depuis 5.51 :
 Depuis 5.52 :
 - Le matin, dès 2 titres cochés, l'écran montre ceux qui partageront une playlist (`POST /api/today/groups`, même `group_sounds` que la génération) ; « Séparer » marque ces titres `apart` : chacun aura sa playlist (« Laisser regrouper » annule).
 
+Depuis 5.53 :
+- Les playlists du jour sont composées en « sa scène et ses voisines » (`scene: "near"` sur leur titre de départ), comme depuis un titre et comme la recherche les traitait déjà ; elles l'étaient en « ouvert », reste de l'ancienne séparation des chemins (11 titres de metalcore autour d'OOMPH!). Sans index de scène, ouvert comme avant.
+- Pour finir la durée, le remplissage assoupli ne prend plus de titre tout à fait hors scène (proximité < 0,15) quand la scène est tenue ; seul le plancher de titres le permet encore.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

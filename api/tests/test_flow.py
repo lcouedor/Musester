@@ -1262,3 +1262,17 @@ def test_morning_grouping_is_shown_and_can_be_split(client):
     intent = gen.build_intent({"sounds": [{**x, "label": x["id"]} for x in apart]}, merged(),
                               load_catalog("u1", merged()))
     assert len(intent["contexts"]) == 3
+
+
+def test_daily_playlists_hold_their_scene_like_one_from_a_track(env):
+    """5.53 : avec un index de scène, une playlist du jour est composée en
+    « sa scène et ses voisines », comme depuis un titre (et comme la
+    recherche la traite), plus en « ouvert »."""
+    from engine.data import load_catalog
+    from engine.params import merged
+    from engine.scene import build_index
+    gen = env
+    cat = load_catalog("u1", merged())
+    assert "scene" not in gen.build_intent(S("rock1"), merged(), cat)["seeds"]["sound1"]
+    cat["_scene_idx"] = {**build_index(cat), "has_scenes": True}
+    assert gen.build_intent(S("rock1"), merged(), cat)["seeds"]["sound1"]["scene"] == "near"

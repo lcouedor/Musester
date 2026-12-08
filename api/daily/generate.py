@@ -56,10 +56,19 @@ def build_intent(answers: dict, params: dict, catalog: dict = None, rules: list 
         for c in contexts:
             intent["durations"][c] = max(params["min_minutes"], min(300, round(params["durations"].get(c, 60) * tf / 5) * 5))
     if sounds:
+        # (sans index de scène, rien pour juger la proximité : ouvert comme avant)
+        from engine.scene import build_index
+        sidx = build_index(catalog) if catalog else {}
+        scene_known = bool(sidx.get("has_graph") or sidx.get("has_scenes"))
         intent["seeds"] = {c: {"kind": "track", "id": g[0]["id"], "label": g[0].get("label") or "",
                                "ids": [s["id"] for s in g], "labels": [s.get("label") or "" for s in g],
                                **({"note": g[0]["note"]} if g[0].get("note") else {}),
-                               **({"solo": True} if g[0].get("solo") else {})}
+                               **({"solo": True} if g[0].get("solo") else {}),
+                               # Même réglage de scène que la recherche (pipeline.recipe) et
+                               # qu'une playlist depuis un titre (5.53) : composées en
+                               # « ouvert », les playlists du jour laissaient entrer les
+                               # scènes voisines en nombre (metalcore autour d'OOMPH!)
+                               **({"scene": "near"} if scene_known else {})}
                            for c, g in zip(contexts, groups)}
         # Message propre à une playlist : ajuste SON son seulement
         notes = {}

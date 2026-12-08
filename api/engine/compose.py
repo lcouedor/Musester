@@ -1208,7 +1208,13 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     if plan.get("scene") and (sd or {}).get("solo"):
         explore_cap = 99  # depuis un titre : découvrir la scène est le but
 
-    def fill_until(limit, relaxed=False, uncapped=False):
+    # Scène tenue (« sa scène », « et ses voisines ») : pour finir la durée,
+    # on assouplit le style, jamais jusqu'à un titre tout à fait hors scène
+    # (5.53 : de la pop chantée au bout d'une playlist de musique de film).
+    # Seul le plancher de titres le permet encore
+    hold_scene = bool(scene) and (sd or {}).get("scene_mode") in ("strict", "near")
+
+    def fill_until(limit, relaxed=False, uncapped=False, flooring=False):
         # La durée demandée est l'objectif (5.34) : plus de nombre minimal de
         # titres qui allongeait une playlist d'une heure à 1 h 20
         while dur < limit:
@@ -1224,6 +1230,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             era = sorted(years)[len(years) // 2] if len(years) >= 4 else None
             for tid, (static, fit, coh) in cands.items():
                 if tid in explain or (not relaxed and tid not in strict):
+                    continue
+                if relaxed and hold_scene and not flooring and tid not in strict and scene.get(tid, 0) < 0.15:
                     continue
                 # Jamais deux fois le même titre dans les playlists du jour,
                 # sauf pour compléter une playlist trop courte
@@ -1303,7 +1311,7 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
                 cands[tid] = (_ctx_utility(t, fit, w, vibe, ctx, rules) - 0.5, fit, cohs.get(tid, 0))
         while len(selected) < floor_n:
             n0 = len(selected)
-            fill_until(dur + 1, relaxed=True, uncapped=True)
+            fill_until(dur + 1, relaxed=True, uncapped=True, flooring=True)
             if len(selected) == n0:
                 break
 
