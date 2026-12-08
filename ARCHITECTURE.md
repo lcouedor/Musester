@@ -144,6 +144,11 @@ Depuis 5.43 :
 - Scène d'un titre (« Sa scène et ses voisines ») : pour décider s'il faut aller chercher des titres, seuls ceux de la scène même (artistes proches, proximité ≥ 0.5) comptent pleinement ; la famille large du sous-genre compte pour un quart. Avant, « alternative rap » (Eminem, NF, Kid Cudi) suffisait à déclarer la scène de Stupeflip pleine, et ses vrais proches (Odezenne, Klub des Loosers, Svinkels) n'étaient jamais cherchés.
 - Remplaçant (« Pas ici ») : même limite de scène qu'à la création (la scène, puis la scène voisine) ; avec « Sa scène » ou « et ses voisines », plutôt pas de remplaçant qu'un titre hors scène.
 
+Depuis 5.44 :
+- Historique complet (export Spotify) : lu fichier par fichier en tuples compacts (≈ 280 Mo au plus pour 8 ans et 160 000 écoutes, au lieu de plus d'1 Go qui faisait tomber le serveur pendant « Lecture des fichiers »). Plusieurs écoutes à la même seconde (hors ligne, synchronisées d'un coup) sont toutes gardées, distinguées par des millisecondes stables d'un import à l'autre. IP et pays de l'export ne sont jamais stockés.
+- Titres écoutés ≥ 3 fois en 18 mois mais inconnus de la base : récupérés par lots de 300 à chaque collecte horaire (`library.fetch_heard_tracks`), puis analysés comme les likes ; un titre que Spotify ne rend pas n'est pas redemandé.
+- Statistiques : une écoute de moins de 30 s n'est pas comptée.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

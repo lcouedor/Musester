@@ -35,11 +35,13 @@ def _meta(ids: list) -> dict:
 
 def compute(user_id: str, days: int) -> dict:
     since = _since(days)
-    plays = fetchall("SELECT track_id, played_at FROM plays WHERE user_id = ? ORDER BY played_at", (user_id,))
+    plays = fetchall("SELECT track_id, played_at, ms_played FROM plays WHERE user_id = ? ORDER BY played_at",
+                     (user_id,))
     first_play = {}
     for p in plays:
         first_play.setdefault(p["track_id"], p["played_at"])
-    in_range = [p for p in plays if p["played_at"] >= since]
+    # Une écoute de moins de 30 s (historique importé) est un passage, pas une écoute
+    in_range = [p for p in plays if p["played_at"] >= since and (p["ms_played"] is None or p["ms_played"] >= 30000)]
     oldest = plays[0]["played_at"] if plays else None
 
     # Ce que tu écoutes

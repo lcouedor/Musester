@@ -336,6 +336,9 @@ def test_import_extended_history_dedupes_api_plays(client):
          "reason_start": "trackdone", "reason_end": "trackdone", "shuffle": False, "skipped": False, "platform": "ios"},
         {"ts": "2026-11-10T08:04:00Z", "ms_played": 12000, "spotify_track_uri": "spotify:track:rock2",
          "reason_start": "trackdone", "reason_end": "fwdbtn", "shuffle": False, "skipped": True, "platform": "ios"},
+        # Écoute hors ligne synchronisée à la même seconde qu'une autre : gardée aussi
+        {"ts": "2026-11-10T08:04:00Z", "ms_played": 150000, "spotify_track_uri": "spotify:track:rock3",
+         "reason_start": "trackdone", "reason_end": "trackdone", "shuffle": False, "skipped": False, "platform": "ios"},
         {"ts": "2025-06-01T20:00:00Z", "ms_played": 180000, "spotify_track_uri": "spotify:track:score1",
          "reason_start": "clickrow", "reason_end": "endplay", "shuffle": True, "skipped": None, "platform": "osx"},
         {"ts": "2025-06-01T21:00:00Z", "ms_played": 900000, "spotify_episode_uri": "spotify:episode:pod"},
@@ -346,17 +349,44 @@ def test_import_extended_history_dedupes_api_plays(client):
         z.writestr("Spotify Extended Streaming History/Streaming_History_Video_2025.json", "[]")
     from ingest import history_import
     r = history_import.run(FakeJob(), "u1", [("my_spotify_data.zip", buf.getvalue())])
-    assert r == {"read": 3, "added": 2, "merged": 1, "tracks_fetched": 0, "from": "2025-06-01", "to": "2026-11-10"}
+    assert r == {"read": 4, "added": 3, "merged": 1, "tracks_fetched": 0, "from": "2025-06-01", "to": "2026-11-10"}
     rows = {x["track_id"]: x for x in db.fetchall("SELECT * FROM plays WHERE user_id = 'u1'")}
     assert rows["rock1"]["ms_played"] == 200000 and rows["rock1"]["platform"] == "ios"  # complétée, pas dupliquée
     assert rows["rock2"]["reason_end"] == "fwdbtn" and rows["rock2"]["source"] == "export"
+    assert rows["rock3"]["played_at"] == "2026-11-10T08:04:00.001Z"
     # Réimporter ne duplique rien
     r2 = history_import.run(FakeJob(), "u1", [("my_spotify_data.zip", buf.getvalue())])
-    assert db.fetchone("SELECT COUNT(*) AS n FROM plays WHERE user_id = 'u1'")["n"] == 3
+    assert db.fetchone("SELECT COUNT(*) AS n FROM plays WHERE user_id = 'u1'")["n"] == 4
     # Route HTTP (multipart)
     resp = client.post("/api/import/history", data={"files": (io.BytesIO(buf.getvalue()), "x.zip")},
                        content_type="multipart/form-data")
     assert resp.status_code == 200 and resp.get_json()["data"]["job_id"]
+
+
+def test_heard_tracks_from_imported_history_are_fetched_once(client):
+    from datetime import datetime, timedelta, timezone
+    from ingest.library import fetch_heard_tracks
+    now = datetime.now(timezone.utc)
+    rows = []
+    for k, (tid, n) in enumerate((("old1", 4), ("gone1", 3), ("once1", 2))):
+        for i in range(n):
+            at = (now - timedelta(days=10 + k, hours=i)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            rows.append(("u1", at, tid, 200000, "export"))
+    db.executemany("INSERT INTO plays (user_id, played_at, track_id, ms_played, source) VALUES (?, ?, ?, ?, ?)", rows)
+    asked = []
+
+    class Sp:
+        def tracks(self, ids):
+            asked.append(list(ids))
+            # old1 servi sous une autre édition ; gone1 introuvable
+            return [{"id": "old1b", "name": "Vieux titre", "artists": [{"id": "a9", "name": "Artiste"}],
+                     "album": {"id": "al9", "name": "Album"}, "duration_ms": 200000,
+                     "linked_from": {"id": "old1"}}]
+    assert fetch_heard_tracks(Sp(), "u1") == 1
+    assert asked == [["old1", "gone1"]]  # écoutés ≥ 3 fois seulement, le plus écouté d'abord
+    assert db.fetchone("SELECT name FROM tracks WHERE id = 'old1'")["name"] == "Vieux titre"
+    # Rien n'est redemandé, pas même le titre introuvable
+    assert fetch_heard_tracks(Sp(), "u1") == 0 and len(asked) == 1
 
 
 def test_new_answers_shape_the_day(env):

@@ -186,6 +186,12 @@ def collect_all():
                 logger.warning("gone check failed for %s: %s", uid, e)
             res[uid] = {"plays": library.collect_plays(sp, uid),
                         "likes": library.sync_likes(sp, uid, full=False)["new"]}
+            # Titres écoutés souvent mais inconnus (historique importé) → base,
+            # puis analysés comme les likes par la préparation lancée plus bas
+            try:
+                res[uid]["heard"] = library.fetch_heard_tracks(sp, uid)
+            except Exception as e:
+                logger.warning("heard tracks fetch failed for %s: %s", uid, e)
             # Des likes pas encore analysés : on lance l'analyse tout de suite
             # (reprenable), pour que l'app soit prête à l'ouverture.
             # Titres trouvés la nuit de proche en proche → pool (5.18)
