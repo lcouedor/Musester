@@ -195,8 +195,13 @@ def build(job, sp, user_id: str, tid: str, settings: dict, previous=None, remove
     # 3-4. Composer, vérifier (thème, découvertes, règles)
     pipeline.prepare_themes(user_id, intent, catalog)
     plans = compose()
+    # Le réglage de voix accompagne ton message quand l'IA le vérifie (5.50) :
+    # une voix discrète (Lisa Gerrard) n'est pas toujours notée « chantée »
+    ask = s["note"]
+    if ask and s.get("vocals") in ("instrumental", "vocal"):
+        ask += " ; " + ("sans paroles (instrumental)" if s["vocals"] == "instrumental" else "chanté")
     plans, catalog, checks = pipeline.refine(job, sp, user_id, params, catalog, intent, plans, compose,
-                                             {ctx: s["note"]}, rules)
+                                             {ctx: ask}, rules)
     plan = next((p for p in plans if p["context"] == ctx), None)
     if not plan or not plan["tracks"]:
         raise ValueError("Pas assez de titres autour de celui-ci pour l'instant")

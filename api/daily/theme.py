@@ -229,6 +229,8 @@ _FIT_SYSTEM = """On te donne une demande de playlist (une humeur, une énergie, 
 
 3 = exactement ce qui est demandé ; 2 = y répond bien ; 1 = neutre, ne la contredit pas ; 0 = la contredit (trop énergique ou agressif pour une demande douce, festif ou joyeux pour une demande mélancolique, déprimant pour « mélancolique mais pas déprimant », chanté quand on veut sans paroles, hors du genre ou de l'univers demandé, rien à voir avec l'idée demandée).
 
+Pour un usage (travailler, se concentrer, coder, lire, dormir, fond sonore) : ce qui capte l'attention la contredit (0) — épique, triomphal, tendu, spectaculaire, thème très connu, voix en avant ; ce qui reste discret et régulier y répond (2 ou 3).
+
 Juge la chanson elle-même (ce que tu sais de son ambiance, de son son, de ses paroles), pas seulement l'artiste ; si tu ne connais pas le titre, juge sur l'artiste et le sous-genre. Le style du titre de départ n'est pas à juger ici, seulement la demande."""
 
 _FIT_SCHEMA = {

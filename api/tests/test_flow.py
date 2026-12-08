@@ -1126,3 +1126,42 @@ def test_starting_from_another_edition_of_a_liked_track(env, monkeypatch):
     r = ft.create(FakeJob(), "u1", "rock5single", {"minutes": 45})
     ids = jloads(db.fetchone("SELECT track_ids FROM managed_playlists WHERE spotify_id = ?", (r["spotify_id"],))["track_ids"])
     assert ids[0] == "rock5"
+
+
+def test_screens_get_the_last_catalog_while_it_is_rebuilt(env, monkeypatch):
+    """5.50 : passé 10 min, ou après une collecte, l'écran reçoit la copie
+    connue tout de suite et le catalogue est relu en arrière-plan."""
+    import threading
+    import time as _t
+    from engine import data
+    built = []
+    release = threading.Event()
+
+    def fake_load(uid, params, with_meta=False):
+        if built:
+            release.wait(5)
+        built.append(1)
+        return {"n": len(built)}
+    monkeypatch.setattr(data, "load_catalog", fake_load)
+    monkeypatch.setattr(data, "_CACHE", {})
+    assert data.cached_catalog("u1", {})["n"] == 1
+    monkeypatch.delenv("MUSESTER_TESTING")
+    data.invalidate("u1")
+    t0 = _t.monotonic()
+    assert data.cached_catalog("u1", {})["n"] == 1       # copie connue, sans attendre
+    assert _t.monotonic() - t0 < 1
+    release.set()
+    for _ in range(50):
+        if data._CACHE["u1"][2]["n"] == 2:
+            break
+        _t.sleep(0.05)
+    assert data.cached_catalog("u1", {})["n"] == 2        # la nouvelle copie a pris le relais
+
+
+def test_ai_tokens_are_counted_per_day_and_kind(env):
+    from services import llm
+    llm._record("songs", "gpt-6.1-terra", 1000, 400, 500)
+    llm._record("songs", "gpt-6.1-terra", 1000, 0, 500)
+    row = db.fetchone("SELECT calls, input, cached, output FROM llm_usage WHERE name = 'songs'")
+    assert (row["calls"], row["input"], row["cached"], row["output"]) == (2, 2000, 400, 1000)
+    assert abs(llm.cost("gpt-6.1-terra", 2000, 400, 1000) - (1600 * 1 + 400 * 0.05 + 1000 * 5) / 1e6) < 1e-12

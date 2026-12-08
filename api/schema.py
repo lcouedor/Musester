@@ -344,6 +344,17 @@ TABLES = [
         reviewed_at TEXT NOT NULL,
         PRIMARY KEY (user_id, track_id)
     )""",
+    # Jetons consommés par l'IA, par jour, type d'appel et modèle (5.50)
+    """CREATE TABLE IF NOT EXISTS llm_usage (
+        day     TEXT NOT NULL,
+        name    TEXT NOT NULL,
+        model   TEXT NOT NULL,
+        calls   INTEGER NOT NULL DEFAULT 0,
+        input   INTEGER NOT NULL DEFAULT 0,
+        cached  INTEGER NOT NULL DEFAULT 0,
+        output  INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (day, name, model)
+    )""",
 ]
 
 INDEXES = [

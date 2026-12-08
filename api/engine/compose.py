@@ -545,6 +545,28 @@ def scene_fits(catalog, sd, sfit, pool):
     return sc, sfit
 
 
+# Humeurs qui se contredisent : un titre qui porte l'une, sans rien de
+# l'autre côté, détonne à côté d'un titre de départ qui porte l'autre
+MOOD_SIDES = [
+    ({"introspective", "melancholic", "dark", "tense", "mysterious"}, {"playful", "festive"}),
+    ({"peaceful", "dreamy", "romantic", "warm"}, {"aggressive", "tense"}),
+    ({"melancholic", "introspective"}, {"euphoric", "triumphant"}),
+]
+
+
+def mood_clash(moods, seed_moods) -> float:
+    """0 (rien ne détonne) à 1, entre les humeurs d'un titre et celles du titre de départ."""
+    if not moods or not seed_moods:
+        return 0.0
+    m, worst = set(moods), 0.0
+    for a, b in MOOD_SIDES:
+        for mine, other in ((a, b), (b, a)):
+            if seed_moods & mine and not seed_moods & other and m & other and not m & mine:
+                # Une humeur neutre à côté (« groovy ») n'excuse rien
+                worst = max(worst, 0.6 + 0.4 * len(m & other) / len(m))
+    return round(worst, 3)
+
+
 def measurable(note) -> bool:
     """La demande dit-elle quelque chose qui se mesure sur un titre ?"""
     return bool(note) and bool(note.get("energy_shift") or note.get("calm") or note.get("dance")
@@ -1029,10 +1051,19 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         # Ta demande écrite, jugée par l'IA (5.49) : ce qui la contredit
         # n'entre pas (un titre pas encore jugé passe)
         hard.append(("ask", lambda t: note["ask_scores"].get(t["id"], 1) == 0))
+        # S'il y a de quoi faire la durée avec des titres qui y répondent
+        # vraiment, les « neutres » sortent aussi (5.50, comme un thème) :
+        # « pour coder concentré » ne garde pas une ouverture épique
+        hard.append(("ask_strong", lambda t: note["ask_scores"].get(t["id"], 1) < 2))
     if note.get("popularity") == "underground":
         hard.append(("fame", lambda t: (t.get("fame") or 0) >= 78))
     elif note.get("popularity") == "known":
         hard.append(("fame", lambda t: t.get("fame") is not None and t["fame"] < 35))
+    # Humeur du titre de départ (5.50) : sans demande d'humeur, un rap
+    # introspectif ne se mêle pas de rap potache ni un titre paisible de
+    # titres agressifs. Une humeur demandée l'emporte
+    seed_moods = set() if note.get("moods") or measurable(note) else \
+        {m for x in seed_ids if x in tracks for m in (tracks[x].get("f") or {}).get("moods") or []}
     dropped, kept_hard = {}, []
     # Tenu seulement s'il reste de quoi faire l'essentiel de la durée (5.35 :
     # avec 8 titres suffisants, 90 min « plus calmes » donnaient 39 min)
@@ -1066,6 +1097,8 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
             static -= 0.25
         if scene:
             static += scene_term(scene.get(tid, 0), plan.get("scene_w", 1.0))
+        if seed_moods and tid not in seed_ids:
+            static -= w.get("mood_clash", 1.4) * mood_clash(t["f"].get("moods") or [], seed_moods)
         if plan.get("duels"):
             static += duel_term(t, plan["duels"])
         if sd and not (note.get("energy_shift") or note.get("calm") or note.get("dance")):
@@ -1299,8 +1332,9 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
     asked = {"vocals": "chantés" if note.get("vocals") == "vocal" else "sans paroles", "mood": "plus intenses" if (note.get("energy_shift") or 0) > 0 else
              "dansants" if note.get("dance") else "plus calmes", "fame": "à la notoriété demandée",
              "theme": f"qui collent à « {note.get('theme')} »", "theme_strong": f"en plein dans « {note.get('theme')} »",
-             "ask": "qui répondent à ta demande"}
-    said = [k for k in kept_hard if not (k == "theme" and "theme_strong" in kept_hard)]
+             "ask": "qui répondent à ta demande", "ask_strong": "qui répondent vraiment à ta demande"}
+    said = [k for k in kept_hard if not (k == "theme" and "theme_strong" in kept_hard)
+            and not (k == "ask" and "ask_strong" in kept_hard)]
     if dur < target_ms * 0.9 and kept_hard:
         warnings.append(f"{got_min} min sur les {want_min} demandées : il n'y a pas plus de titres "
                         f"{' et '.join(asked[k] for k in said)} ici. Plus courte plutôt que de mettre des "

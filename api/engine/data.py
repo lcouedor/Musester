@@ -3,7 +3,9 @@ du moteur qui fait de l'IO). Toutes les données Spotify / IA / humaines sont
 ici fusionnées en un dict par morceau ; la classification humaine prime sur
 l'IA, sans jamais l'écraser en base.
 """
+import logging
 import math
+import os
 import threading
 import time
 from datetime import datetime, timezone
@@ -13,6 +15,8 @@ from engine.waves import detect
 from engine import signals as SIG
 from engine import audio as AU
 from util import jloads, days_since, norm, norm_title
+
+logger = logging.getLogger(__name__)
 
 TERM_W = {"short_term": 1.0, "medium_term": 0.6, "long_term": 0.3}
 # « Familier non liké » : au moins 3 écoutes sur les 18 derniers mois. Une
@@ -293,23 +297,63 @@ def _load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
 # directement en base ce qui peut changer à la main (classement, statuts,
 # fiche vérifiée). Invalidé après chaque préparation (nouveaux likes).
 _CACHE, _CACHE_LOCK, _CACHE_TTL = {}, threading.Lock(), 600
+# Au-delà de 10 min, ou après une collecte qui a apporté du neuf, la copie
+# est servie telle quelle et reconstruite en arrière-plan (5.50) : les écrans
+# ne patientent plus 3 à 5 s le temps de tout relire. Au-delà de 6 h, ou
+# pendant les tests, on attend la reconstruction comme avant.
+_STALE_MAX = 6 * 3600
+_REFRESHING = set()
 
 
 def cached_catalog(user_id: str, params: dict) -> dict:
     key = (user_id, repr(sorted(params.items())))
     with _CACHE_LOCK:
         hit = _CACHE.get(user_id)
-        if hit and hit[0] == key and time.monotonic() - hit[1] < _CACHE_TTL:
+    if hit and hit[0] == key:
+        age = time.monotonic() - hit[1]
+        if age < _CACHE_TTL and not hit[3]:
             return hit[2]
+        if age < _STALE_MAX and not os.getenv("MUSESTER_TESTING"):
+            _refresh_later(user_id, params)
+            return hit[2]
+    return _rebuild(user_id, params)
+
+
+def _rebuild(user_id: str, params: dict) -> dict:
+    key = (user_id, repr(sorted(params.items())))
     cat = load_catalog(user_id, params, with_meta=True)
     with _CACHE_LOCK:
-        _CACHE[user_id] = (key, time.monotonic(), cat)
+        _CACHE[user_id] = (key, time.monotonic(), cat, False, params)
     return cat
 
 
-def invalidate(user_id: str):
+def _refresh_later(user_id: str, params: dict):
     with _CACHE_LOCK:
-        _CACHE.pop(user_id, None)
+        if user_id in _REFRESHING:
+            return
+        _REFRESHING.add(user_id)
+
+    def go():
+        try:
+            _rebuild(user_id, params)
+        except Exception as e:
+            logger.warning("catalog refresh failed: %s", e)
+        finally:
+            with _CACHE_LOCK:
+                _REFRESHING.discard(user_id)
+    threading.Thread(target=go, daemon=True, name="catalog-refresh").start()
+
+
+def invalidate(user_id: str):
+    """Données changées : en test la copie est jetée ; sinon elle est marquée
+    périmée et reconstruite tout de suite en arrière-plan si l'app s'en sert."""
+    with _CACHE_LOCK:
+        hit = _CACHE.get(user_id)
+        if not hit or os.getenv("MUSESTER_TESTING"):
+            _CACHE.pop(user_id, None)
+            return
+        _CACHE[user_id] = (hit[0], hit[1], hit[2], True, hit[4])
+    _refresh_later(user_id, hit[4])
 
 
 def refresh_track(catalog: dict, user_id: str, tid: str, params: dict):

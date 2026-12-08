@@ -596,3 +596,13 @@ def test_duration_comes_before_the_discovery_share():
     assert all(cat["tracks"][t]["f"]["family"] == "rock" for t in r["tracks"])
     assert sum(1 for t in r["tracks"] if not cat["tracks"][t]["liked"]) >= 5
     assert any("découvertes complètent" in w for w in r["warnings"])
+
+
+def test_mood_clash_with_the_starting_track():
+    from engine.compose import mood_clash
+    seed = {"introspective", "dark", "tense"}
+    assert mood_clash(["playful", "groovy"], seed) >= 0.8    # rap potache après un rap sombre
+    assert mood_clash(["playful", "introspective"], seed) == 0           # un pied de chaque côté : passe
+    assert mood_clash(["dark", "aggressive"], seed) == 0
+    assert mood_clash(["aggressive"], {"peaceful", "dreamy"}) == 1.0
+    assert mood_clash(["festive"], {"festive", "melancholic"}) == 0      # départ lui-même mêlé

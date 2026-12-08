@@ -206,7 +206,7 @@ def judge(case, pl, personas):
     head = (f"Titre de départ : {', '.join(jloads(seed.get('artist_names'), []) or ['?'])} — {seed.get('name')}\n"
             f"Message écrit : {asked}\n"
             + ("(Le texte du matin valait pour la journée ; l'application devait décider à quelle(s) playlist(s) "
-               f"il se rapporte : ce message est celui retenu pour cette playlist.)\n" if pl.get("day_text") else "")
+               "il se rapporte : ce message est celui retenu pour cette playlist.)\n" if pl.get("day_text") else "")
             + f"Réglage de scène : {SCENE_FR.get(pl.get('scene'), pl.get('scene'))}\n"
             + (f"Voix : {pl['vocals']}\n" if pl.get("vocals") not in (None, "any") else "")
             + (f"Notoriété : {pl['popularity']}\n" if pl.get("popularity") not in (None, "any") else "")
@@ -237,6 +237,22 @@ def measures(pl):
     return m
 
 
+def _spent(before):
+    """Jetons et dollars dépensés par l'application depuis `before` (le juge n'est pas compté)."""
+    out = {"calls": 0, "usd": 0.0, "by": {}}
+    for (name, model), v in llm.by_name.items():
+        b = before.get((name, model)) or {"calls": 0, "input": 0, "cached": 0, "output": 0}
+        d = {k: v[k] - b[k] for k in v}
+        if not d["calls"]:
+            continue
+        usd = llm.cost(model, d["input"], d["cached"], d["output"])
+        out["calls"] += d["calls"]
+        out["usd"] += usd
+        out["by"][f"{name}/{model}"] = {**d, "usd": round(usd, 5)}
+    out["usd"] = round(out["usd"], 5)
+    return out
+
+
 # ------------------------------------------------------------ passage
 def main():
     ap = argparse.ArgumentParser()
@@ -253,12 +269,15 @@ def main():
     for case in cases:
         print(f"== {case['id']}", flush=True)
         t0 = time.time()
+        before = {k: dict(v) for k, v in llm.by_name.items()}
         try:
             pls = run_track(sp, case) if case["kind"] == "track" else run_day(sp, case)
         except Exception as e:
             print(f"   ÉCHEC : {e}", flush=True)
             results.append({"case": case["id"], "error": str(e)[:300]})
             continue
+        spent = _spent(before)
+        print(f"   coût IA de la création : {spent['usd']:.4f} $ ({spent['calls']} appels)", flush=True)
         for pl in pls:
             j, views = judge(case, pl, personas)
             m = measures(pl)
@@ -268,6 +287,7 @@ def main():
                        {"track": names[i["n"]] if 0 <= i["n"] < len(names) else i["n"], "why": i["why"]}
                        for i in j["intruders"]],
                    "comment": j["comment"], "warnings": pl.get("warnings"), "personas": views,
+                   "llm": spent if pl is pls[0] else None,
                    "seconds": round(time.time() - t0)}
             results.append(res)
             print(f"   {pl.get('label')} : demande {j['prompt']}/10, scène {j['scene']}/10, "
@@ -287,6 +307,7 @@ def main():
                "scene": round(sum(r["scene"] for r in ok) / max(1, len(ok)), 2),
                "duration": round(sum(min(1.0, r.get("duration_ratio", 1.0)) for r in ok) / max(1, len(ok)), 2),
                "intruders": sum(len(r["intruders"]) for r in ok),
+               "llm_usd": round(sum((r.get("llm") or {}).get("usd", 0) for r in ok), 4),
                "only": args.only or None}
     os.makedirs(os.path.join(HERE, "results"), exist_ok=True)
     with open(os.path.join(HERE, "results", f"{VERSION}-{summary['at'].replace(':', '')}.json"), "w") as f:

@@ -1,6 +1,8 @@
 import hmac
 import logging
+import os
 import secrets
+import threading
 import time
 from functools import wraps
 from urllib.parse import quote
@@ -246,13 +248,39 @@ def job_cancel(uid, job_id):
     return ok({"cancelled": True})
 
 
+_BG, _BG_LOCK = {}, threading.Lock()
+
+
+def _in_background(key: str, fn, every: float = 30):
+    """Lance fn() dans un fil à part, au plus une fois toutes les `every`
+    secondes et jamais deux à la fois : l'écran n'attend pas (5.50)."""
+    now = time.monotonic()
+    with _BG_LOCK:
+        last, running = _BG.get(key, (0, False))
+        if running or now - last < every:
+            return
+        _BG[key] = (now, True)
+
+    def go():
+        try:
+            fn()
+        except Exception as e:
+            logging.getLogger("app").warning("%s: %s", key, e)
+        finally:
+            with _BG_LOCK:
+                _BG[key] = (_BG[key][0], False)
+    if os.getenv("MUSESTER_TESTING"):
+        go()
+    else:
+        threading.Thread(target=go, daemon=True, name=key).start()
+
+
 def _check_gone(uid):
-    """Playlists supprimées depuis Spotify : retirées de l'app (5.29)."""
+    """Playlists supprimées depuis Spotify : retirées de l'app (5.29). En
+    arrière-plan (5.50) : l'appel à Spotify retardait l'affichage ; une
+    playlist supprimée disparaît au rafraîchissement suivant."""
     from daily import gone
-    try:
-        gone.check(uid)
-    except Exception as e:
-        logging.getLogger("app").warning("gone check: %s", e)
+    _in_background(f"gone:{uid}", lambda: gone.check(uid), every=0)
 
 
 # ----------------------------------------------------------------- daily
@@ -756,10 +784,9 @@ def list_priorities(uid):
 @bp.route("/api/discovery")
 @auth
 def discovery_pool(uid):
-    try:
-        disc_mod.dedupe(uid)
-    except Exception as e:
-        logger.warning("dedupe failed: %s", e)
+    # Doublons d'éditions : recalculer ta mémoire d'écoute prend ~1 s, fait
+    # en arrière-plan au plus toutes les 10 min (et à chaque collecte)
+    _in_background(f"dedupe:{uid}", lambda: disc_mod.dedupe(uid), every=600)
     recent = fetchall("""SELECT p.track_id, p.day, m.name AS playlist,
                          CASE WHEN EXISTS (SELECT 1 FROM plays x WHERE x.user_id = p.user_id AND x.track_id = p.track_id
                               AND x.played_at >= p.proposed_at) THEN 1 ELSE 0 END AS heard,

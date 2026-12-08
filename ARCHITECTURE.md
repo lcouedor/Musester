@@ -174,6 +174,12 @@ Depuis 5.49 :
 - Partir d'une autre édition d'un titre aimé (single, réédition, compilation) retombe sur l'édition du catalogue (`from_track.same_song`), au lieu de « titre pas encore classé ».
 - Banc d'essai `tools/bench/` : rejoue des demandes de référence (`cases.json`) avec le vrai code sur une branche Neon « bench » remise à zéro depuis la production, recherche et découverte Spotify réelles (jeton d'application, écritures de playlists simulées) ; un juge IA note la cohérence demande et scène et liste les intrus, des auditeurs simulés (`personas.json`) donnent leur avis ; durée et part de découvertes mesurées. Lancement : `tools/bench/run.sh [cas…]`, résultats dans `tools/bench/results/` (non versionné) et `history.jsonl`.
 
+Depuis 5.50 :
+- Demande écrite : s'il y a de quoi faire la durée avec des titres notés 2 ou 3 par l'IA, les « neutres » (1) sortent aussi (`ask_strong`, comme `theme_strong`). Consigne de l'IA durcie pour les usages (concentration, sommeil…) : ce qui capte l'attention la contredit. Le réglage de voix accompagne le message vérifié.
+- Humeur du titre de départ (`mood_clash`) : sans humeur demandée, un titre dont les humeurs contredisent celles du départ (ludique/festif face à introspectif/sombre, agressif face à paisible…) recule.
+- Écrans : le catalogue périmé (plus de 10 min, ou après une collecte) est servi tout de suite et reconstruit en arrière-plan ; vérification des playlists supprimées (appel Spotify) et nettoyage des doublons de découvertes faits en arrière-plan.
+- Coût IA : jetons enregistrés par jour, type d'appel et modèle (`llm_usage`), prix dans `services/llm.py` (`PRICES`) ; le banc affiche le coût de chaque création.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

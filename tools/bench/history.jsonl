@@ -1,3 +1,6 @@
 {"version": "5.48.0", "at": "2026-12-08T17:51:52", "cases": 1, "failed": 0, "prompt": 7.0, "scene": 8.0, "duration": 1.0, "intruders": 2, "only": ["genre-film"]}
 {"version": "5.48.0", "at": "2026-12-08T18:09:56", "cases": 10, "failed": 1, "prompt": 5.55, "scene": 7.64, "duration": 1.0, "intruders": 42, "only": null}
 {"version": "5.49.0", "at": "2026-12-08T18:28:28", "cases": 10, "failed": 0, "prompt": 6.58, "scene": 7.92, "duration": 0.98, "intruders": 54, "only": null}
+{"version": "5.49.0", "at": "2026-12-08T18:53:57", "cases": 10, "failed": 0, "prompt": 6.42, "scene": 7.58, "duration": 0.99, "intruders": 60, "llm_usd": 0.4288, "only": null}
+{"version": "5.49.0", "at": "2026-12-08T18:59:52", "cases": 4, "failed": 0, "prompt": 6.75, "scene": 7.75, "duration": 0.94, "intruders": 12, "llm_usd": 0.0181, "only": ["instrumental-focus", "underground-rapfr", "genre-film", "scene-stupeflip"]}
+{"version": "5.49.0", "at": "2026-12-08T19:01:07", "cases": 2, "failed": 0, "prompt": 6.5, "scene": 7.5, "duration": 1.0, "intruders": 7, "llm_usd": 0.0015, "only": ["underground-rapfr", "scene-stupeflip"]}
