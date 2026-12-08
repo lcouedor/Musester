@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.44.0'
+const VERSION = '5.45.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -1136,8 +1136,6 @@ function historyLine(t) {
   if (L.loops) extra.push(`Écouté ${L.loops} fois d'affilée.`)
   if (L.musester) extra.push(`${L.musester} écoute${L.musester > 1 ? 's' : ''} depuis une playlist Musester.`)
   if (L.skips_21d) extra.push(`Passé ${L.skips_21d} fois ces 3 dernières semaines.`)
-  if (L.mostly?.length) extra.push(`Tu l'écoutes surtout ${esc(L.mostly.join(', '))}.`)
-  if (L.skipped_when?.length) extra.push(`Tu le passes surtout ${esc(L.skipped_when.join(' et '))} : je l'évite seulement dans ces moments-là.`)
   if (L.tired) extra.push('Je le mets un peu de côté pour ne pas te lasser : il reviendra tout seul.')
   return parts.concat(extra).join(' ')
 }

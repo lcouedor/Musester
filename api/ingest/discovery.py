@@ -26,6 +26,7 @@ from db import fetchall, executemany, execute
 from ingest.library import store_tracks
 from services import deezer, llm
 from services.spotify import Spotify, SpotifyError
+from engine.familiar import remembered, scores as fam_scores, REMEMBERED
 from util import jloads, now_iso, norm, norm_title, state_get, state_set, days_since
 
 logger = logging.getLogger(__name__)
@@ -406,13 +407,23 @@ def _ai_similar(sp, sample, pool, known_names, cap) -> int:
     return n
 
 
+def _tracks_by_ids(ids) -> list:
+    ids, out = list(ids), []
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        out += fetchall(f"SELECT id, name, artist_names FROM tracks WHERE id IN ({','.join('?' * len(chunk))})", chunk)
+    return out
+
+
 def dedupe(user_id: str) -> int:
     """Retire du pool les découvertes qui sont une autre édition d'un titre
     déjà liké (même artiste principal + même titre sans suffixe de version)."""
     keys = {}
+    # Likes et titres dont tu te souviens (une écoute oubliée ne compte pas, 5.45)
+    mem = {t for t, d in fam_scores(user_id).items() if d["fam"] >= REMEMBERED}
     for r in fetchall("""SELECT t.id, t.name, t.artist_names FROM tracks t WHERE t.id IN (
-                           SELECT track_id FROM library WHERE user_id = ? AND removed_at IS NULL
-                           UNION SELECT track_id FROM plays WHERE user_id = ?)""", (user_id, user_id)):
+                           SELECT track_id FROM library WHERE user_id = ? AND removed_at IS NULL)""", (user_id,)) + \
+            _tracks_by_ids(mem):
         names = jloads(r["artist_names"], [])
         if names:
             keys.setdefault((norm(names[0]), norm_title(r["name"])), set()).add(r["id"])
@@ -440,15 +451,11 @@ def dedupe(user_id: str) -> int:
             dup.append(r["track_id"])
     executemany("UPDATE discovery SET status = 'duplicate', status_at = ? WHERE user_id = ? AND track_id = ?",
                 [(now_iso(), user_id, t) for t in dup])
-    # Déjà écouté souvent sans like (≥ 3 fois en 18 mois) : pas une découverte.
-    # Le titre reste proposable, comme « déjà écouté » (cf. engine/data.py).
-    from engine.data import HEARD_DAYS, HEARD_MIN_PLAYS
-    from datetime import datetime, timezone, timedelta
-    since = (datetime.now(timezone.utc) - timedelta(days=HEARD_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    fam = [r["track_id"] for r in fetchall("""SELECT d.track_id FROM discovery d JOIN plays p
-                 ON p.user_id = d.user_id AND p.track_id = d.track_id AND p.played_at >= ?
-                 WHERE d.user_id = ? AND d.status IN ('active', 'resting')
-                 GROUP BY d.track_id HAVING COUNT(*) >= ?""", (since, user_id, HEARD_MIN_PLAYS))]
+    # Un titre dont tu te souviens (écouté souvent, récemment) n'est pas une
+    # découverte. Il reste proposable, comme « déjà écouté » (cf. engine/data.py)
+    pool_ids = [r["track_id"] for r in fetchall(
+        "SELECT track_id FROM discovery WHERE user_id = ? AND status IN ('active', 'resting')", (user_id,))]
+    fam = sorted(remembered(user_id, pool_ids))
     executemany("UPDATE discovery SET status = 'familiar', status_at = ? WHERE user_id = ? AND track_id = ?",
                 [(now_iso(), user_id, t) for t in fam])
     return len(dup) + len(fam)
@@ -492,8 +499,8 @@ def neighbours(sp: Spotify, user_id: str, anchor: dict, avoid_ids=(), avoid_arti
     if not ids:
         return []
     ph = ",".join("?" * len(ids))
-    seen = {r["track_id"] for r in fetchall(
-        f"SELECT DISTINCT track_id FROM plays WHERE user_id = ? AND track_id IN ({ph})", [user_id] + ids)}
+    # Écouté il y a longtemps et oublié : peut revenir, en redécouverte (5.45)
+    seen = remembered(user_id, ids)
     seen |= {r["track_id"] for r in fetchall(
         f"SELECT track_id FROM library WHERE user_id = ? AND track_id IN ({ph})", [user_id] + ids)}
     lib_keys = _Pool(user_id).keys
@@ -610,8 +617,7 @@ def resolve_crawl(sp: Spotify, user_id: str, limit: int = 40) -> dict:
     played = set()
     if ids:
         ph = ",".join("?" * len(ids))
-        played = {r["track_id"] for r in fetchall(
-            f"SELECT DISTINCT track_id FROM plays WHERE user_id = ? AND track_id IN ({ph})", [user_id] + ids)}
+        played = remembered(user_id, ids)
     now, added, upd = now_iso(), 0, []
     for r, st in found:
         if st and st["id"] not in played and pool.add(st, "crawl", f"Proche de {r['anchor']}"[:80], r["anchor"], 0.62):

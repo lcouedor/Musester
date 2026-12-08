@@ -294,11 +294,9 @@ def widen(sp, user_id: str, catalog, seed_tid: str, n: int, popularity: str = "a
         with ThreadPoolExecutor(6) as ex:
             found = list(ex.map(lambda a: (a, _artist_tracks(sp, a["name"], a["titles"], per)), artists))
         ids = [st["id"] for _, sts in found for st in sts]
-        played = set()
-        if ids:
-            ph = ",".join("?" * len(ids))
-            played = {r["track_id"] for r in fetchall(
-                f"SELECT DISTINCT track_id FROM plays WHERE user_id = ? AND track_id IN ({ph})", [user_id] + ids)}
+        # Écouté il y a longtemps et oublié : peut revenir, en redécouverte (5.45)
+        from engine.familiar import remembered
+        played = remembered(user_id, ids) if ids else set()
         seed_name = ((catalog["tracks"].get(seed_tid) or {}).get("artist_names") or ["ce titre"])[0]
         # Un titre par artiste d'abord, puis les suivants : plus d'artistes
         for rnd in range(per):

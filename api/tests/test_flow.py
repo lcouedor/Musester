@@ -1013,3 +1013,19 @@ def test_sung_setting_keeps_instrumentals_out(env, monkeypatch):
     r = ft.create(FakeJob(), "u1", "rock5", {"minutes": 90, "scene": "near", "vocals": "vocal", "note": "rock doux"})
     ids = jloads(db.fetchone("SELECT track_ids FROM managed_playlists WHERE spotify_id = ?", (r["spotify_id"],))["track_ids"])
     assert ids[0] == "rock5" and not [i for i in ids if i.startswith("score")]
+
+
+def test_old_plays_fade_so_a_forgotten_track_can_come_back(client):
+    from datetime import datetime, timedelta, timezone
+    from engine import familiar
+    now = datetime.now(timezone.utc)
+    rows = [("u1", f"2019-0{m}-10T10:00:00.000Z", "old5", 200000) for m in range(1, 6)]
+    rows.append(("u1", (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z"), "new1", 200000))
+    rows.append(("u1", (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z"), "skip1", 8000))
+    db.executemany("INSERT INTO plays (user_id, played_at, track_id, ms_played) VALUES (?, ?, ?, ?)", rows)
+    # 5 écoutes en 2019 : oublié, mais une redécouverte ; 1 écoute cette semaine : connu ;
+    # un passage de 8 s ne compte pas
+    assert familiar.remembered("u1", ["old5", "new1", "skip1"]) == {"new1"}
+    sc = familiar.scores("u1", ["old5", "new1"])
+    assert familiar.is_rediscovery(sc["old5"]) and sc["old5"]["last"].startswith("2019")
+    assert not familiar.is_rediscovery(sc["new1"])

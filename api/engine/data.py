@@ -7,7 +7,6 @@ import math
 import threading
 import time
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
 
 from db import fetchall
 from engine.waves import detect
@@ -134,38 +133,12 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
         if not any(abs(ts - x) < 600 for x in st_["skips"]):
             st_["skips"].append(ts)
     now_ts = now.timestamp()
-    try:
-        tz = ZoneInfo(params.get("tz") or "Europe/Paris")
-    except Exception:
-        tz = ZoneInfo("Europe/Paris")
-    # Contexte de chaque playlist Musester un jour donné → moment où tu
-    # écoutes vraiment chaque contexte
-    pl_ctx = {(r["playlist_id"], r["day"]): r["context"] for r in fetchall(
-        """SELECT DISTINCT playlist_id, day, context FROM proposals WHERE user_id = ? AND context IS NOT NULL""",
-        (user_id,))}
-    learned = {}
     play_ages = {}
-    where = {}  # {tid: {"m": {moment: n}, "d": {semaine/week-end: n}, "p": {plateforme: n}}}
     p_decay, p_last, p_36, p_n, p_14 = {}, {}, set(), {}, {}
     for p in plays:
         tid = p["track_id"]
         if p.get("ms_played") is not None and p["ms_played"] < 30000:
             continue  # écoute de moins de 30 s (historique importé) : un skip, pas une écoute
-        ts = SIG._ts(p)
-        mo, dt = SIG.moment_of(ts, tz)
-        w_ = where.setdefault(tid, {"m": {}, "d": {}, "p": {}})
-        w_["m"][mo] = w_["m"].get(mo, 0) + 1
-        w_["d"][dt] = w_["d"].get(dt, 0) + 1
-        pf = SIG.platform_of(p.get("platform"))
-        if pf:
-            w_["p"][pf] = w_["p"].get(pf, 0) + 1
-        uri = p.get("context_uri") or ""
-        if uri.startswith("spotify:playlist:"):
-            c = pl_ctx.get((uri.split(":")[-1], datetime.fromtimestamp(ts, tz).date().isoformat()))
-            if c:
-                lc = learned.setdefault(c, {})
-                lc[mo] = lc.get(mo, 0) + 1
-                lc[dt] = lc.get(dt, 0) + 1
         d = days_since(p["played_at"], now)
         p_decay[tid] = p_decay.get(tid, 0) + 0.5 ** (d / hl)
         p_last[tid] = min(p_last.get(tid, 1e9), d)
@@ -204,8 +177,11 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
                          WHERE s.user_id = ?""", (user_id,)):
         known.update(jloads(r["artist_ids"], []))
 
+    # Souvenir de chaque titre (5.45) : les écoutes anciennes s'effacent
+    from engine import familiar as FAM
+    fam = FAM.scores(user_id, [r["id"] for r in rows])
     tracks, metas = {}, {}
-    artist_plays, artist_likes = {}, {}
+    artist_plays, artist_likes, artist_fam = {}, {}, {}
     for r in rows:
         tid = r["id"]
         aids = jloads(r["artist_ids"], [])
@@ -218,8 +194,10 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
             known.update(aids)
             for a in aids[:2]:
                 artist_likes[a] = artist_likes.get(a, 0) + 0.5 ** (days_since(lib[tid], now) / 365)
+        fm = fam.get(tid) or {}
         for a in aids[:2]:
             artist_plays[a] = artist_plays.get(a, 0) + p_decay.get(tid, 0)
+            artist_fam[a] = artist_fam.get(a, 0) + fm.get("fam", 0)
         ai = jloads(r["ai"])
         au = audio.get(tid)
         f, meta = (resolve_features(ai, overrides.get(tid, {}), params, au, calib) if ai else (None, None))
@@ -237,7 +215,9 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
             "pop": r["popularity"] or None,
             "bpm": r["bpm"], "dz_rank": r["dz_rank"], "lang": r["lang"], "reviewed": tid in reviewed,
             "plays_n": p_n.get(tid, 0), "plays_14d": p_14.get(tid, 0), "top_short": top_short.get(tid, 0),
-            "heard": not liked and p_n.get(tid, 0) >= HEARD_MIN_PLAYS,
+            "heard": not liked and fm.get("fam", 0) >= FAM.REMEMBERED,
+            "fam": round(fm.get("fam", 0), 2),
+            "past": {"n": fm["n"], "last": fm["last"][:4]} if not liked and FAM.is_rediscovery(fm) else None,
             "emb": au["emb"] if au and (params.get("audio") or {}).get("use", 1) else None,
             "audio": au["a"] if au else None,
         }
@@ -245,11 +225,6 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
         sg = sig.get(tid) or {}
         ages = play_ages.get(tid, [])
         skip_ts = sg.get("skips", [])
-        # Skips concentrés à un moment (le soir, le week-end…) : le titre n'est
-        # freiné qu'à ce moment-là, pas partout
-        local = _skip_where(skip_ts, where.get(tid), tz, now_ts) if params.get("moment_prefs", 1) else {}
-        if local:
-            skip_ts = [x for x in skip_ts if not (set(SIG.moment_of(x, tz)) & set(local))]
         skip_ages = [(now_ts - x) / 86400 for x in skip_ts]
         st = _status(prios, tid, r["album_id"], aids)
         tol = {"must": 9, "favorite": 7}.get(st, 5) * (1 if liked else 0.7)
@@ -258,7 +233,6 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
         t.update({"fatigue": fat["penalty"], "momentum": round(mom, 2), "loops": sg.get("loops", 0),
                   "musester_plays": sg.get("musester", 0),
                   "skips_21d": sum(1 for x in sg.get("skips", []) if (now_ts - x) / 86400 <= 21),
-                  "moment_skip": local, "where": where.get(tid),
                   "phase": SIG.phase(ages, t["liked_days"], fat, mom) if liked or t["heard"] else None})
         if not liked and tid in disc and not t["heard"]:
             d = disc[tid]
@@ -284,6 +258,9 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
         vals = [a_pop[a] for a in t["artist_ids"] if a in a_pop]
         t["fame"] = max(vals) if vals else t.get("pop")
 
+    # Un artiste beaucoup écouté (récemment) sans like est connu aussi
+    known.update(a for a, v in artist_fam.items() if v >= FAM.ARTIST_KNOWN)
+
     artist_aff = {}
     for a in set(artist_plays) | set(top_a) | set(artist_likes):
         artist_aff[a] = min(1.0, 0.5 * (1 - math.exp(-artist_plays.get(a, 0) / 4))
@@ -296,7 +273,7 @@ def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
         "duels": _duels(user_id),
         "labels": labels, "waves": waves, "track_wave": track_wave,
         "wave_weight": {w["id"]: w["weight"] for w in waves}, "meta": metas,
-        "ctx_moments": SIG.ctx_moments(learned), "calib": calib,
+        "calib": calib,
     }
 
 
@@ -353,23 +330,6 @@ def refresh_track(catalog: dict, user_id: str, tid: str, params: dict):
         t["f"] = f
         catalog.setdefault("meta", {})[tid] = meta
     t["reviewed"] = reviewed
-
-
-def _skip_where(skip_ts, where, tz, now_ts, days=180) -> dict:
-    """Moments (matin / journée / soir) et jours (semaine / week-end) où les
-    skips récents de ce titre se concentrent → {clé: force}."""
-    recent = [x for x in skip_ts if (now_ts - x) / 86400 <= days]
-    if len(recent) < 2:
-        return {}
-    sm, sd = {}, {}
-    for x in recent:
-        m, d = SIG.moment_of(x, tz)
-        sm[m] = sm.get(m, 0) + 1
-        sd[d] = sd.get(d, 0) + 1
-    where = where or {}
-    out = SIG.concentrated(sm, where.get("m") or {})
-    out.update(SIG.concentrated(sd, where.get("d") or {}))
-    return out
 
 
 def _status(prios, tid, album_id, aids):

@@ -507,12 +507,10 @@ def track_detail(uid, tid):
                                  UNION SELECT user_id FROM feature_overrides
                                  WHERE track_id = ? AND user_id <> ? AND source = 'human') x""", (tid, uid, tid, uid))
         out["others_reviewed"] = others["n"] if others else 0
-        from engine.signals import PHASE_FR, MOMENT_FR
+        from engine.signals import PHASE_FR
         out["listening"] = {"phase": PHASE_FR.get(t.get("phase") or "", ""), "loops": t.get("loops", 0),
                             "musester": t.get("musester_plays", 0), "skips_21d": t.get("skips_21d", 0),
-                            "tired": (t.get("fatigue") or 0) >= 0.5,
-                            "mostly": _mostly(t.get("where") or {}, MOMENT_FR),
-                            "skipped_when": [MOMENT_FR[k] for k in (t.get("moment_skip") or {}) if k in MOMENT_FR]}
+                            "tired": (t.get("fatigue") or 0) >= 0.5}
         out["family_label"] = FAMILY_FR.get((t.get("f") or {}).get("family"), "")
         out["audio"] = t.get("audio")
         pr = catalog["priorities"]
@@ -520,21 +518,6 @@ def track_detail(uid, tid):
                            "album": pr.get(("album", t.get("album_id")), "normal"),
                            "artist": pr.get(("artist", (t.get("artist_ids") or [None])[0]), "normal")}
     return ok(out)
-
-
-def _mostly(where: dict, fr: dict) -> list:
-    """« surtout le soir · le week-end · sur téléphone » : seulement les
-    habitudes nettes (≥ 60 % des écoutes, au moins 5 écoutes)."""
-    out = []
-    for dim in ("m", "d", "p"):
-        c = where.get(dim) or {}
-        n = sum(c.values())
-        if n < 5:
-            continue
-        k, v = max(c.items(), key=lambda x: x[1])
-        if v / n >= 0.6 and not (dim == "d" and k == "weekday" and v / n < 0.85):
-            out.append(fr.get(k) or ("sur " + k))
-    return out
 
 
 @bp.route("/api/track/<tid>/feature", methods=["PUT", "DELETE"])

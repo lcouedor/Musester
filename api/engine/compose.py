@@ -715,19 +715,8 @@ def _prepare_pool(catalog, intent, params, discovery) -> list:
         t["_base"] = base_score(t["_comp"], params, discovery)
         t["_pref"] = preference_score(t, intent)
         t["_vec"] = sound_vec(t)
-        t["_mpen"] = moment_penalty(t, catalog.get("ctx_moments") or {})
         pool.append(t)
     return pool
-
-
-def moment_penalty(t: dict, ctx_moments: dict) -> dict:
-    """Skips concentrés à un moment → frein seulement dans les contextes
-    écoutés à ce moment-là. → {contexte: pénalité ∈ [0,1]}."""
-    loc = t.get("moment_skip") or {}
-    if not loc:
-        return {}
-    return {ctx: round(max(f * shares.get(k, 0) for k, f in loc.items()), 3)
-            for ctx, shares in ctx_moments.items()}
 
 
 def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), day_used=None, seed=0, removed=()):
@@ -852,8 +841,6 @@ def pick_replacement(catalog, intent, params, ctx, theme, current, excluded=(), 
 
 def _ctx_utility(t, fit, w, vibe, ctx=None, rules=None):
     u = t["_base"] + w["fit"] * fit + w["vibe"] * vibe_score(t["f"], vibe) + w["universe"] * t["_pref"]
-    if ctx and t.get("_mpen"):
-        u -= w.get("moment", 1.2) * t["_mpen"].get(ctx, 0)
     if rules:
         u += R.bonus(t, ctx, rules) - R.penalty(t, ctx, rules)
     return u
@@ -1796,12 +1783,16 @@ def why(t: dict, must: bool = False, joker: bool = False) -> list:
         out.append("Liké récemment")
     elif cat == "rediscovery":
         out.append("Pas écouté depuis longtemps")
-    elif cat == "deep_cut":
+    elif cat == "deep_cut" and not t.get("past"):
         out.append("Un artiste que tu connais")
-    elif cat == "new_artist":
+    elif cat == "new_artist" and not t.get("past"):
         out.append("Nouvel artiste")
     elif cat == "heard":
         out.append("Déjà écouté, pas liké")
+    if t.get("past"):
+        # Écouté autrefois, oublié depuis (5.45) : proposé comme une découverte
+        out.append(f"Redécouverte : tu l'écoutais en {t['past']['last']}" if t["past"].get("last")
+                   else "Redécouverte")
     # « Du moment » = top des 4 dernières semaines ou écouté ces 14 derniers
     # jours, pas le top de toujours
     if t.get("phase") == "revival":

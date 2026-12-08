@@ -31,7 +31,6 @@ DEFAULTS = {
     },
     # Préférences selon le moment de la journée (1 = oui, 0 = non) : un titre
     # que tu passes surtout le soir n'est freiné que le soir.
-    "moment_prefs": 1,
     # « À explorer » : titres encore inconnus distillés, N par jour au plus
     "deepen_per_day": 3,
     "tz": "Europe/Paris",

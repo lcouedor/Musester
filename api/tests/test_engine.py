@@ -542,38 +542,6 @@ def test_playlist_reach_counts_only_reached_positions():
 
 
 # ------------------------------------------------- moment de la journée (5.7)
-def test_skips_concentrated_in_one_moment_only():
-    from engine.signals import concentrated
-    # 4 skips le soir, beaucoup d'écoutes en journée → concentré le soir
-    assert "evening" in concentrated({"evening": 4}, {"day": 10, "evening": 1})
-    # Skippé partout → concentré nulle part (c'est de la vraie lassitude)
-    assert concentrated({"evening": 2, "day": 2, "morning": 2}, {"day": 3}) == {}
-    # Un seul skip : pas assez pour conclure
-    assert concentrated({"evening": 1}, {"day": 10}) == {}
-
-
-def test_moment_skip_penalizes_only_matching_contexts():
-    from engine.signals import ctx_moments
-    cat = make_catalog(BASE)
-    cat["ctx_moments"] = ctx_moments({})
-    ids = [t for t in cat["tracks"] if t.startswith("score_l")][:12]
-    for t in ids:
-        cat["tracks"][t]["moment_skip"] = {"evening": 1.0}  # passé le soir, aimé en journée
-    focus = chill = 0
-    for seed in range(4):
-        r = by_ctx(compose_day(cat, {"contexts": ["focus", "chill"], "discovery": 0.2}, merged(), seed=seed))
-        focus += sum(1 for t in r["focus"]["tracks"] if t in ids)
-        chill += sum(1 for t in r.get("chill", {"tracks": []})["tracks"] if t in ids)
-    assert focus > chill
-
-
-def test_context_moments_learn_from_real_listening():
-    from engine.signals import ctx_moments
-    prior = ctx_moments({})["drive"]
-    learned = ctx_moments({"drive": {"evening": 30, "weekday": 30}})["drive"]
-    assert learned["evening"] > prior["evening"] and learned["evening"] > 0.8
-
-
 def test_deepen_is_distilled_a_few_per_day():
     cat = make_catalog(BASE)
     # Tout le rock découvert appartient à un artiste « à explorer »

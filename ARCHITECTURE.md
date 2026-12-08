@@ -22,7 +22,8 @@ api/
     fit.py         caractéristiques → vecteur sonore, compatibilité, ambiance
     scene.py       scènes : proximité entre titres (artistes proches, featurings, sous-genres)
     audio.py       mesures Essentia → valeurs Musester, fusion avec l'IA, calibration
-    signals.py     écoutes → skips déduits, fatigue, momentum, préférences horaires
+    signals.py     écoutes → skips déduits, fatigue, momentum
+    familiar.py    souvenir d'un titre : écoutes qui s'effacent (demi-vie d'un an)
     compose.py     composition des playlists, remplaçants
     rules.py       règles personnelles (pénalités, jamais d'interdiction)
     waves.py       vagues de likes
@@ -87,7 +88,7 @@ Le schéma est créé au démarrage (`schema.py`) ; une colonne ajoutée plus ta
 
 Poids : écrasant pour une playlist depuis un titre (`SCENE_MODES` stricte / proche / ouverte / tous styles — le genre ne compte plus, ce que tu demandes prime), modéré pour les playlists du matin. En stricte et proche, un titre hors scène n'entre pas ; si la scène ne suffit pas à tenir la durée, on élargit d'abord à la scène voisine (`SCENE_CUT_NEAR`, découvertes bienvenues) avant de raccourcir, avec un plancher de 15 titres.
 
-**Score d'un titre** (poids dans `params.py`) : affinité (écoutes, tops, artiste), vague de likes, statut, fraîcheur, répétition récente, fatigue, momentum, retour en grâce, préférences horaires, compatibilité au son de départ, message de la playlist (genres voulus ou refusés, underground / connu, planant, calme, voix ; les mots clés « doux », « planant », « sans paroles », « peu connus »… valent toujours la même chose quoi qu'en pense l'IA, « sans paroles » seulement s'il est écrit, et pour cette playlist seulement), scène, duels passés, règles, et un peu de bruit (plus fort quand peu de titres collent). « Refaire » (une playlist du jour repartant des mêmes titres, ou une de Mes playlists) fait nettement reculer les titres des deux versions précédentes (`redo`, `explain.earlier`), et prévient quand plus de 60 % reviennent faute d'autres titres. Depuis 5.34 :
+**Score d'un titre** (poids dans `params.py`) : affinité (écoutes, tops, artiste), vague de likes, statut, fraîcheur, répétition récente, fatigue, momentum, retour en grâce, compatibilité au son de départ, message de la playlist (genres voulus ou refusés, underground / connu, planant, calme, voix ; les mots clés « doux », « planant », « sans paroles », « peu connus »… valent toujours la même chose quoi qu'en pense l'IA, « sans paroles » seulement s'il est écrit, et pour cette playlist seulement), scène, duels passés, règles, et un peu de bruit (plus fort quand peu de titres collent). « Refaire » (une playlist du jour repartant des mêmes titres, ou une de Mes playlists) fait nettement reculer les titres des deux versions précédentes (`redo`, `explain.earlier`), et prévient quand plus de 60 % reviennent faute d'autres titres. Depuis 5.34 :
 - Les réponses du matin (énergie, texte libre) passent par la même demande que le message d'une playlist (`plan_note`).
 - L'énergie demandée se mesure à partir du titre de départ (`seed_energy`).
 - Humeurs (`moods`), ambiance (`vibe`) et « pour danser » (`dance`) choisissent les titres. Les négations sont lues (« pas trop doux »).
@@ -148,6 +149,10 @@ Depuis 5.44 :
 - Historique complet (export Spotify) : lu fichier par fichier en tuples compacts (≈ 280 Mo au plus pour 8 ans et 160 000 écoutes, au lieu de plus d'1 Go qui faisait tomber le serveur pendant « Lecture des fichiers »). Plusieurs écoutes à la même seconde (hors ligne, synchronisées d'un coup) sont toutes gardées, distinguées par des millisecondes stables d'un import à l'autre. IP et pays de l'export ne sont jamais stockés.
 - Titres écoutés ≥ 3 fois en 18 mois mais inconnus de la base : récupérés par lots de 300 à chaque collecte horaire (`library.fetch_heard_tracks`), puis analysés comme les likes ; un titre que Spotify ne rend pas n'est pas redemandé.
 - Statistiques : une écoute de moins de 30 s n'est pas comptée.
+
+Depuis 5.45 :
+- Plus de préférences horaires : l'heure, le jour et l'appareil d'écoute ne servent plus (tu écoutes de tout à toute heure, surtout en aléatoire, et tu composes le matin ce que tu écoutes le soir).
+- Souvenir d'un titre (`engine/familiar.py`) : chaque écoute de plus de 30 s pèse 0.5^(âge / 1 an). Un titre est « connu » au-delà de 0.9 (une écoute ces deux derniers mois, 2 il y a un an, 4 il y a deux ans) ; en dessous, il peut revenir comme découverte (pool, scène, proches). Oublié mais écouté au moins 3 fois autrefois : « Redécouverte : tu l'écoutais en 2020 ». « Déjà écouté » (catégorie heard) suit ce seuil, plus « 3 écoutes en 18 mois ». Un artiste dont les titres pèsent ensemble 3 ou plus est connu, même sans like ni abonnement.
 
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
