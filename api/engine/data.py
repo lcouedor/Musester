@@ -327,9 +327,47 @@ def _rebuild(user_id: str, params: dict) -> dict:
     return cat
 
 
+# Générations en cours (5.57) : pendant qu'une génération tient ses propres
+# catalogues, aucune reconstruction en arrière-plan ne s'y ajoute (4
+# catalogues à la fois dépassaient les 512 Mo de Render) ; la copie périmée
+# est servie, reconstruite à la première lecture d'après
+_BUSY = {"n": 0}
+
+
+class busy:
+    def __enter__(self):
+        with _CACHE_LOCK:
+            _BUSY["n"] += 1
+
+    def __exit__(self, *a):
+        with _CACHE_LOCK:
+            _BUSY["n"] -= 1
+        trim()
+
+
+def trim():
+    """Rend au système la mémoire libérée (glibc la garde sinon)."""
+    import gc
+    gc.collect()
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass  # macOS en local : sans objet
+
+
+def reload(user_id: str, params: dict, old: dict = None) -> dict:
+    """Relit le catalogue en libérant d'abord l'ancien (vidé sur place : la
+    fonction appelante qui le tient encore ne garde plus qu'un dict vide)."""
+    if old is not None:
+        old.clear()
+        trim()
+    return load_catalog(user_id, params)
+
+
 def _refresh_later(user_id: str, params: dict):
     with _CACHE_LOCK:
-        if user_id in _REFRESHING:
+        if user_id in _REFRESHING or _BUSY["n"]:
             return
         _REFRESHING.add(user_id)
 
@@ -353,7 +391,8 @@ def invalidate(user_id: str):
             _CACHE.pop(user_id, None)
             return
         _CACHE[user_id] = (hit[0], hit[1], hit[2], True, hit[4])
-    _refresh_later(user_id, hit[4])
+    # Plus de reconstruction immédiate (5.57) : la première lecture la lance
+
 
 
 def refresh_track(catalog: dict, user_id: str, tid: str, params: dict):

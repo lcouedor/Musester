@@ -145,6 +145,12 @@ def build(job, sp, user_id: str, tid: str, settings: dict, previous=None, remove
     """La chaîne commune (daily/pipeline.py) pour une playlist depuis un
     titre : comprendre → chercher → composer → vérifier → nommer.
     → (plan, intent public) sans rien écrire."""
+    from engine.data import busy
+    with busy():  # mémoire (5.57), comme la génération du jour
+        return _build(job, sp, user_id, tid, settings, previous, removed, rnd)
+
+
+def _build(job, sp, user_id: str, tid: str, settings: dict, previous=None, removed=None, rnd=None):
     from daily import pipeline
     params = merged(settings_get(user_id).get("engine"))
     # La durée que tu demandes fait foi

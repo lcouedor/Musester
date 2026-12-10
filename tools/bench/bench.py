@@ -308,6 +308,9 @@ def main():
             results.append({"case": case["id"], "error": str(e)[:300]})
             continue
         spent = _spent(before)
+        import resource
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1e6 if sys.platform == "darwin" else 1e3)
+        print(f"   mémoire : pic du process {rss:.0f} Mo", flush=True)
         print(f"   coût IA de la création : {spent['usd']:.4f} $ ({spent['calls']} appels)", flush=True)
         for pl in pls:
             j, views = judge(case, pl, personas, sp)

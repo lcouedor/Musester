@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from db import fetchall
 from engine import rules as R
 from engine.compose import category_targets, plan_note
-from engine.data import load_catalog
+from engine.data import reload
 from engine.fit import theme_coherence
 from ingest import classify, discovery
 from util import norm, jloads
@@ -60,7 +60,7 @@ def gather(job, sp, user_id: str, params: dict, catalog: dict, rc: dict):
             from daily import theme
             if theme.find_tracks(sp, user_id, note, job, request=rc["ask"], style=theme.style_of(seed, note)):
                 got += 1
-                catalog = load_catalog(user_id, params)
+                catalog = reload(user_id, params, catalog)
         if rc["scene"] in ("open", "any"):
             # « Le son d'abord » (5.25) : l'IA cherche des artistes qui
             # répondent à la demande en gardant quelque chose du son
@@ -78,7 +78,7 @@ def gather(job, sp, user_id: str, params: dict, catalog: dict, rc: dict):
                 added = scene_fill.widen(sp, user_id, catalog, tid, min(45, short), pop, job=job)
                 if added:
                     got += len(added)
-                    catalog = load_catalog(user_id, params)
+                    catalog = reload(user_id, params, catalog)
             # Ce que tu demandes que la scène n'a pas en assez de titres :
             # artistes de la scène qui y répondent (5.27)
             if ask:
@@ -96,7 +96,7 @@ def gather(job, sp, user_id: str, params: dict, catalog: dict, rc: dict):
     if got:
         from engine.data import invalidate
         invalidate(user_id)
-        catalog = load_catalog(user_id, params)
+        catalog = reload(user_id, params, catalog)
     return catalog, got
 
 
@@ -173,7 +173,7 @@ def refine(job, sp, user_id: str, params: dict, catalog: dict, intent: dict, pla
                 job.update("Je cherche des découvertes pour " + ", ".join(
                     f"« {seeds[c]['label']} »" for c, _, _ in gaps if c in seeds) + "…", force=True)
             if fetch_discoveries(sp, user_id, catalog, gaps, intent):
-                catalog = load_catalog(user_id, params)
+                catalog = reload(user_id, params, catalog)
                 plans = recompose(catalog)
 
     # Règles personnelles : vérifiées par l'IA. Un titre contraire est

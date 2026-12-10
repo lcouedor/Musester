@@ -9,7 +9,7 @@ from datetime import date
 
 from daily import pipeline, rules as rules_mod
 from daily.naming import name_plans
-from daily.questions import habits, interpret_free_text, ENERGY_SHIFT, TIME_FACTOR
+from daily.questions import habits, interpret_free_text, ENERGY_SHIFT, TIME_MINUTES
 from db import fetchall, fetchone, execute, executemany
 from engine.compose import compose_day, CATEGORY_FR
 from engine.data import load_catalog
@@ -51,10 +51,10 @@ def build_intent(answers: dict, params: dict, catalog: dict = None, rules: list 
         "avoid_families": [f for f in (answers.get("avoid") or []) if f in FAMILY_FR],
     }
     # Temps d'écoute prévu : allonge ou raccourcit toutes les playlists du jour
-    tf = TIME_FACTOR.get(answers.get("time"))
-    if tf and tf != 1.0:
+    tm = TIME_MINUTES.get(answers.get("time"))
+    if tm:
         for c in contexts:
-            intent["durations"][c] = max(params["min_minutes"], min(300, round(params["durations"].get(c, 60) * tf / 5) * 5))
+            intent["durations"][c] = max(params["min_minutes"], min(300, tm))
     if sounds:
         # (sans index de scène, rien pour juger la proximité : ouvert comme avant)
         from engine.scene import build_index
@@ -146,6 +146,14 @@ def _description(plan: dict, day: str = None) -> str:
 
 
 def run(job, user_id: str, day: str, mode: str, answers: dict = None, only_context: str = None) -> dict:
+    # Mémoire (5.57) : pas de reconstruction de catalogue en arrière-plan
+    # pendant la génération, mémoire rendue au système à la fin
+    from engine.data import busy
+    with busy():
+        return _run(job, user_id, day, mode, answers, only_context)
+
+
+def _run(job, user_id: str, day: str, mode: str, answers: dict = None, only_context: str = None) -> dict:
     params = merged(settings_get(user_id).get("engine"))
     answers = dict(answers or {})
 

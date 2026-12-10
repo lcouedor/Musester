@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.56.0'
+const VERSION = '5.57.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -445,7 +445,13 @@ function updatePrepPill() {
 }
 
 // ── Aujourd'hui ──────────────────────────────────────────────────────────
-async function loadQuestions() {
+function loadQuestions() {
+  if (S.questionsP) return S.questionsP
+  S.questionsP = _loadQuestions().finally(() => { S.questionsP = null })
+  return S.questionsP
+}
+
+async function _loadQuestions() {
   try {
     S.questions = await api(`/api/today?day=${today()}&hour=${new Date().getHours()}`)
     const d = S.questions.defaults || {}
@@ -714,7 +720,19 @@ function updateRadioPill() {
 
 // ── questions ────────────────────────────────────────────────────────────
 function startQuestions() {
-  if (!S.questions) { toast('Questions en cours de préparation…'); loadQuestions(); return }
+  if (!S.questions) {
+    if (S.qWaiting) return
+    S.qWaiting = true
+    document.querySelectorAll('[onclick="startQuestions()"]').forEach(b => { b.classList.add('loading'); b.setAttribute('aria-busy', 'true') })
+    toast('Je prépare tes questions…')
+    loadQuestions().then(() => {
+      S.qWaiting = false
+      document.querySelectorAll('[onclick="startQuestions()"]').forEach(b => { b.classList.remove('loading'); b.removeAttribute('aria-busy') })
+      if (S.questions && S.screen === 'today' && !S.genJob && !S.inQuestions) startQuestions()
+      else if (!S.questions) toast('Les questions n\'ont pas pu charger, réessaie.', true)
+    })
+    return
+  }
   S.inQuestions = true; S.qIndex = 0; S.qDir = 1
   document.body.classList.add('focus-mode'); window.scrollTo(0, 0)
   renderQuestion()
@@ -937,11 +955,15 @@ async function cancelGen() {
 }
 
 // Étapes déduites du message de la tâche
-const GEN_STEPS = [['Ta bibliothèque', /demande|Chargement/], ['Composition', /Composition|découvertes/], ['Tes règles', /règles/], ['Envoi vers Spotify', /Synchronisation|Rangement/]]
+const GEN_STEPS = [['Ta bibliothèque', /^Je lis|Chargement|se rapporte/], ['Composition', /Composition|Je cherche|Je vérifie que|découvertes/], ['Tes règles', /règles|un nom/], ['Envoi vers Spotify', /Synchronisation|Rangement/]]
 function renderGenerating() {
   const msg = S.genJob?.message || '…'
-  let cur = GEN_STEPS.findIndex(([, re]) => re.test(msg))
-  if (cur < 0) cur = 0
+  // Jamais de retour en arrière (5.57) : les playlists avancent chacune à
+  // leur rythme et leurs messages se croisent
+  const job = S.genJob?.id || ''
+  if (S.genStepJob !== job) { S.genStepJob = job; S.genStep = 0 }
+  const found = GEN_STEPS.findIndex(([, re]) => re.test(msg))
+  const cur = S.genStep = Math.max(S.genStep || 0, found)
   const ctxs = (S.genCtx || []).slice(0, 3)
   const deal = ctxs.length === 1 ? ['deal-c'] : ctxs.length === 2 ? ['deal-l', 'deal-r'] : ['deal-l', 'deal-c', 'deal-r']
   const stage = $('gen-stage')

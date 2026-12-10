@@ -205,6 +205,12 @@ Depuis 5.56 :
 - Élargissement de la scène : ne compte comme utilisables que les titres que les vérifications suivantes garderont (demande, notoriété) ; sinon il n'élargissait pas et la playlist sortait courte.
 - Vérification de la demande par le modèle solide (`MODEL_DISCOVERY`) : le léger ne connaissait pas assez une scène et variait d'un passage à l'autre.
 
+Depuis 5.57 :
+- Mémoire (Render coupait le serveur à 512 Mo) : pendant une création (`data.busy()`), pas de reconstruction du catalogue en arrière-plan ; `invalidate` marque seulement le catalogue périmé ; `reload()` vide l'ancien catalogue sur place puis rend la mémoire (`gc` + `malloc_trim`) avant d'en charger un neuf. Avant, jusqu'à 4 catalogues coexistaient.
+- Temps d'écoute répondu le matin : durée visée par playlist = milieu de la fourchette (45 min, 1 h 30, 3 h, 5 h) au lieu d'un facteur sur 80 min.
+- Écran de composition : l'étape affichée ne recule plus quand les messages des playlists se croisent.
+- Questions du jour : un clic avant leur chargement attend puis les ouvre, sans second clic.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

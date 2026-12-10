@@ -38,7 +38,10 @@ SPECIAL = {
                "Quels sons pour ta journée ?", "Tu pars de quels titres aujourd'hui ?"],
 }
 ENERGY_SHIFT = {"low": -1, "normal": 0, "high": 1}
-TIME_FACTOR = {"short": 0.6, "medium": 1.0, "long": 1.5, "allday": 2.2}
+# Durée visée par playlist selon le temps d'écoute répondu (5.57) : le milieu
+# de la fourchette annoncée. Avant, un facteur sur la durée par défaut (80 min)
+# donnait 2 h pour « 2 à 4 h » et moins de 3 h pour « Toute la journée ».
+TIME_MINUTES = {"short": 45, "medium": 90, "long": 180, "allday": 300}
 QUESTIONS_VERSION = 6
 
 FALLBACK = {

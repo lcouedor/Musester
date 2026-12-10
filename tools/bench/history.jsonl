@@ -15,3 +15,5 @@
 {"version": "5.55.0", "at": "2026-12-08T20:46:24", "cases": 2, "failed": 0, "prompt": 6.0, "scene": 9.0, "duration": 0.7, "intruders": 11, "llm_usd": 0.0303, "only": ["theme-breton-cultes-voisines", "theme-breton-cultes"]}
 {"version": "5.55.0", "at": "2026-12-08T20:51:22", "cases": 1, "failed": 0, "prompt": 6.0, "scene": 9.0, "duration": 0.54, "intruders": 4, "llm_usd": 0.0112, "only": ["theme-breton-cultes-voisines"]}
 {"version": "5.55.0", "at": "2026-12-08T20:57:20", "cases": 2, "failed": 0, "prompt": 6.0, "scene": 8.5, "duration": 0.78, "intruders": 11, "llm_usd": 0.043, "only": ["theme-breton-cultes-voisines", "theme-breton-cultes"]}
+{"version": "5.56.0", "at": "2026-12-10T17:22:15", "cases": 1, "failed": 0, "prompt": 7.33, "scene": 8.0, "duration": 1.0, "intruders": 8, "llm_usd": 0.0325, "only": ["day-three-seeds-scoped"]}
+{"version": "5.56.0", "at": "2026-12-10T17:25:10", "cases": 1, "failed": 0, "prompt": 7.67, "scene": 8.33, "duration": 1.0, "intruders": 8, "llm_usd": 0.028, "only": ["day-three-seeds-scoped"]}

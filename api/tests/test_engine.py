@@ -617,3 +617,14 @@ def test_an_old_classic_judged_of_the_era_is_kept():
     assert not note_ok({"energy": 3}, note, t)
     assert note_ok({"energy": 3}, {**note, "ask_scores": {"jument": 3}}, t)
     assert not note_ok({"energy": 3}, {**note, "ask_scores": {"jument": 1}}, t)
+
+
+def test_listening_time_targets_middle_of_range():
+    """« 2 à 4 h » vise 3 h par playlist, pas 2 h (5.57)."""
+    from daily.generate import build_intent
+    from engine.params import DEFAULTS
+    params = DEFAULTS
+    sounds = [{"id": "a", "label": "A"}]
+    got = {t: build_intent({"sounds": sounds, "time": t}, params)["durations"]["sound1"]
+           for t in ("short", "medium", "long", "allday")}
+    assert got == {"short": 45, "medium": 90, "long": 180, "allday": 300}
