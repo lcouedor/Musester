@@ -211,6 +211,17 @@ Depuis 5.57 :
 - Écran de composition : l'étape affichée ne recule plus quand les messages des playlists se croisent.
 - Questions du jour : un clic avant leur chargement attend puis les ouvre, sans second clic.
 
+Depuis 5.58 :
+- Scène tenue : le cercle de voisins en son est doublé (le filtre de scène écarte déjà ce qui n'en est pas) ; sans index de scène, cercle habituel.
+- Indispensable de la scène du titre de départ (proximité ≥ 0.3) : placé dès le seuil ordinaire (`fit_threshold`) au lieu du seuil renforcé.
+- Vérification de la demande : pendant les tours, un titre pas encore jugé reste en lice (`ask_open`) et sera noté ; au dernier tour, ce qui n'est pas jugé sort.
+- Énergie jamais demandée, même en interne : `plan_note` retire `energy_shift`, `calm`, `energy_min`, `energy_max` (et `clean_note` ne les garde plus). Seule compte la proximité avec le titre de départ, dont l'énergie proche du titre.
+- Featurings entre artistes de genres principaux différents : lien de scène faible (0.12, sous tous les seuils) au lieu de 0.85. Une bande originale qui crédite Hans Zimmer avec Lady Gaga mettait Lady Gaga, AURORA, Bastille dans la scène de Hans Zimmer.
+- Titre jugé par l'IA sur la demande (`ask_scores`) : son jugement remplace le bonus des humeurs et ambiances tirées des mots (pas compté deux fois ; « planant » → rêveur, paisible écartait « The Line »).
+- Plus de réglage d'énergie (question du matin, playlist depuis un titre, radio) : une playlist partie d'un titre est à son image ; « plus calme » se dit en mots. La radio garde son ajustement automatique d'après tes passages.
+- Temps d'écoute du matin : des durées visées (45 min, 1 h 30, 2 h, 3 h, 4 h), plus des fourchettes ; libellés jamais réécrits par l'IA.
+- Questions du jour : `/api/today?lite=1` sans les titres proposés (seuls à charger toute la bibliothèque, 4 s à froid), chargés ensuite par `?only=suggestions` ; un clic en attente n'ouvre plus les questions si tu as changé d'onglet.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

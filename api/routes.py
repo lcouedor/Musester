@@ -288,8 +288,13 @@ def _check_gone(uid):
 @auth
 def today(uid):
     day = _day()
+    if request.args.get("only") == "suggestions":
+        # Les titres proposés à part (5.58) : seuls à demander la bibliothèque
+        # entière (4 s à froid), ils n'attendent plus le reste des questions
+        from daily.questions import first_suggestions
+        return ok(first_suggestions(uid, day))
     hour = int(request.args.get("hour", 9))
-    return ok(build_questions(uid, day, hour))
+    return ok(build_questions(uid, day, hour, with_suggestions=request.args.get("lite") != "1"))
 
 
 @bp.route("/api/today/suggestions")

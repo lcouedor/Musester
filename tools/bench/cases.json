@@ -177,6 +177,21 @@
     "note": "Des musiques bretonnes cultes des années 90 à 2010"
    },
    "expect": "Les classiques bretons que tout le monde connaît, sortis entre 1990 et 2010 (Matmatah « Lambé an dro », Soldat Louis « Du rhum des femmes », Manau, Gilles Servat…), pas des titres obscurs. Avec « et ses voisines », Tri Yann, Alan Stivell, Dan Ar Braz peuvent entrer."
+  },
+  {
+   "id": "planant-self-aware",
+   "kind": "track",
+   "seed": {
+    "search": "Temper City Self Aware"
+   },
+   "settings": {
+    "minutes": 90,
+    "scene": "open",
+    "discovery": "balanced",
+    "note": "Musiques planantes",
+    "vocals": "vocal"
+   },
+   "expect": "Titres planants, aériens, dans l'esprit indie de Self Aware (chanté, mélancolique, atmosphérique). « The Line » (Twenty One Pilots, Arcane) peut y entrer."
   }
  ]
 }

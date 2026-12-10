@@ -63,10 +63,9 @@ def clean_settings(raw: dict) -> dict:
         s["minutes"] = max(30, min(300, int(raw.get("minutes", s["minutes"]))))
     except (TypeError, ValueError):
         pass
-    try:
-        s["energy"] = max(-1, min(1, int(raw.get("energy", 0))))
-    except (TypeError, ValueError):
-        pass
+    # Plus de réglage « plus calme / plus intense » (5.58) : partie d'un
+    # titre, la playlist est à son image ; une envie se dit dans le message
+    s["energy"] = 0
     s["note"] = str(raw.get("note") or "").strip()[:200]
     return s
 

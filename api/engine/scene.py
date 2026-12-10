@@ -112,12 +112,23 @@ def build_index(catalog) -> dict:
             b = by_norm.get(n)
             if b:
                 link(a, b, 1.0 - 0.4 * min(1.0, (rank - 1) / 24))
-    # Featurings de ta bibliothèque
+    # Featurings de ta bibliothèque. Entre artistes de genres différents
+    # (5.58), un lien faible : une bande originale crédite Hans Zimmer avec
+    # Lady Gaga ou Dan Reynolds, ça n'en fait pas une même scène
+    fam_n = {}
+    for t in tracks.values():
+        fam = (t.get("f") or {}).get("family")
+        if fam:
+            for aid in (t.get("artist_ids") or [])[:1]:
+                fam_n.setdefault(aid, {}).setdefault(fam, 0)
+                fam_n[aid][fam] += 1
+    main = {a: max(c, key=c.get) for a, c in fam_n.items()}
     for t in tracks.values():
         ids = (t.get("artist_ids") or [])[:4]
         for i in range(len(ids)):
             for j in range(i + 1, len(ids)):
-                link(ids[i], ids[j], 0.85)
+                fa, fb = main.get(ids[i]), main.get(ids[j])
+                link(ids[i], ids[j], 0.85 if not fa or not fb or fa == fb else 0.12)
     # Pas de l'exploration nocturne (ancrage → artiste trouvé dans sa radio)
     try:
         for r in fetchall("SELECT DISTINCT anchor, artist FROM crawl_candidates WHERE status = 'added'"):

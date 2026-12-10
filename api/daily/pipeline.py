@@ -141,8 +141,16 @@ def refine(job, sp, user_id: str, params: dict, catalog: dict, intent: dict, pla
         if job:
             job.update("Je vérifie que les titres collent à ta demande…", force=True)
         # Jusqu'à trois tours : ce qui entre au tour suivant est noté à son
-        # tour (un titre n'est remplacé que par mieux)
-        for _ in range(3):
+        # tour (un titre n'est remplacé que par mieux). Pendant ces tours, un
+        # titre pas encore jugé reste en lice (5.58) ; au dernier, ce qui n'a
+        # pas été jugé sort
+        for _, n in (x for v in judged.values() for x in v):
+            n["ask_open"] = True
+        rounds = 3
+        for r in range(rounds + 1):
+            if r == rounds:
+                for _, n in (x for v in judged.values() for x in v):
+                    n.pop("ask_open", None)
             again = False
             for p in plans:
                 for kind, n in judged.get(p["context"], ()):
@@ -160,7 +168,11 @@ def refine(job, sp, user_id: str, params: dict, catalog: dict, intent: dict, pla
                     if sc:
                         n[key] = {**got, **sc}
                         again = True
-            if not again:
+            if not again and r < rounds:
+                # Tout est jugé : dernière composition, sans titre non jugé
+                for _, n in (x for v in judged.values() for x in v):
+                    n.pop("ask_open", None)
+                plans = recompose(catalog)
                 break
             plans = recompose(catalog)
 

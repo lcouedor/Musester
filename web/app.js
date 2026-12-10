@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.57.0'
+const VERSION = '5.58.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -391,6 +391,7 @@ function stopPreview() { try { if (_pv && _pvOn) _pv.pause() } catch {} }
 
 function go(name) {
   stopPreview()
+  S.qWaiting = false
   S.screen = name
   document.querySelectorAll('.screen').forEach(s => s.classList.add('hidden'))
   $(`screen-${name}`).classList.remove('hidden')
@@ -453,12 +454,29 @@ function loadQuestions() {
 
 async function _loadQuestions() {
   try {
-    S.questions = await api(`/api/today?day=${today()}&hour=${new Date().getHours()}`)
+    S.questions = await api(`/api/today?day=${today()}&hour=${new Date().getHours()}&lite=1`)
+    loadSuggestions()
     const d = S.questions.defaults || {}
     S.answers = { sounds: [], discovery: d.discovery || 'balanced', free_text: '',
-      energy: d.energy || 'normal', time: d.time || 'medium', avoid: [...(d.avoid || [])] }
+      time: d.time || 'medium', avoid: [...(d.avoid || [])] }
     if (S.screen === 'today' && !S.inQuestions && !S.genJob) renderToday()
   } catch (e) { console.warn(e) }
+}
+
+// Titres proposés le matin, chargés à part (5.58) : seuls à demander toute la
+// bibliothèque, ils ne retiennent plus l'ouverture des questions
+function loadSuggestions() {
+  if (S.sugP) return S.sugP
+  const day = today()
+  S.sugP = api(`/api/today?day=${day}&only=suggestions`).then(sug => {
+    if (!S.questions || S.questions.suggestions) return
+    S.questions.suggestions = sug || []
+    if (S.screen !== 'today' || S.genJob) return
+    if (S.inQuestions) { if (S.questions.questions[S.qIndex]?.dimension === 'sounds') { const y = window.scrollY; S.qDir = 0; renderQuestion(); window.scrollTo(0, y) } }
+    else renderToday()
+  }).catch(e => { console.warn(e); if (S.questions && !S.questions.suggestions) S.questions.suggestions = [] })
+    .finally(() => { S.sugP = null })
+  return S.sugP
 }
 
 function renderPrepCard() {
@@ -548,7 +566,7 @@ async function loadHome(generated) {
 // que d'AJOUTER à la file, d'où une petite avance de 2-3 titres.
 // Elle part toujours d'un titre (5.36) : choisi, sinon ce qui joue sur Spotify
 const RADIO_MIX = [['mine', 'Mes titres'], ['mix', 'Quelques découvertes'], ['half', 'Moitié découvertes'], ['discover', 'Surtout des découvertes']]
-const RADIO_HINT = "Ce que tu écris ici complète ta demande actuelle (« plus énergique », « moins connu »…). Écris autre chose pour changer complètement de direction."
+const RADIO_HINT = "Ce que tu écris ici complète ta demande actuelle (« moins connu », « sans paroles »…). Écris autre chose pour changer complètement de direction."
 function radioCard() {
   const r = S.radio
   return `<button class="card radio-card tap ${r?.on ? 'on' : ''}" onclick="openRadio()"><span class="rc-ic">${ic('radio')}</span><span class="grow"><b>Mode radio</b><span class="small muted" style="display:block">${r?.on ? `En cours · ${esc(r.theme_label || '')}${r.current ? ' · ' + esc(r.current.name) : ''}` : 'Je choisis le titre suivant pendant que tu écoutes'}</span></span><span class="chev">${ic('chev')}</span></button>`
@@ -564,9 +582,9 @@ async function openRadio(seed = null) {
 
 // Réglages de la radio (5.29) : comme pour une playlist depuis un titre ;
 // modifiables pendant l'écoute (valent dès les titres suivants)
-const RADIO_SET_DEFAULTS = { scene: 'strict', energy: 0, vocals: 'any', popularity: 'any' }
+const RADIO_SET_DEFAULTS = { scene: 'strict', vocals: 'any', popularity: 'any' }
 function radioSetRows(cur, live) {
-  const keys = ['scene', 'energy', 'vocals', 'popularity']
+  const keys = ['scene', 'vocals', 'popularity']
   return keys.map(k => `<div class="label" style="margin:16px 0 8px">${MINE_LABELS[k]}</div><div class="chips">${MINE_OPTS[k].map(([v, l]) =>
     `<button class="chip ${cur[k] === v ? 'on' : ''}" aria-pressed="${cur[k] === v}" onclick="radioSet('${k}', ${JSON.stringify(v).replace(/"/g, "'")}, ${live})">${esc(l)}</button>`).join('')}</div>`).join('')
 }
@@ -726,10 +744,12 @@ function startQuestions() {
     document.querySelectorAll('[onclick="startQuestions()"]').forEach(b => { b.classList.add('loading'); b.setAttribute('aria-busy', 'true') })
     toast('Je prépare tes questions…')
     loadQuestions().then(() => {
+      // Ouvre seulement si tu attends encore ici : changer d'onglet annule (5.58)
+      const still = S.qWaiting
       S.qWaiting = false
       document.querySelectorAll('[onclick="startQuestions()"]').forEach(b => { b.classList.remove('loading'); b.removeAttribute('aria-busy') })
-      if (S.questions && S.screen === 'today' && !S.genJob && !S.inQuestions) startQuestions()
-      else if (!S.questions) toast('Les questions n\'ont pas pu charger, réessaie.', true)
+      if (still && S.questions && S.screen === 'today' && !S.genJob && !S.inQuestions) startQuestions()
+      else if (still && !S.questions) toast('Les questions n\'ont pas pu charger, réessaie.', true)
     })
     return
   }
@@ -768,12 +788,13 @@ function renderQuestion() {
     hint = "Coche 1 à 4 titres : je fais des playlists qui sonnent comme eux (ceux qui vont ensemble partagent la même). ▶ pour réécouter l'extrait."
     const sel = S.answers.sounds || []
     const sug = S.questions.suggestions || []
+    const sugLoading = S.questions.suggestions == null
     const extra = sel.filter(x => !sug.some(y => y.id === x.id))
     const card = (x, on) => `<div class="seed-card ${on ? 'on' : ''}" role="button" tabindex="0" aria-pressed="${on}" onclick="pickSound(${jsAttr(JSON.stringify({ id: x.id, label: x.label, cover: x.cover || '', artists: x.artists || [], genre: x.genre || '' }))})">
       <span class="cv">${x.cover ? `<img src="${esc(x.cover)}" alt="" loading="lazy">` : ic('note')}<span class="ck">${on ? ic('check') : ''}</span>
         <span class="pvw" onclick="event.stopPropagation()">${pvButton(x.id, 'btn round pv')}</span></span>
       <span class="t">${esc(x.label)}</span><span class="s">${esc((x.artists || [])[0] || '')}</span>${x.genre ? `<span class="g">${esc(x.genre)}</span>` : ''}</div>`
-    body = `<div class="seed-grid">${[...extra, ...sug].map(x => card(x, sel.some(y => y.id === x.id))).join('')}</div>
+    body = `${sugLoading ? '<p class="muted small"><span class="spinner"></span> Je choisis des titres à te proposer… tu peux déjà en chercher un.</p>' : ''}<div class="seed-grid">${[...extra, ...sug].map(x => card(x, sel.some(y => y.id === x.id))).join('')}</div>
       <div id="seed-groups">${groupsHtml()}</div>
       <button class="btn block" style="margin-top:14px" onclick="moreSuggestions()">${ic('refresh')}Autres titres <span class="muted small">(garde ceux cochés)</span></button>
       <div class="search" style="margin-top:14px">${ic('search')}<input type="search" id="seed-q" placeholder="Un autre titre…" oninput="seedSearch()"></div>
@@ -785,7 +806,6 @@ function renderQuestion() {
     body = `<div class="chips">${(S.questions.families || []).map(o => chip((cur || []).includes(o.value), `pick('avoid','${o.value}',true)`, o.label)).join('')}</div>`
   } else {
     hint = {
-      energy: "Je décale l'énergie de toutes tes playlists d'un cran, vers le calme ou vers la pêche.",
       time: 'La durée de tes playlists du jour.',
       discovery: 'La part de titres que tu ne connais pas encore.',
     }[q.dimension] || ''
@@ -916,6 +936,7 @@ function nextQ() {
 // ── génération ───────────────────────────────────────────────────────────
 async function generate(mode, context = null) {
   try {
+    if (mode === 'auto' && S.questions && S.questions.suggestions == null) await loadSuggestions()
     const body = { day: today(), mode, context }
     if (mode === 'guided') body.answers = S.answers
     const sumCtx = (S.status?.generation?.summary?.playlists || []).map(p => p.context)
@@ -1751,13 +1772,12 @@ async function rejectDisc(id, btn) {
 // ── mes playlists : depuis un titre, gardées (5.21) ──────────────────────
 // Remplacent les « permanentes » : on part d'un titre (de ta bibliothèque
 // ou de n'importe où sur Spotify) et de quelques réglages.
-const MINE_DEFAULTS = { minutes: 90, scene: 'near', discovery: 'balanced', popularity: 'any', energy: 0, vocals: 'any', note: '' }
+const MINE_DEFAULTS = { minutes: 90, scene: 'near', discovery: 'balanced', popularity: 'any', vocals: 'any', note: '' }
 const MINE_OPTS = {
   minutes: [[45, '45 min'], [60, '1 h'], [90, '1 h 30'], [120, '2 h'], [180, '3 h'], [300, '5 h']],
   scene: [['strict', 'Sa scène', "Les artistes de son univers, rien d'autre (plus courte s'il le faut)"], ['near', 'Et ses voisines', "Sa scène et celles qui s'en approchent"], ['open', "Le son d'abord", 'Tout ce qui sonne pareil, même ailleurs'], ['any', 'Tous styles', 'Le style compte peu : ce que tu demandes (calme, voix, message) prime']],
   discovery: [['comfort', 'Mes titres'], ['balanced', 'Quelques découvertes'], ['explore', 'Moitié découvertes'], ['adventure', 'Surtout des découvertes']],
   popularity: [['any', 'Peu importe'], ['underground', 'Peu connus'], ['known', 'Connus']],
-  energy: [[-1, 'Plus calme'], [0, 'Comme le titre'], [1, 'Plus intense']],
   vocals: [['any', 'Peu importe'], ['vocal', 'Chanté'], ['fewer', 'Peu de chant'], ['instrumental', 'Sans paroles']],
 }
 const MINE_LABELS = { minutes: 'Durée', scene: 'Rester dans', discovery: 'Découvertes', popularity: 'Notoriété des artistes', energy: 'Énergie', vocals: 'Voix' }
@@ -1813,7 +1833,7 @@ function drawCreate() {
     ${k === 'scene' ? `<p class="small muted" id="scene-hint" style="margin-top:6px">${esc(MINE_OPTS.scene.find(o => o[0] === c.settings.scene)[2])}</p>` : ''}`
   openSheet(`<h2 style="margin-bottom:4px">${c.sid ? 'Régler la playlist' : 'Nouvelle playlist'}</h2>
     ${c.sid ? '<p class="small muted">Elle sera recomposée avec ces réglages, dans la même playlist Spotify.</p>' : `<div class="label" style="margin:16px 0 8px">Titre de départ</div>${seedBox}`}
-    ${['minutes', 'scene', 'discovery', 'popularity', 'energy', 'vocals'].map(row).join('')}
+    ${['minutes', 'scene', 'discovery', 'popularity', 'vocals'].map(row).join('')}
     <div class="label" style="margin:18px 0 8px">Un mot de plus ?</div>
     <textarea id="create-note" placeholder="Facultatif. Ex. « rock doux », « pour coder la nuit », « planant »">${esc(c.settings.note || '')}</textarea>
     <button class="btn primary block" style="margin-top:18px" onclick="submitCreate()">${ic('wand')}${c.sid ? 'Recomposer' : 'Créer la playlist'}</button>`)

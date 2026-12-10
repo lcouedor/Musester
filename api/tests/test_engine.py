@@ -619,12 +619,77 @@ def test_an_old_classic_judged_of_the_era_is_kept():
     assert not note_ok({"energy": 3}, {**note, "ask_scores": {"jument": 1}}, t)
 
 
-def test_listening_time_targets_middle_of_range():
-    """« 2 à 4 h » vise 3 h par playlist, pas 2 h (5.57)."""
+def test_listening_time_is_a_target():
+    """Une durée visée par playlist, pas une fourchette (5.58)."""
     from daily.generate import build_intent
     from engine.params import DEFAULTS
     params = DEFAULTS
     sounds = [{"id": "a", "label": "A"}]
     got = {t: build_intent({"sounds": sounds, "time": t}, params)["durations"]["sound1"]
-           for t in ("short", "medium", "long", "allday")}
-    assert got == {"short": 45, "medium": 90, "long": 180, "allday": 300}
+           for t in ("short", "medium", "two", "long", "allday")}
+    assert got == {"short": 45, "medium": 90, "two": 120, "long": 180, "allday": 240}
+
+
+def test_unjudged_tracks_stay_in_play_while_the_request_is_checked():
+    """5.58 : pendant les tours de vérification, un titre pas encore jugé
+    reste en lice (il sera noté au tour suivant) ; au dernier, il sort.
+    Avant, seuls les premiers candidats étaient jamais notés."""
+    cat = make_catalog([("rock", 8, 4, True), ("rock", 60, 20, False)])
+    scored = {t: 3 for t in list(cat["tracks"])[:30]}
+    def run(open_):
+        note = {"ask": "x", "ask_scores": dict(scored), **({"ask_open": True} if open_ else {})}
+        intent = {"contexts": ["sound1"], "discovery": 0.4, "durations": {"sound1": 60},
+                  "seeds": {"sound1": {"kind": "track", "id": "rock_l0", "ids": ["rock_l0"], "label": "r"}},
+                  "notes": {"sound1": note}}
+        r = compose_day(cat, intent, merged(), seed=2)[0]
+        return set(r["tracks"]) | set(r.get("candidates") or [])
+    assert run(True) - set(scored)
+    assert not (run(False) - set(scored) - {"rock_l0"})
+
+
+def test_a_must_from_the_starting_tracks_scene_is_placed():
+    """5.58 : un indispensable de la scène du titre de départ entre avec le
+    seuil ordinaire (« Time » restait dehors à 0.56 de proximité)."""
+    from engine import compose as C
+    cat = make_catalog([("score", 30, 10, True)])
+    cat["priorities"][("track", "score_l5")] = "must"
+    plans = {"sound1": {"pre": [], "theme": "film score", "scene": {"score_l5": 0.36}}}
+    fits = {"sound1": {"score_l5": 0.56}}
+    for t in cat["tracks"].values():
+        t["_prio"], t["_base"] = ("normal", None), 0.5
+    cat["tracks"]["score_l5"]["_prio"] = ("must", "track")
+    rep = C._place_musts(cat, list(cat["tracks"].values()), plans, fits, merged())
+    assert plans["sound1"]["pre"] == ["score_l5"] and not rep["_unplaced"]
+    plans["sound1"].update(pre=[], scene={})
+    C._place_musts(cat, list(cat["tracks"].values()), plans, fits, merged())
+    assert plans["sound1"]["pre"] == []
+
+
+def test_ai_judgement_replaces_mood_tags_and_energy_is_never_asked():
+    """5.58 : un titre jugé par l'IA sur la demande n'est plus freiné en plus
+    par des étiquettes d'humeur (« planant » → rêveur, paisible) ; et
+    l'énergie n'est plus demandée : « plus calme » ne retire aucun titre."""
+    from engine.compose import _note_bonus, plan_note
+    line = {"id": "line", "f": {"family": "pop", "energy": 3, "vocals": "vocal", "moods": ["melancholic", "epic"]}}
+    note = {"moods": ["dreamy", "peaceful"]}
+    assert _note_bonus(line, note) < _note_bonus(line, {**note, "ask_scores": {"line": 1}})
+    intent = {"energy_shift": -1, "notes": {"sound1": {"calm": True, "energy_max": 2, "energy_shift": -1,
+                                                       "vocals": "vocal"}}}
+    n = plan_note(intent, "sound1")
+    assert not any(k in n for k in ("calm", "energy_max", "energy_shift", "energy_min")) and n["vocals"] == "vocal"
+    assert plan_note({"energy_shift": 1}, "sound1") is None
+
+
+def test_a_soundtrack_featuring_does_not_merge_two_scenes():
+    """5.58 : Hans Zimmer crédité avec Lady Gaga sur une bande originale :
+    un lien faible (genres différents), pas une même scène ; entre artistes
+    du même genre, un featuring relie toujours fort."""
+    from engine.scene import build_index, artist_sim
+    cat = make_catalog([("score", 6, 1, True), ("pop", 6, 1, True), ("rock", 6, 2, True)])
+    T = cat["tracks"]
+    T["pop_l0"]["artist_ids"] = ["pop_a0", "score_a0"]
+    T["rock_l0"]["artist_ids"] = ["rock_a0", "rock_a1"]
+    cat.pop("_scene_idx", None)
+    idx = build_index(cat)
+    assert artist_sim(idx, "pop_a0", "score_a0") < 0.15
+    assert artist_sim(idx, "rock_a0", "rock_a1") >= 0.85

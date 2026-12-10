@@ -17,3 +17,8 @@
 {"version": "5.55.0", "at": "2026-12-08T20:57:20", "cases": 2, "failed": 0, "prompt": 6.0, "scene": 8.5, "duration": 0.78, "intruders": 11, "llm_usd": 0.043, "only": ["theme-breton-cultes-voisines", "theme-breton-cultes"]}
 {"version": "5.56.0", "at": "2026-12-10T17:22:15", "cases": 1, "failed": 0, "prompt": 7.33, "scene": 8.0, "duration": 1.0, "intruders": 8, "llm_usd": 0.0325, "only": ["day-three-seeds-scoped"]}
 {"version": "5.56.0", "at": "2026-12-10T17:25:10", "cases": 1, "failed": 0, "prompt": 7.67, "scene": 8.33, "duration": 1.0, "intruders": 8, "llm_usd": 0.028, "only": ["day-three-seeds-scoped"]}
+{"version": "5.57.0", "at": "2026-12-10T17:35:47", "cases": 1, "failed": 0, "prompt": 6.0, "scene": 3.0, "duration": 1.0, "intruders": 13, "llm_usd": 0.033, "only": ["planant-self-aware"]}
+{"version": "5.57.0", "at": "2026-12-10T17:37:48", "cases": 1, "failed": 0, "prompt": 8.0, "scene": 8.0, "duration": 1.0, "intruders": 2, "llm_usd": 0.0248, "only": ["planant-self-aware"]}
+{"version": "5.57.0", "at": "2026-12-10T17:46:08", "cases": 1, "failed": 0, "prompt": 8.0, "scene": 8.0, "duration": 1.0, "intruders": 2, "llm_usd": 0.0243, "only": ["planant-self-aware"]}
+{"version": "5.57.0", "at": "2026-12-10T18:59:35", "cases": 13, "failed": 0, "prompt": 6.67, "scene": 8.07, "duration": 0.98, "intruders": 65, "llm_usd": 0.6425, "only": null}
+{"version": "5.57.0", "at": "2026-12-10T19:14:03", "cases": 4, "failed": 0, "prompt": 7.0, "scene": 8.17, "duration": 0.98, "intruders": 31, "llm_usd": 0.1073, "only": ["day-three-seeds-scoped", "planant-self-aware", "theme-breton-cultes-voisines", "genre-film"]}

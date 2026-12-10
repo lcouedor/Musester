@@ -27,9 +27,9 @@ DIMENSIONS = {
     "discovery": {"multi": False, "options": {
         "comfort": "Mes titres", "balanced": "Quelques découvertes",
         "explore": "Moitié découvertes", "adventure": "Surtout des découvertes"}},
-    "energy": {"multi": False, "options": {"low": "Plutôt calme", "normal": "Normale", "high": "Pleine forme"}},
-    "time": {"multi": False, "options": {"short": "Moins d'une heure", "medium": "1 à 2 h",
-                                         "long": "2 à 4 h", "allday": "Toute la journée"}},
+    # Des durées visées, pas des fourchettes (5.58)
+    "time": {"multi": False, "options": {"short": "45 min", "medium": "1 h 30", "two": "2 h",
+                                         "long": "3 h", "allday": "4 h"}},
 }
 # Questions sans formulation IA (saisie particulière côté app)
 SPECIAL = {
@@ -38,16 +38,14 @@ SPECIAL = {
                "Quels sons pour ta journée ?", "Tu pars de quels titres aujourd'hui ?"],
 }
 ENERGY_SHIFT = {"low": -1, "normal": 0, "high": 1}
-# Durée visée par playlist selon le temps d'écoute répondu (5.57) : le milieu
-# de la fourchette annoncée. Avant, un facteur sur la durée par défaut (80 min)
-# donnait 2 h pour « 2 à 4 h » et moins de 3 h pour « Toute la journée ».
-TIME_MINUTES = {"short": 45, "medium": 90, "long": 180, "allday": 300}
-QUESTIONS_VERSION = 6
+# Durée visée par playlist selon la réponse du matin (5.58 : une durée, plus
+# une fourchette ; avant 5.57, un facteur sur 80 min donnait 2 h pour « 2 à 4 h »)
+TIME_MINUTES = {"short": 45, "medium": 90, "two": 120, "long": 180, "allday": 240}
+QUESTIONS_VERSION = 7
 
 FALLBACK = {
     "discovery": ["Découvertes ou valeurs sûres ?", "On sort des sentiers battus ?",
                   "Envie de nouveauté aujourd'hui ?"],
-    "energy": ["Ton énergie du jour ?", "Tu te sens d'attaque ?"],
     "time": ["Combien de temps de musique aujourd'hui ?", "Tu vas écouter longtemps ?"],
 }
 
@@ -59,10 +57,10 @@ def habits(user_id: str, day: str) -> dict:
     for g in fetchall("""SELECT answers FROM generations WHERE user_id = ? AND status = 'done'
                          ORDER BY created_at DESC LIMIT 30""", (user_id,)):
         a = jloads(g["answers"], {})
-        for k in ("discovery", "energy", "time"):
+        for k in ("discovery", "time"):
             if k not in last and a.get(k):
                 last[k] = a[k]
-    return {"sounds": [], "discovery": last.get("discovery", "balanced"), "energy": last.get("energy", "normal"),
+    return {"sounds": [], "discovery": last.get("discovery", "balanced"),
             "time": last.get("time", "medium"), "avoid": []}
 
 
@@ -86,7 +84,7 @@ _SCHEMA = {
     "required": ["greeting", "questions"], "additionalProperties": False,
 }
 
-_SYSTEM = """Tu écris le mini-questionnaire quotidien d'une app perso qui prépare des playlists Spotify. Ton : complice, léger, varié, jamais niais, tutoiement, français. Pour chaque dimension demandée : une question courte (max 60 caractères) formulée différemment des jours précédents, et pour CHAQUE valeur fournie un NOUVEAU libellé court et imagé (max 22 caractères, commence par un emoji) qui ne recopie pas le libellé par défaut mais garde le même sens sans ambiguïté — garde exactement les mêmes "value". Les libellés d'une même question doivent être clairement distincts les uns des autres : deux options ne doivent jamais pouvoir se confondre (ex. ne pas écrire « Sur la route » et « En chemin »). Clarté avant tout : la question doit dire littéralement ce qu'elle demande, compréhensible sans réfléchir — aucune métaphore ni image dans la question (jamais « couleur », « teinte », « saveur », « mix », « carte blanche »…). Le sens de chaque dimension : energy = ton niveau d'énergie à toi ; time = combien de temps tu écouteras ; discovery = titres connus ou nouveaux. Les libellés restent explicites (l'emoji en plus, pas à la place du sens). Tu peux t'inspirer du jour, de la saison et du moment de la journée. Une phrase d'accueil courte (max 70 caractères)."""
+_SYSTEM = """Tu écris le mini-questionnaire quotidien d'une app perso qui prépare des playlists Spotify. Ton : complice, léger, varié, jamais niais, tutoiement, français. Pour chaque dimension demandée : une question courte (max 60 caractères) formulée différemment des jours précédents, et pour CHAQUE valeur fournie un NOUVEAU libellé court et imagé (max 22 caractères, commence par un emoji) qui ne recopie pas le libellé par défaut mais garde le même sens sans ambiguïté — garde exactement les mêmes "value". Les libellés d'une même question doivent être clairement distincts les uns des autres : deux options ne doivent jamais pouvoir se confondre (ex. ne pas écrire « Sur la route » et « En chemin »). Clarté avant tout : la question doit dire littéralement ce qu'elle demande, compréhensible sans réfléchir — aucune métaphore ni image dans la question (jamais « couleur », « teinte », « saveur », « mix », « carte blanche »…). Le sens de chaque dimension : time = combien de temps tu écouteras ; discovery = titres connus ou nouveaux. Les libellés restent explicites (l'emoji en plus, pas à la place du sens). Tu peux t'inspirer du jour, de la saison et du moment de la journée. Une phrase d'accueil courte (max 70 caractères)."""
 
 
 def _season(d: date) -> str:
@@ -94,7 +92,7 @@ def _season(d: date) -> str:
             "automne", "automne", "automne", "hiver"][d.month - 1]
 
 
-def build_questions(user_id: str, day: str, hour: int = 9) -> dict:
+def build_questions(user_id: str, day: str, hour: int = 9, with_suggestions: bool = True) -> dict:
     row = fetchone("SELECT data FROM daily_questions WHERE user_id = ? AND day = ?", (user_id, day))
     defaults = habits(user_id, day)
     if row:
@@ -102,7 +100,7 @@ def build_questions(user_id: str, day: str, hour: int = 9) -> dict:
         if data.get("v") == QUESTIONS_VERSION:
             data["defaults"] = defaults
             data["families"] = _families(user_id)
-            data["suggestions"] = _suggestions(user_id, day)
+            data["suggestions"] = _suggestions(user_id, day) if with_suggestions else None
             return data
 
     rng = random.Random(f"{user_id}-{day}")
@@ -111,7 +109,9 @@ def build_questions(user_id: str, day: str, hour: int = 9) -> dict:
     # enchaîner « Suivant ». Pas d'« humeur » ni de « moment » à choisir dans
     # une liste (trop dur à dire d'avance, et une activité dit mal quel son
     # on veut) : on part de titres (5.15), le reste se dit en texte libre.
-    asked = ["energy", "time", "discovery"]
+    # Plus de question d'énergie (5.58) : une playlist partie d'un titre est
+    # à son image ; « plus calme » se dit en mots si on y tient
+    asked = ["time", "discovery"]
 
     questions = None
     try:
@@ -137,8 +137,12 @@ def build_questions(user_id: str, day: str, hour: int = 9) -> dict:
                ON CONFLICT (user_id, day) DO UPDATE SET data = excluded.data""", (user_id, day, jdumps(data)))
     data["defaults"] = defaults
     data["families"] = _families(user_id)
-    data["suggestions"] = _suggestions(user_id, day)
+    data["suggestions"] = _suggestions(user_id, day) if with_suggestions else None
     return data
+
+
+def first_suggestions(user_id: str, day: str) -> list:
+    return _suggestions(user_id, day)
 
 
 def _suggestions(user_id: str, day: str) -> list:
@@ -173,6 +177,8 @@ def _validate(out: dict, asked: list):
             return None
         valid = DIMENSIONS[k]["options"]
         labels = {o["value"]: o["label"][:28] for o in q["options"] if o["value"] in valid}
+        if k == "time":
+            labels = {}  # une durée se lit telle quelle : pas de libellé réinventé
         opts = [{"value": v, "label": labels.get(v, l)} for v, l in valid.items()]
         qs.append({"dimension": k, "text": q["text"][:80], "multi": DIMENSIONS[k]["multi"], "options": opts})
     return qs
@@ -233,7 +239,7 @@ _FT_SCHEMA = {
 _FT_SYSTEM = """Traduis la demande libre d'un utilisateur (en français) en ajustements structurés pour un générateur de playlists. Contextes: """ + \
     ", ".join(f"{k}={v['desc']}" for k, v in BASE_CONTEXTS.items()) + \
     ". Univers: " + ", ".join(f"{k}={v}" for k, v in UNIVERSES.items()) + \
-    """. vibe='auto' si rien n'est dit sur l'ambiance. vocals : 'instrumental' si la musique doit rester sans paroles (concentration, lecture…), 'fewer' si peu de chant gênerait moins (en fond pendant une partie, une discussion…), 'vocal' si on veut chanter, 'any' sinon. calm : true seulement si le moment demande une musique douce et sans agressivité (s'endormir, lire, dîner calme…). energy_shift : -1 si le moment appelle plus calme, +1 si plus d'énergie, 0 sinon. moments : seulement si la demande décrit PLUSIEURS moments d'écoute distincts dans la journée (ex. « focus la journée et sport le soir » → 2 éléments) ; un élément par moment, avec label (2 à 4 mots, français, ex. « Sport du soir »), context (situation la plus proche), ses propres energy_shift / vocals / calm, minutes (0 si non précisé). Liste vide s'il n'y a qu'un moment ou aucun : les champs globaux suffisent alors. prefer_families / avoid_families : genres précis demandés ou refusés (« rock doux » → rock, pop rock), vides sinon. popularity : 'underground' si on demande des artistes peu connus / confidentiels / pas mainstream, 'known' si on veut des titres connus / des classiques, 'any' sinon. moods : 0 à 3 humeurs demandées (« mélancolique », « soirée pluvieuse » → melancholic, introspective), vide si aucune. dance : true seulement si on veut danser ou faire danser. energy_min / energy_max : bornes d'énergie absolues de 1 (très calme, ambient) à 5 (maximale), 0 si aucune borne n'est vraiment demandée ; ne mets 1 ou 2 que pour une demande très calme (« pour s'endormir », « méditation » → energy_max 2) ; une ambiance douce, fluide ou sans agressivité → energy_max 3 au plus bas ; « pour le sport à fond » → energy_min 4. era_from / era_to : années demandées (« années 80 » → 1980 / 1989), 0 sinon. languages : langues de chant demandées, vide sinon. genre_free : true si ce qui est demandé prime sur le genre du titre de départ (« Noël », « peu importe le style », une ambiance plus importante que le genre) et qu'on peut aller vers d'autres genres, false sinon. theme : sujet, occasion ou univers demandé que les autres champs ne disent pas (« Noël », « faire le sapin », « road trip », « cuisine italienne », « Halloween »), en 1 à 4 mots ; vide si la demande se dit entièrement avec les autres champs (une humeur, un genre, une énergie). theme_tracks : seulement si theme n'est pas vide, 15 à 20 vrais titres (artiste, titre officiel exact) qui collent au thème ET gardent l'esprit du reste de la demande (genres, énergie, époque), variés, pas que des évidences ; vide sinon. N'invente rien qui n'est pas demandé. durations seulement si une durée est explicitement mentionnée. summary: reformulation en 8 mots max."""
+    """. vibe='auto' si rien n'est dit sur l'ambiance. vocals : 'instrumental' si la musique doit rester sans paroles (concentration, lecture…), 'fewer' si peu de chant gênerait moins (en fond pendant une partie, une discussion…), 'vocal' si on veut chanter, 'any' sinon. calm : true seulement si le moment demande une musique douce et sans agressivité (s'endormir, lire, dîner calme…). energy_shift : -1 si le moment appelle plus calme, +1 si plus d'énergie, 0 sinon ; « planant », « aérien », « rêveur » décrivent une texture, pas un cran plus calme : energy_shift 0, energy_max 3. moments : seulement si la demande décrit PLUSIEURS moments d'écoute distincts dans la journée (ex. « focus la journée et sport le soir » → 2 éléments) ; un élément par moment, avec label (2 à 4 mots, français, ex. « Sport du soir »), context (situation la plus proche), ses propres energy_shift / vocals / calm, minutes (0 si non précisé). Liste vide s'il n'y a qu'un moment ou aucun : les champs globaux suffisent alors. prefer_families / avoid_families : genres précis demandés ou refusés (« rock doux » → rock, pop rock), vides sinon. popularity : 'underground' si on demande des artistes peu connus / confidentiels / pas mainstream, 'known' si on veut des titres connus / des classiques, 'any' sinon. moods : 0 à 3 humeurs demandées (« mélancolique », « soirée pluvieuse » → melancholic, introspective), vide si aucune. dance : true seulement si on veut danser ou faire danser. energy_min / energy_max : bornes d'énergie absolues de 1 (très calme, ambient) à 5 (maximale), 0 si aucune borne n'est vraiment demandée ; ne mets 1 ou 2 que pour une demande très calme (« pour s'endormir », « méditation » → energy_max 2) ; une ambiance douce, fluide ou sans agressivité → energy_max 3 au plus bas ; « pour le sport à fond » → energy_min 4. era_from / era_to : années demandées (« années 80 » → 1980 / 1989), 0 sinon. languages : langues de chant demandées, vide sinon. genre_free : true si ce qui est demandé prime sur le genre du titre de départ (« Noël », « peu importe le style », une ambiance plus importante que le genre) et qu'on peut aller vers d'autres genres, false sinon. theme : sujet, occasion ou univers demandé que les autres champs ne disent pas (« Noël », « faire le sapin », « road trip », « cuisine italienne », « Halloween »), en 1 à 4 mots ; vide si la demande se dit entièrement avec les autres champs (une humeur, un genre, une énergie). theme_tracks : seulement si theme n'est pas vide, 15 à 20 vrais titres (artiste, titre officiel exact) qui collent au thème ET gardent l'esprit du reste de la demande (genres, énergie, époque), variés, pas que des évidences ; vide sinon. N'invente rien qui n'est pas demandé. durations seulement si une durée est explicitement mentionnée. summary: reformulation en 8 mots max."""
 
 
 _KW = {

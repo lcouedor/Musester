@@ -212,10 +212,22 @@ def compose_day(catalog: dict, intent: dict, params: dict, seed: int = 0,
             continue
         ban = banned.get(ctx, set()) | banned.get("*", set())
         keep = neighbours(params, plan_note(intent, ctx)) * (3 if sounds.get(ctx, {}).get("scene_mode") == "any" else 1)
-        sfit = note_fits(group_fits(pool, sounds[ctx], ew, keep), pool, plan_note(intent, ctx),
+        sd_ = sounds.get(ctx) or {}
+        cut_mode = sd_.get("scene_mode") or ("near" if sd_.get("solo") else "open")
+        # Scène tenue (5.58) : le filtre de scène, plus bas, écarte déjà ce qui
+        # n'en est pas ; un cercle de son serré en plus laissait dehors des
+        # titres de la scène au son un peu différent (« Time » de Hans Zimmer,
+        # 149e voisin de « Darkest Night » pour 120 gardés)
+        wide = 2 if is_sound(ctx) and SCENE_CUT.get(cut_mode) else 1
+        sfit = note_fits(group_fits(pool, sounds[ctx], ew, keep * wide), pool, plan_note(intent, ctx),
                          sounds[ctx].get("family")) if is_sound(ctx) else None
         if sfit is not None:
             scenes[ctx], sfit = scene_fits(catalog, sounds[ctx], sfit, pool)
+            if wide > 1 and not scenes[ctx]:
+                # Pas d'index de scène : rien ne filtrera, on garde le cercle habituel
+                sfit = note_fits(group_fits(pool, sounds[ctx], ew, keep), pool, plan_note(intent, ctx),
+                                 sounds[ctx].get("family"))
+                scenes[ctx], sfit = scene_fits(catalog, sounds[ctx], sfit, pool)
         for t in pool:
             if t["id"] in ban:
                 continue
@@ -974,7 +986,12 @@ def _place_musts(catalog, pool, plans, fits, params):
                 continue
             for t in cands:
                 fit = fits[ctx].get(t["id"])
-                if fit is None or fit < params["must_fit_threshold"]:
+                # De la scène du titre de départ (5.58) : le seuil ordinaire
+                # suffit (« Time », de la scène de « Darkest Night », restait
+                # à 0.56 en son et n'était jamais placé)
+                in_scene = (plan.get("scene") or {}).get(t["id"], 0) >= SCENE_CUT["near"]
+                need = params["fit_threshold"] if in_scene else params["must_fit_threshold"]
+                if fit is None or fit < need:
                     continue
                 if t["id"] in plan["pre"]:
                     continue
@@ -1067,7 +1084,11 @@ def _fill(ctx, plan, ctx_fits, tracks, intent, params, rng, discovery, vibe, day
         # S'il y a de quoi faire la durée avec des titres qui y répondent
         # vraiment, les « neutres » sortent aussi (5.50, comme un thème) :
         # « pour coder concentré » ne garde pas une ouverture épique
-        hard.append(("ask_strong", lambda t: note["ask_scores"].get(t["id"], 1) < 2))
+        # Un titre pas encore jugé passe tant que la vérification tourne
+        # (5.58) : sinon seuls les premiers retenus étaient jamais notés, et
+        # un candidat juste derrière (« The Line ») ne pouvait plus entrer
+        dflt = 2 if note.get("ask_open") else 1
+        hard.append(("ask_strong", lambda t: note["ask_scores"].get(t["id"], dflt) < 2))
     if note.get("popularity") == "underground":
         hard.append(("fame", lambda t: (t.get("fame") or 0) >= 78))
     elif note.get("popularity") == "known":
@@ -1467,13 +1488,13 @@ def clean_note(nt: dict) -> dict:
         except (TypeError, ValueError):
             return 0
         return v if lo <= v <= hi else 0
-    return {"energy_shift": nt.get("energy_shift") or 0, "vocals": nt.get("vocals"), "calm": bool(nt.get("calm")),
+    return {"energy_shift": 0, "vocals": nt.get("vocals"), "calm": False,  # plus d'énergie demandée (5.58)
             "prefer_families": [f for f in nt.get("prefer_families") or [] if f in FAMILY_FR],
             "avoid_families": [f for f in nt.get("avoid_families") or [] if f in FAMILY_FR],
             "prefer_universes": nt.get("prefer_universes") or [],
             "popularity": nt.get("popularity") or "any",
             "vibe": nt.get("vibe") or "auto", "moods": list(nt.get("moods") or [])[:4], "dance": bool(nt.get("dance")),
-            "energy_min": num("energy_min", 1, 5), "energy_max": num("energy_max", 1, 5),
+            "energy_min": 0, "energy_max": 0,
             "era_from": num("era_from", 1900, 2100), "era_to": num("era_to", 1900, 2100),
             "languages": [l for l in nt.get("languages") or [] if l != "other"],
             "genre_free": bool(nt.get("genre_free")),
@@ -1513,7 +1534,18 @@ def plan_note(intent, ctx):
     se = (intent.get("_seed_energy") or {}).get(ctx)
     if se:
         out["seed_energy"] = se
+    # Plus d'énergie demandée (5.58) : partie d'un titre, une playlist est à
+    # son image ; seule compte la proximité avec lui (son, scène, énergie du
+    # titre). « Plus calme », « planant » ou « à fond » ne retirent plus un titre
+    for k in NO_ENERGY:
+        out.pop(k, None)
+    if not any(v not in (None, "any", "auto", [], 0, False, "") for k, v in out.items()
+               if k not in ("prefer_families", "avoid_families", "seed_energy")):
+        return None
     return out
+
+
+NO_ENERGY = ("energy_shift", "calm", "energy_min", "energy_max")
 
 
 
@@ -1552,10 +1584,14 @@ def _note_bonus(t, note) -> float:
         b -= 1.2 * max(0, e - (max(2, se - 1) + 0.5))
     elif shift > 0:
         b -= 1.2 * max(0, min(5, se + 1) - e)
-    # Ambiance et humeurs dites en mots (« mélancolique », « soirée pluvieuse »)
-    if note.get("vibe") not in (None, "auto"):
+    # Ambiance et humeurs dites en mots (« mélancolique », « soirée pluvieuse »).
+    # Déjà jugées par l'IA sur la demande entière (5.58) : son jugement
+    # remplace ces étiquettes, plus grossières (« planant » → rêveur, paisible
+    # écartait « The Line », que l'IA trouve planante) ; pas compté deux fois
+    judged = (note.get("ask_scores") or {}).get(t.get("id")) is not None
+    if not judged and note.get("vibe") not in (None, "auto"):
         b += 1.6 * vibe_score(f, note["vibe"])
-    if note.get("moods"):
+    if note.get("moods") and not judged:
         hits = len(set(f.get("moods") or []) & set(note["moods"]))
         b += 0.7 * min(2, hits) if hits else -0.4
     if note.get("dance"):

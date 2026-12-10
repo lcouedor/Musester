@@ -80,10 +80,7 @@ def clean_settings(raw: dict = None) -> dict:
     for k, opts in SETTINGS.items():
         v = (raw or {}).get(k)
         if k == "energy":
-            try:
-                v = int(v)
-            except (TypeError, ValueError):
-                v = None
+            continue  # plus réglable (5.58) : la radio suit le titre, et tes passages
         if v in opts:
             s[k] = v
     return s

@@ -417,14 +417,23 @@ def test_questions_ask_more_with_prefilled_defaults(client):
     q = client.get("/api/today?day=2026-12-01&hour=9").get_json()["data"]
     dims = [x["dimension"] for x in q["questions"]]
     assert dims[0] == "sounds"
-    for d in ("energy", "time", "discovery", "avoid"):
+    for d in ("time", "discovery", "avoid"):
         assert d in dims
-    assert "vibe" not in dims and "contexts" not in dims
+    # Plus de question d'énergie (5.58)
+    assert "vibe" not in dims and "contexts" not in dims and "energy" not in dims
+    # Des durées, pas des fourchettes (5.58)
+    tq = next(x for x in q["questions"] if x["dimension"] == "time")
+    assert [o["label"] for o in tq["options"]] == ["45 min", "1 h 30", "2 h", "3 h", "4 h"]
+    # Sans attendre les titres proposés, chargés à part (5.58)
+    lite = client.get("/api/today?day=2026-12-01&hour=9&lite=1").get_json()["data"]
+    assert lite["suggestions"] is None and lite["questions"]
+    only = client.get("/api/today?day=2026-12-01&only=suggestions").get_json()["data"]
+    assert len(only) >= 3
     sug = q["suggestions"]
     assert len(sug) >= 3 and len({x["id"] for x in sug}) == len(sug)
     # Des sons différents : pas trois titres du même genre en tête
     assert len({x["genre"] for x in sug[:3]}) >= 2
-    assert q["defaults"]["energy"] == "normal" and q["defaults"]["time"] == "medium"
+    assert q["defaults"]["time"] == "medium"
     assert {f["value"] for f in q["families"]} >= {"rock", "pop", "film score"}
 
 
@@ -531,11 +540,11 @@ def test_radio_text_refines_the_current_request(env, monkeypatch):
     monkeypatch.setattr(radio, "missing_scopes", lambda uid: [])
     FakePlayer.queue, FakePlayer.current = [], None
     sp = FakePlayer()
-    st = radio.start("u1", None, seed_track="rock1", sp=sp, text="rock calme")
-    assert st["notes"] == ["rock calme"] and st["retained"]
+    st = radio.start("u1", None, seed_track="rock1", sp=sp, text="rock calme sans paroles")
+    assert st["notes"] == ["rock calme sans paroles"] and st["retained"]
     assert radio.DEFAULTS["scene"] == "strict"
     s = radio.set_text("u1", "plus énergique", sp=sp)
-    assert s["text_mode"] == "refine" and s["notes"] == ["rock calme", "plus énergique"]
+    assert s["text_mode"] == "refine" and s["notes"] == ["rock calme sans paroles", "plus énergique"]
     assert "rock calme" in s["text"] and "énergique" in s["text"]
     s = radio.set_text("u1", "finalement plus doux", sp=sp)
     assert len(s["notes"]) == 3 and "rock calme" in s["text"]
@@ -863,15 +872,16 @@ def test_underground_note_holds_back_famous_artists():
 
 def test_ambient_note_prefers_calm_instrumentals():
     """5.36 : « planant » n'a plus de code à part, il passe par les critères
-    généraux (énergie max, peu de chant, humeurs, style libre)."""
+    généraux (peu de chant, humeurs, style libre). 5.58 : plus de borne
+    d'énergie, seule la proximité avec le titre de départ en décide."""
     from engine.compose import _note_bonus, clean_note
     from daily.questions import _keywords
     note = clean_note(_keywords("quelque chose de planant", {}))
-    assert note["energy_max"] == 3 and note["genre_free"] and note["vocals"] == "fewer"
+    assert note["energy_max"] == 0 and note["genre_free"] and note["vocals"] == "fewer"
     pad = {"id": "a", "f": {"family": "ambient", "energy": 1, "vocals": "instrumental", "heaviness": 1, "lyrics_focus": 0,
                             "moods": ["dreamy"]}}
     song = {"id": "b", "f": {"family": "pop", "energy": 3, "vocals": "vocal", "heaviness": 2, "lyrics_focus": 1}}
-    assert _note_bonus(pad, note) > _note_bonus(song, note) + 2
+    assert _note_bonus(pad, note) > _note_bonus(song, note) + 1.5
 
 
 def test_my_playlist_from_a_track_is_kept_with_its_settings(env, monkeypatch):
