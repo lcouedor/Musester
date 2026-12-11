@@ -1365,3 +1365,27 @@ def test_classics_means_the_songs_themselves_are_known(env, monkeypatch):
     r = ft.create(FakeJob(), "u1", "rock1", {"minutes": 45, "scene": "near", "note": "les classiques"})
     ids = FakeSpotify.playlists[r["spotify_id"]]["items"]
     assert len(ids) >= 5 and not set(low) & set(ids)
+
+
+def test_table_copies_only_reread_what_changed(client):
+    """5.59 : analyses audio et proches d'artistes gardés en mémoire ; seules
+    les nouvelles analyses sont relues, les proches quand la table change."""
+    from engine import tablecache as tc
+    tc._FORCE["on"] = True
+    tc.clear()
+    try:
+        _audio("a1", {"x": 1})
+        assert set(tc.audio_rows()) == {"a1"}
+        db.execute("""INSERT INTO audio_analysis (track_id, status, features, embedding, analyzed_at)
+                      VALUES ('a2', 'ok', '{}', '[]', '2026-12-02T00:00:00Z')""")
+        assert set(tc.audio_rows()) == {"a1", "a2"}
+        db.execute("UPDATE audio_analysis SET status = 'error', analyzed_at = '2026-12-03T00:00:00Z' WHERE track_id = 'a1'")
+        assert set(tc.audio_rows()) == {"a2"}
+        db.execute("INSERT INTO artist_related (artist_id, rel_dz, rel_name, rel_norm, rank) VALUES ('x', '1', 'Y', 'y', 2)")
+        assert tc.related_rows() == [("x", "y", 2)]
+        db.execute("INSERT INTO artist_related (artist_id, rel_dz, rel_name, rel_norm, rank) VALUES ('x', 'ai:2', 'Z', 'z', 3)")
+        db.execute("INSERT INTO artist_related (artist_id, rel_dz, rel_name, rel_norm, rank) VALUES ('x', '3', 'W', 'w', 1)")
+        assert sorted(tc.related_rows()) == [("x", "w", 1), ("x", "y", 2)]
+    finally:
+        tc._FORCE["on"] = False
+        tc.clear()

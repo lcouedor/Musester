@@ -91,7 +91,10 @@ def load(track_ids=None) -> dict:
         rows = fetchall(f"""SELECT track_id, features, embedding FROM audio_analysis
                             WHERE status = 'ok' AND track_id IN ({ph})""", list(want))
     else:
-        rows = fetchall("SELECT track_id, features, embedding FROM audio_analysis WHERE status = 'ok'")
+        # Copie en mémoire, seules les nouvelles analyses sont relues (5.59)
+        from engine.tablecache import audio_rows
+        rows = [{"track_id": k, "features": f, "embedding": e} for k, (f, e) in audio_rows().items()
+                if want is None or k in want]
     out = {}
     for r in rows:
         if want is not None and r["track_id"] not in want:

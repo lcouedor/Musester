@@ -93,12 +93,14 @@ def build_index(catalog) -> dict:
         # « ai: » (avant 5.46) : artistes nommés par l'IA pour une DEMANDE
         # (« musiques bretonnes ») rangés à tort comme proches du titre de
         # départ (OOMPH! se retrouvait voisin de Matmatah) : ignorés
-        rows = fetchall("SELECT artist_id, rel_norm, rank FROM artist_related WHERE rel_dz NOT LIKE ?", ("ai:%",))
+        # Copie en mémoire, relue seulement quand la table change (5.59)
+        from engine.tablecache import related_rows
+        rows = related_rows()
     except Exception:  # table pas encore créée (tests)
         rows = []
-    for r in rows:
-        if r["artist_id"] in names:
-            rel.setdefault(r["artist_id"], {})[r["rel_norm"]] = r["rank"] or 25
+    for aid, rn, rank in rows:
+        if aid in names:
+            rel.setdefault(aid, {})[rn] = rank or 25
     direct = {}
 
     def link(a, b, w):
