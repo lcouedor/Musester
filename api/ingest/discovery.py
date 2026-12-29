@@ -258,7 +258,13 @@ def refresh(sp: Spotify, user_id: str, catalog: dict, job=None, budget: int = 70
     rng.shuffle(deepen)
     stats["deepen"] = _explore_items(sp, pool, deepen[:4], rng)
 
-    seeds = _seed_artists(user_id, catalog)
+    # Réserve par scène (5.61) : on ne cherche plus autour des artistes dont
+    # la scène a déjà assez de titres jamais proposés
+    from ingest.reserve import Reserve
+    res = Reserve(user_id)
+    all_seeds = _seed_artists(user_id, catalog)
+    seeds = [s for s in all_seeds if res.artist_ok(s[1])]
+    stats["reserve"] = {"total": res.total, "seeds": f"{len(seeds)}/{len(all_seeds)}"}
     known_names = {norm(name) for t in catalog["tracks"].values() if t["liked"] for name in t["artist_names"]}
 
     # --- 1c. titres phares d'artistes connus (hors likes)
@@ -298,7 +304,9 @@ def refresh(sp: Spotify, user_id: str, catalog: dict, job=None, budget: int = 70
     # précédents ne les couvrent pas : albums au hasard, titres phares)
     step("nouvelles sorties")
     try:
-        stats["new_release"] = _new_releases(sp, pool, seeds[:12], rng, int(budget * 0.15))
+        # Les nouvelles sorties de tes artistes passent même quand leur scène
+        # est fournie : ce sont des nouveautés, pas du stock
+        stats["new_release"] = _new_releases(sp, pool, all_seeds[:12], rng, int(budget * 0.15))
     except SpotifyError as e:
         logger.info("new releases failed: %s", e)
 
@@ -336,10 +344,10 @@ def refresh(sp: Spotify, user_id: str, catalog: dict, job=None, budget: int = 70
 
     # --- 3. élargissement par l'IA (hebdomadaire)
     last_ai = state_get(user_id, "last_ai_discovery")
-    if not last_ai or days_since(last_ai) >= 6:
+    if (not last_ai or days_since(last_ai) >= 6) and not res.full:
         step("élargissement des goûts (IA)")
         try:
-            stats["ai_bridge"] = _ai_bridges(sp, user_id, catalog, seeds, pool, known_names)
+            stats["ai_bridge"] = _ai_bridges(sp, user_id, catalog, seeds, pool, known_names, res)
             state_set(user_id, "last_ai_discovery", now_iso())
         except Exception as e:
             logger.warning("AI discovery failed: %s", e)
@@ -366,10 +374,10 @@ _AI_SCHEMA = {
 _AI_SYSTEM = """You are a music discovery guide. Given a listener's taste profile, suggest artists they very likely do NOT know yet, that widen their taste PROGRESSIVELY: each suggestion must be a clear bridge from one artist they love (similar energy or mood or instrumentation) while leaning into a neighbouring style. Never jump to unrelated styles. Avoid the most famous mainstream artists and avoid every artist listed as known. For each artist give its 2 most representative studio tracks (exact official titles), the known artist it bridges from, and a 6-10 word French reason."""
 
 
-def _ai_bridges(sp, user_id, catalog, seeds, pool, known_names) -> int:
+def _ai_bridges(sp, user_id, catalog, seeds, pool, known_names, res=None) -> int:
     fams = {}
     for t in catalog["tracks"].values():
-        if t["liked"] and t.get("f"):
+        if t["liked"] and t.get("f") and (res is None or res.subgenre_ok(t["f"].get("subgenre"))):
             fams[t["f"].get("subgenre") or t["f"].get("family")] = fams.get(t["f"].get("subgenre") or t["f"].get("family"), 0) + 1
     top_styles = sorted(fams, key=lambda k: -fams[k])[:15]
     loved = [name for _a, name, _v in seeds[:25]]

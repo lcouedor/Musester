@@ -1389,3 +1389,26 @@ def test_table_copies_only_reread_what_changed(client):
     finally:
         tc._FORCE["on"] = False
         tc.clear()
+
+
+def test_reserve_is_capped_per_scene(client):
+    """5.61 : plus de recherche de fond autour d'un artiste dont la scène a
+    déjà assez de titres jamais proposés ; une scène peu fournie, oui."""
+    from ingest import reserve as R
+    db.execute("INSERT INTO subgenre_scenes (subgenre, scene, updated_at) VALUES ('metalcore', 'Metalcore', 'x')")
+    db.execute("INSERT INTO subgenre_scenes (subgenre, scene, updated_at) VALUES ('celtic rock', 'Rock celtique', 'x')")
+    rows = [("m%d" % i, "Band%d" % (i % 5), "metalcore") for i in range(R.SCENE_TARGET)] + [("c1", "Matmatah", "celtic rock")]
+    for tid, artist, sg in rows:
+        db.execute("INSERT INTO tracks (id, name, artist_ids, artist_names) VALUES (?, ?, '[]', ?)",
+                   (tid, tid, jdumps([artist])))
+        db.execute("INSERT INTO track_ai (track_id, data, classified_at) VALUES (?, ?, 'x')",
+                   (tid, jdumps({"subgenre": sg})))
+        db.execute("""INSERT INTO discovery (user_id, track_id, source, added_at) VALUES ('u1', ?, 'crawl', 'x')""", (tid,))
+    res = R.Reserve("u1")
+    assert res.by_scene["Metalcore"] == R.SCENE_TARGET
+    assert not res.artist_ok("Band1") and res.artist_ok("Matmatah") and res.artist_ok("Inconnu")
+    assert not res.subgenre_ok("metalcore") and res.subgenre_ok("celtic rock")
+    # Un titre déjà proposé ne compte plus dans la réserve
+    db.execute("""INSERT INTO proposals (user_id, playlist_id, track_id, day, proposed_at, category, position)
+                  VALUES ('u1', 'p', 'm0', '2026-12-01', '2026-12-01T00:00:00Z', 'new_artist', 0)""")
+    assert R.Reserve("u1").artist_ok("Band1")

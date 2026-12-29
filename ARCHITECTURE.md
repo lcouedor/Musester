@@ -230,6 +230,10 @@ Depuis 5.60 :
 - « Découvertes likées » : une seule mesure (`stats.liked_thanks_ids`) pour l'historique et les statistiques ; l'historique comptait aussi un titre déjà écouté avant d'être proposé.
 - Banc : pic de mémoire réel de chaque création et l'étape où il survient.
 
+Depuis 5.61 :
+- Réserve de découvertes par scène (`ingest/reserve.py`) : la réserve (découvertes actives jamais proposées, plus les candidats de la nuit pas encore repris) est comptée par scène (sous-genre → `subgenre_scenes` ; sans classement, scène de l'artiste). La recherche de fond (exploration de la nuit, découverte quotidienne : titres phares, artistes proches, élargissement IA) ne part plus d'un artiste dont la scène a déjà 80 titres en réserve ; garde-fou à 4 000 au total. Restent libres : nouvelles sorties de tes artistes, albums enregistrés, artistes à explorer, et tout ce qu'une demande cherche.
+- Onglet « À approfondir » (suggestions d'artistes et d'albums à explorer) retiré de « Mes goûts » : explorer reste un choix fait sur la fiche d'un artiste ou d'un album. Routes `/api/suggestions` et `/api/explore` gardées.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from db import fetchall, executemany, execute  # noqa: E402
 from schema import init_schema  # noqa: E402
 
-POOL_CAP = 2500          # au-delà, on arrête d'explorer pour cet utilisateur
+POOL_CAP = 4000          # garde-fou (5.61 : la limite utile est la réserve par scène, ingest/reserve.py)
 ANCHOR_REST_DAYS = 10    # un ancrage déjà exploré se repose
 
 
@@ -78,7 +78,7 @@ def dz_artist_id(name, known=None):
     return None
 
 
-def anchors(uid, n, rng):
+def anchors(uid, n, rng, res=None):
     """Artistes de départ, pondérés : écoutes et likes récents, découvertes
     gardées, et voisins des nuits précédentes que tu as écoutés (le pas
     suivant de la marche)."""
@@ -125,7 +125,8 @@ def anchors(uid, n, rng):
     rest = _iso(datetime.now(timezone.utc) - timedelta(days=ANCHOR_REST_DAYS))
     recent = {norm(r["anchor"]) for r in fetchall(
         "SELECT DISTINCT anchor FROM crawl_candidates WHERE user_id = ? AND created_at >= ?", (uid, rest))}
-    cands = [(k, v) for k, v in w.items() if norm(k[0]) not in recent]
+    # Réserve par scène (5.61) : pas d'ancrage dans une scène déjà fournie
+    cands = [(k, v) for k, v in w.items() if norm(k[0]) not in recent and (res is None or res.artist_ok(k[0]))]
     out = []
     while cands and len(out) < n:
         tot = sum(v ** 0.7 for _, v in cands)
@@ -144,6 +145,10 @@ def crawl_user(uid, per_user, n_anchors, rng):
                          AND status = 'active'""", (uid,))[0]["n"]
     if active >= POOL_CAP:
         return {"skipped": "pool plein", "active": active}
+    from ingest.reserve import Reserve
+    res = Reserve(uid)
+    if res.full:
+        return {"skipped": "réserve pleine", "reserve": res.total}
     known, titles = set(), set()
     for r in fetchall("""SELECT t.name, t.artist_names FROM tracks t WHERE t.id IN (
                            SELECT track_id FROM library WHERE user_id = ?
@@ -158,7 +163,7 @@ def crawl_user(uid, per_user, n_anchors, rng):
     now = _iso(datetime.now(timezone.utc))
     rows, per_artist = [], Counter()
     budget = min(per_user, POOL_CAP - active)
-    for name, dz_known in anchors(uid, n_anchors, rng):
+    for name, dz_known in anchors(uid, n_anchors, rng, res):
         if len(rows) >= budget:
             break
         aid = dz_artist_id(name, dz_known)

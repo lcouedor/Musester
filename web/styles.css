@@ -590,9 +590,7 @@ input[type=file] { font: var(--t-small); color: var(--text-2); }
 .progress-card b { font: 800 15.5px var(--font); display: block; }
 .progress-card .muted { font: var(--t-small); }
 .lib-sentence { font: var(--t-small); color: var(--text-2); margin: 8px 0 4px; }
-.disc-row .reason, .sug-row .reason { white-space: normal; height: auto; min-height: 24px; padding: 3px 9px; border-radius: 10px; }
-.sug-row { align-items: flex-start; }
-.sug-row .cover { margin-top: 4px; }
+.disc-row .reason { white-space: normal; height: auto; min-height: 24px; padding: 3px 9px; border-radius: 10px; }
 
 /* À trancher */
 .judge { padding: 14px 16px; transition: opacity .25s, transform .25s; }

@@ -3,7 +3,7 @@ const API = ['localhost', '127.0.0.1'].includes(location.hostname) ? '' : 'https
 const TOKEN_KEY = 'musester_token'
 const CAT_FR = { familiar: 'Valeur sûre', wave: 'Like récent', rediscovery: 'Redécouverte', heard: 'Déjà écouté', deep_cut: 'Artiste connu, titre nouveau', new_artist: 'Nouvel artiste' }
 const CAT_ORDER = ['familiar', 'wave', 'rediscovery', 'heard', 'deep_cut', 'new_artist']
-const VERSION = '5.60.0'
+const VERSION = '5.61.0'
 // Du plus négatif (en haut) au plus positif (en bas)
 const STATUS_ORDER = ['avoid', 'normal', 'deepen', 'favorite', 'must']
 const STATUS_WORD = { avoid: 'Pas pour moi', normal: 'Normal', deepen: 'À explorer', favorite: "J'adore", must: 'Indispensable' }
@@ -94,7 +94,7 @@ const jsAttr = (s) => esc(JSON.stringify(String(s ?? '')))
 // le bouton touché tourne (et ne se relance pas) — sinon on croit à un bug
 let lastTap = null, netN = 0
 document.addEventListener('pointerdown', (e) => {
-  const el = e.target.closest && e.target.closest('button, .chip, .track, .sug-row, [onclick]')
+  const el = e.target.closest && e.target.closest('button, .chip, .track, [onclick]')
   lastTap = el ? { el, t: Date.now() } : null
 }, true)
 function netStart(path, quiet) {
@@ -1518,7 +1518,7 @@ async function setStatus(scope, itemId, status, label) {
 }
 
 // ── mes goûts ────────────────────────────────────────────────────────────
-const LIB_TABS = [['track', 'Titres'], ['artist', 'Artistes'], ['album', 'Albums'], ['disc', 'Découvertes'], ['deep', 'À approfondir'], ['judge', 'À trancher']]
+const LIB_TABS = [['track', 'Titres'], ['artist', 'Artistes'], ['album', 'Albums'], ['disc', 'Découvertes'], ['judge', 'À trancher']]
 const TYPE_PLURAL = { track: 'titres', artist: 'artistes', album: 'albums' }
 
 function renderLibrary() {
@@ -1539,7 +1539,7 @@ function renderLibBody() {
   const box = $('lib-body')
   if (!box) return
   if (S.lib.tab === 'disc') return renderDiscovery(box)
-  if (S.lib.tab === 'deep') return renderSuggestions(box)
+  if (!LIB_TABS.some(([t]) => t === S.lib.tab)) S.lib.tab = 'track'
   if (S.lib.tab === 'judge') return renderJudge(box)
   const k = S.lib.tab
   const filters = [['all', 'Tous'], ['must', 'Indispensables'], ['favorite', "J'adore"], ['deepen', 'À explorer'], ['avoid', 'Pas pour moi']]
@@ -1728,41 +1728,6 @@ function togglePreview(id) {
   if (_pvId !== id) { _pv.src = st.url; _pvId = id }
   _pvOn = true; syncPv()
   _pv.play().catch(() => { _pvOn = false; syncPv() })
-}
-
-// Artistes / albums à approfondir, repérés automatiquement
-const SUGGEST_ICON = { few_known: 'headphones', saved_unplayed: 'disc', adopted: 'sparkle' }
-async function renderSuggestions(box) {
-  box.innerHTML = skeleton(4)
-  let items
-  try { items = await api('/api/suggestions') } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; return }
-  box.innerHTML = `<div class="info" style="margin-top:0">${ic('compass')}<span>Des artistes et albums que tu gagnerais à creuser. « À explorer » : je glisse 2 ou 3 de leurs titres que tu ne connais pas chaque jour, dans les playlists où ils vont bien.</span></div>
-    ${items.length ? `<div class="list" style="margin-top:8px">${items.map(i => `
-      <div class="track sug-row" data-k="${i.scope}:${i.id}">${cover(i.cover, i.scope === 'artist')}
-        <div class="grow"><div class="tt">${esc(i.name)}</div><div class="ta">${i.scope === 'album' ? 'Album' : 'Artiste'}${i.sub ? ' · ' + esc(i.sub) : ''}</div>
-        <div class="reasons"><span class="reason">${ic(SUGGEST_ICON[i.kind] || 'info')}${esc(i.reason)}</span></div>
-        <div class="row" style="margin-top:10px;gap:8px"><button class="btn small" style="background:var(--text);color:var(--bg)" onclick="exploreItem('${i.scope}','${i.id}',this)">${ic('compass')}À explorer</button>
-        <button class="btn small ghost" onclick="dismissSug('${i.scope}','${i.id}',this)">Pas maintenant</button></div></div></div>`).join('')}</div>`
-      : `<div class="card empty">${ic('compass', 'big')}Rien à te suggérer pour l'instant : ça viendra avec tes écoutes.</div>`}`
-  S.sugItems = Object.fromEntries(items.map(i => [`${i.scope}:${i.id}`, i]))
-}
-
-async function exploreItem(scope, id, btn) {
-  const row = btn.closest('.sug-row')
-  const it = (S.sugItems || {})[`${scope}:${id}`] || {}
-  btn.disabled = true
-  try {
-    const { job_id } = await api('/api/explore', { method: 'POST', body: { scope, item_id: id, label: it.name } })
-    row.querySelector('.row').innerHTML = `<span class="small muted row"><span class="spinner"></span>Je cherche des titres…</span>`
-    const j = await pollJob(job_id)
-    const n = j.result?.added || 0
-    if (row.isConnected) row.querySelector('.row').innerHTML = `<span class="small row">${ic('check')}À explorer${n ? ` · ${n} titres trouvés` : ''}</span>`
-    if (j.status === 'error') toast(j.error || 'Recherche impossible', true)
-  } catch (e) { btn.disabled = false; toast(e.message, true) }
-}
-
-async function dismissSug(scope, id, btn) {
-  try { await api('/api/suggestions/dismiss', { method: 'POST', body: { scope, item_id: id } }); btn.closest('.sug-row').remove() } catch (e) { toast(e.message, true) }
 }
 
 async function rejectDisc(id, btn) {
