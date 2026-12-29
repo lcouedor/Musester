@@ -361,7 +361,6 @@ input[type=file] { font: var(--t-small); color: var(--text-2); }
 .radio-card { display: flex; width: 100%; align-items: center; gap: 14px; text-align: left; color: var(--text); padding: 14px 16px; }
 .radio-card .rc-ic { width: 42px; height: 42px; border-radius: 12px; background: var(--surface-2); display: grid; place-items: center; flex: none; }
 .radio-card .rc-ic .ic { color: var(--accent); }
-.radio-card.on .rc-ic { background: var(--accent-soft); }
 .radio-card b { font: 800 16px var(--font); }
 
 /* Préparation, génération */

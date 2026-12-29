@@ -1,32 +1,17 @@
-"""Mode radio : Musester choisit le titre suivant pendant que tu écoutes.
+"""Radio : un départ choisi par Musester, puis Spotify enchaîne.
 
-Spotify ne permet ni de lire ni de modifier finement la file d'attente : on
-ne peut qu'y AJOUTER des titres. Le moteur garde donc une petite avance (2-3
-titres choisis à l'avance), pour pouvoir changer de direction vite.
+5.62 : la radio ne suit plus l'écoute (elle n'était pilotée que tant que
+l'app restait ouverte à l'écran ; téléphone verrouillé, elle s'arrêtait au
+bout de 2-3 titres et la lecture automatique de Spotify prenait le relais).
+Elle fait désormais seulement le départ : à partir d'un titre (choisi, sinon
+ce qui joue sur Spotify, sinon le dernier écouté) et de ce que tu écris
+(« musiques de Noël rock »), 8 titres qui SONNENT comme lui (empreinte audio,
+caractéristiques, genre voisin), découvertes comprises selon le réglage, vont
+dans l'emplacement « Musester · Radio » et la lecture démarre. Ensuite, la
+lecture automatique de Spotify enchaîne, orientée par ces titres.
 
-Fonctionnement (piloté par l'app ouverte, qui appelle `tick` toutes les
-~20 s : l'instance serveur peut dormir, l'app non) :
-- démarrage : l'emplacement Spotify « Musester · Radio » reçoit 3 titres de
-  départ et la lecture est lancée dessus ; puis 2-3 titres en file ;
-- à chaque changement de titre : écouté moins de la moitié → skip (enregistré
-  dans `skips`, il nourrit la fatigue comme les autres) ;
-- 2 skips d'affilée → changement de direction : un genre voisin, ou un cran
-  d'énergie en plus ou en moins ;
-- la file est complétée dès qu'il reste moins de 2 titres d'avance.
-Elle part toujours d'un titre (5.36 : choisi, sinon ce qui joue sur Spotify,
-sinon le dernier écouté) et suit son SON (empreinte audio Essentia +
-caractéristiques + genre voisin), pas un moment d'écoute. L'ancrage sur le titre de départ s'allège à mesure que tu
-écoutes (la radio suit aussi ce que tu gardes) ; deux skips d'affilée
-l'éloignent de ce que tu as passé.
-Découvertes : pas de réserve, une promenade de proche en proche — les voisins
-(radio d'artiste Deezer) du dernier titre gardé, jamais écoutés, vérifiés sur
-Spotify ; un skip fait repartir du titre gardé précédent.
-Ce que tu écris (5.36) : une demande en mots, comme pour une playlist
-(« musiques de Noël rock »). Écrire de nouveau pendant l'écoute la complète
-(« plus énergique », puis « plus doux finalement » : toujours Noël rock) ;
-une demande sans rapport la remplace. Le fil est gardé dans `notes`.
-Si tu lances autre chose sur Spotify, la radio se met en veille (elle
-n'ajoute rien à la file tant que ce n'est pas l'un de ses titres qui joue).
+Spotify ouvert mais rien en cours : la lecture vise directement l'appareil où
+Spotify est ouvert.
 
 Nécessite Spotify Premium et les autorisations user-read-playback-state /
 user-modify-playback-state.
@@ -35,7 +20,6 @@ import logging
 import random
 import threading
 import time
-from datetime import datetime, timezone
 
 import config
 from daily import rules as rules_mod
@@ -55,15 +39,11 @@ from util import jloads, now_iso, settings_get, state_get, state_set, local_toda
 logger = logging.getLogger(__name__)
 
 RADIO_NAME = "Musester · Radio"
-RADIO_DESC = "Musester · mode radio : le titre suivant est choisi pendant que tu écoutes."
-LEAD_MIN, LEAD_MAX = 2, 3
-SKIP_RATIO = 0.5
-TURN_AFTER = 2          # skips d'affilée avant de changer de direction
-START_TRACKS = 3
+RADIO_DESC = "Musester · radio : un départ choisi pour toi, puis Spotify enchaîne dans la même veine."
+START_TRACKS = 8  # 5.62 : le départ suffit, Spotify enchaîne
 RADIO_SCENE_W = 2.4     # la scène cadre la radio (5.22)
 # Mes titres, quelques découvertes (≈ 1 sur 3), moitié, surtout des découvertes
 MIXES = {"mine": 0.05, "mix": 0.4, "half": 0.65, "discover": 0.9}
-FRESH_LOW, FRESH_MAX_FETCH = 3, 40
 NEW_FLOOR = 0.6   # ressemblance sonore minimale d'un titre inconnu au point de départ
 # Réglages (5.29), comme pour une playlist depuis un titre ; modifiables
 # pendant l'écoute, ils valent pour les titres suivants
@@ -125,12 +105,29 @@ def missing_scopes(uid: str) -> list:
     return [s for s in config.RADIO_SCOPE if s not in have]
 
 
+def play(sp, context_uri: str):
+    """Lance la lecture. Spotify ouvert mais rien en cours (aucun appareil
+    « actif ») : on vise directement l'appareil, celui où Spotify est ouvert,
+    au lieu de demander de lancer un titre d'abord (5.62)."""
+    try:
+        return sp.play_context(context_uri)
+    except SpotifyError as e:
+        if e.status != 404 and "no active device" not in (str(e) or "").lower():
+            raise
+        devices = [d for d in sp.devices() if d.get("id") and not d.get("is_restricted")]
+        if not devices:
+            raise
+        rank = {"Smartphone": 0, "Computer": 1}
+        dev = sorted(devices, key=lambda d: (not d.get("is_active"), rank.get(d.get("type"), 2)))[0]
+        return sp.play_context(context_uri, device_id=dev["id"])
+
+
 def _friendly(e: SpotifyError) -> str:
     msg = (str(e) or "").lower()
     if e.status == 403 or "premium" in msg:
         return "Le mode radio nécessite Spotify Premium."
     if e.status == 404 or "no active device" in msg:
-        return "Aucun appareil Spotify actif : lance la lecture de n'importe quel titre sur ton téléphone ou ton ordinateur, puis réessaie."
+        return "Spotify n'est ouvert sur aucun de tes appareils : ouvre l'app Spotify, puis réessaie."
     if e.status == 401:
         return "Reconnecte Spotify pour autoriser le mode radio."
     return f"Spotify : {e}"
@@ -173,36 +170,6 @@ def public(uid, st=None) -> dict:
 
 
 # ------------------------------------------------------- ce que tu écris
-_THREAD_SYSTEM = """Tu suis une radio musicale guidée par du texte. On te donne les demandes déjà faites, dans l'ordre, puis la nouvelle. Décide si la nouvelle COMPLÈTE la demande en cours (« plus énergique », « moins connu », « sans paroles », « plus doux finalement », « et un peu de jazz ») ou si elle CHANGE de sujet (une demande qui se suffit à elle-même et n'a pas de rapport : « rap des années 90 » après « Noël rock »). Rends mode = 'refine' ou 'new', et request : la demande complète à jour, en une phrase française courte, qui garde tout ce qui tient encore des demandes précédentes et où la plus récente l'emporte en cas de contradiction (« Noël rock » + « plus énergique » + « plus doux finalement » → « musiques de Noël rock, plutôt douces »). Si mode = 'new', request = la nouvelle demande seule. N'ajoute rien qui n'a pas été demandé."""
-_THREAD_SCHEMA = {"type": "object", "properties": {"mode": {"type": "string", "enum": ["refine", "new"]},
-                                                   "request": {"type": "string"}},
-                  "required": ["mode", "request"], "additionalProperties": False}
-# Sans l'IA : une phrase qui commence comme une retouche complète la demande
-_REFINE_START = ("plus ", "moins ", "encore ", "mais ", "finalement", "un peu ", "pas trop", "sans ", "avec ",
-                 "et ", "plutôt ", "trop ", "toujours ", "quand même", "même ")
-
-
-def merge_thread(notes: list, text: str, current: str = "") -> tuple:
-    """(mode, demande à jour) : la nouvelle phrase complète-t-elle le fil ?"""
-    text = (text or "").strip()
-    if not notes:
-        return "new", text
-    from services import llm
-    try:
-        out = llm.structured(config.MODEL_LIGHT, _THREAD_SYSTEM,
-                             "Demandes précédentes :\n" + "\n".join(f"- {n}" for n in notes[-6:])
-                             + (f"\nDemande en cours (résumé) : {current}" if current else "")
-                             + f"\n\nNouvelle demande : {text}", _THREAD_SCHEMA, name="radio_thread")
-        if out.get("request"):
-            return ("refine" if out.get("mode") == "refine" else "new"), out["request"].strip()[:240]
-    except Exception as e:
-        logger.info("radio thread merge: %s", e)
-    low = text.lower()
-    if low.startswith(_REFINE_START) or len(low.split()) <= 2:
-        return "refine", f"{current or notes[-1]}, {text}"[:240]
-    return "new", text
-
-
 def retained(st) -> list:
     """« Je retiens : … » — ce qui a été compris de la demande en cours."""
     free = st.get("free")
@@ -274,31 +241,6 @@ def _checked(uid, st, catalog, picked: list) -> list:
             logger.warning("radio request check failed: %s", e)
     return [t for t in picked if sc.get(t, 1) != 0]
 
-
-def set_text(uid: str, text: str, sp=None) -> dict:
-    """Écrire pendant l'écoute : complète la demande en cours ou la remplace.
-    Vide : la radio revient au seul son du titre."""
-    text = (text or "").strip()[:200]
-    with _lock(uid):
-        st = _state(uid)
-        if not st.get("on"):
-            raise RadioError("La radio n'est pas allumée")
-    if not text:
-        mode, request, notes = "clear", "", []
-    else:
-        mode, request = merge_thread(st.get("notes") or [], text, st.get("text") or "")
-        notes = (st.get("notes") or []) + [text] if mode == "refine" else [text]
-    try:
-        sp = sp or Spotify(get_valid_token(uid))
-    except Exception:
-        sp = None
-    with _lock(uid):
-        st = _state(uid)
-        st["notes"] = notes[-8:]
-        _apply_text(uid, st, request, sp)
-        st["text_mode"] = mode
-        _save(uid, st)
-    return {**public(uid, st), "text_mode": mode}
 
 
 # ------------------------------------------------------------- choix
@@ -503,43 +445,6 @@ def _pick_similar(uid, st, catalog, params, n, rng_seed=None) -> list:
     return out
 
 
-def _turn(uid, st, catalog, params) -> str:
-    """Changer de direction : un genre voisin encore jamais essayé dans cette
-    session, sinon un cran d'énergie. → description du virage."""
-    if st.get("seed"):
-        st["drift"] = st.get("drift", 0) + 1
-        # Les voisins prévus venaient de ce que tu viens de passer : on repart
-        # du dernier titre gardé
-        st["fresh"] = []
-        return "je m'éloigne de ce que tu as passé"
-    tracks = catalog["tracks"]
-    ctx, cur = st["context"], st.get("theme") or "pop"
-    tried = set(st.get("tried", [])) | {cur}
-    counts = {}
-    for t in tracks.values():
-        f = t.get("f")
-        if not f or not f.get("family") or f["family"] == "other":
-            continue
-        if context_fit(f, ctx, st.get("energy_shift", 0))[0] >= params["fit_threshold"]:
-            counts[f["family"]] = counts.get(f["family"], 0) + 1
-    cands = [(fam, n * family_similarity(cur, fam)) for fam, n in counts.items()
-             if fam not in tried and n >= 8 and 0.35 <= family_similarity(cur, fam) < 1]
-    if cands:
-        fam = max(cands, key=lambda x: x[1])[0]
-        st["theme"] = fam
-        st["tried"] = sorted(tried | {fam})
-        return f"vers {FAMILY_FR.get(fam, fam)}"
-    # Plus de genre voisin : on joue sur l'énergie (à l'opposé des skips)
-    sk = [tracks[t]["f"].get("energy") or 3 for t in st.get("skipped", [])[-TURN_AFTER:]
-          if t in tracks and tracks[t].get("f")]
-    e = st.get("energy_shift", 0)
-    e = max(-1, e - 1) if sk and sum(sk) / len(sk) >= 3 else min(1, e + 1)
-    if e == st.get("energy_shift", 0):
-        e = 0 if e else (1 if not sk or sum(sk) / len(sk) < 3 else -1)
-    st["energy_shift"] = e
-    st["tried"] = [cur]
-    return {-1: "plus calme", 0: "énergie normale", 1: "plus d'énergie"}[e]
-
 
 def _record(uid, st, tids, day):
     """Propositions (mémoire de répétition), comme une playlist du jour."""
@@ -614,83 +519,43 @@ def start(uid: str, context: str = None, seed_track: str = None, sp=None, mix: s
         raise RadioError("Ce titre n'est pas encore classé : réessaie dans un instant.")
     text = (text or "").strip()[:200]
     with _lock(uid):
-        # Lui d'abord, puis ceux qui sonnent comme lui (et ce que tu as écrit)
-        st = {"on": True, "context": None, "theme": seed["f"].get("family") or "pop",
-              "energy_shift": settings["energy"], "settings": settings, "discovery": MIXES[mix],
-              "mix": mix, "fresh": [], "fresh_all": [], "fresh_meta": {}, "fresh_fetches": 0,
+        # Lui d'abord, puis ceux qui sonnent comme lui (et ce que tu as écrit).
+        # 5.62 : la radio ne fait plus que ce départ ; la lecture automatique
+        # de Spotify enchaîne ensuite, orientée par ces titres.
+        st = {"on": False, "context": None, "theme": seed["f"].get("family") or "pop",
+              "energy_shift": 0, "settings": settings, "discovery": MIXES[mix],
+              "mix": mix, "fresh": [], "fresh_all": [], "fresh_meta": {},
               "seed": seed["id"], "seed_label": seed["name"], "notes": [text] if text else [],
-              "drift": 0,
-              "started_at": now_iso(), "played": [], "ahead": [], "reserve": [], "current": seed["id"],
-              "skipped": [], "streak": 0, "turns": [], "tried": [], "day": day}
+              "drift": 0, "started_at": now_iso(), "played": [], "ahead": [], "reserve": [],
+              "current": seed["id"], "skipped": [], "day": day}
         if text:
             _apply_text(uid, st, text, sp, params=params)
             catalog = cached_catalog(uid, params)
-        first = [seed["id"]] + _pick_similar(uid, st, catalog, params, START_TRACKS - 1)
-        st["reserve"] = list(first[1:])
-        st["last"] = {"id": first[0], "progress": 0, "ts": time.time(), "duration": _dur(catalog, first[0])}
+        if mix != "mine":
+            # Découvertes : les voisins du titre de départ (quelques secondes)
+            try:
+                _fetch_fresh(uid, st, sp, catalog)
+            except Exception as e:
+                logger.warning("radio neighbours failed: %s", e)
+        first = [seed["id"]] + _pick(uid, st, catalog, params, START_TRACKS - 1)
         try:
             sid = _slot(uid, sp)
             st["playlist"] = sid
             sp.replace_items(sid, first)
-            sp.play_context(f"spotify:playlist:{sid}")
+            play(sp, f"spotify:playlist:{sid}")
         except SpotifyError as e:
             raise RadioError(_friendly(e))
         _record(uid, st, first, day)
-        # Découvertes : les voisins du titre de départ tout de suite (Deezer,
-        # quelques secondes), pour que la file en commence déjà
-        if st.get("mix") in ("discover", "mix"):
-            _maybe_fetch_fresh(uid, st, sp, sync=True)
-        # La file passe avant la suite de la playlist : 3 titres d'avance
-        _queue(uid, st, sp, _pick(uid, st, catalog, params, LEAD_MAX), day)
-        _maybe_fetch_fresh(uid, st, sp)
+        st["ahead"] = first[1:]
         _save(uid, st)
     return public(uid, st)
 
 
-def update_settings(uid: str, raw: dict) -> dict:
-    """Changer les réglages pendant l'écoute : valent dès les titres suivants
-    (les 2-3 déjà dans la file Spotify y restent : on ne peut pas les retirer)."""
-    with _lock(uid):
-        st = _state(uid)
-        if not st.get("on"):
-            raise RadioError("La radio n'est pas allumée")
-        cur = st.get("settings") or DEFAULTS
-        new = clean_settings({**cur, **(raw or {})})
-        mix = (raw or {}).get("mix")
-        if mix in MIXES and mix != st.get("mix"):
-            st["mix"], st["discovery"] = mix, MIXES[mix]
-            st["fresh"] = []
-        if new["energy"] != cur.get("energy"):
-            st["energy_shift"] = new["energy"]
-        st["settings"] = new
-        _save(uid, st)
-    return public(uid, st)
-
-
-def stop(uid: str) -> dict:
-    st = _state(uid)
-    st["on"] = False
-    _save(uid, st)
-    return public(uid, st)
 
 
 def _dur(catalog, tid):
     return (catalog["tracks"].get(tid) or {}).get("duration_ms") or 200000
 
-
-def _queue(uid, st, sp, tids, day):
-    """Ajoute à la file Spotify (seule opération possible sur la file)."""
-    done = []
-    for t in tids:
-        try:
-            sp.add_to_queue(t)
-            done.append(t)
-        except SpotifyError as e:
-            logger.info("radio queue failed: %s", e)
-            break
-    if done:
-        _record(uid, st, done, day)
-        st["ahead"] = st.get("ahead", []) + done
 
 
 def _anchor(st, catalog) -> dict:
@@ -726,109 +591,4 @@ def _fetch_fresh(uid, st, sp, catalog):
     return got
 
 
-def _maybe_fetch_fresh(uid, st, sp, sync=False):
-    """Radio à partir d'un titre, avec découvertes : on va chercher les voisins
-    du dernier titre gardé (en arrière-plan, sauf au démarrage)."""
-    busy = st.get("fresh_busy")
-    busy = busy and time.time() - (busy if isinstance(busy, (int, float)) else 0) < 120
-    if not st.get("seed") or st.get("mix", "mix") == "mine" or busy \
-            or len(st.get("fresh", [])) >= FRESH_LOW or st.get("fresh_fetches", 0) >= FRESH_MAX_FETCH:
-        return
-    st["fresh_fetches"] = st.get("fresh_fetches", 0) + 1
-    params = merged(settings_get(uid).get("engine"))
-    if sync:
-        try:
-            _fetch_fresh(uid, st, sp, cached_catalog(uid, params))
-        except Exception as e:
-            logger.warning("radio neighbours failed: %s", e)
-        return
-    st["fresh_busy"] = time.time()
-    seed = st["seed"]
 
-    def run():
-        with _lock(uid):
-            cur = _state(uid)
-            if cur.get("seed") != seed or not cur.get("on"):
-                return
-            try:
-                _fetch_fresh(uid, cur, sp, cached_catalog(uid, params))
-            except Exception as e:
-                logger.warning("radio neighbours failed: %s", e)
-            cur["fresh_busy"] = False
-            _save(uid, cur)
-    threading.Thread(target=run, daemon=True, name="radio-fresh").start()
-
-
-# ---------------------------------------------------------------- tick
-def tick(uid: str, sp=None, now: float = None) -> dict:
-    """Appelé par l'app toutes les ~20 s pendant que la radio est allumée."""
-    st = _state(uid)
-    if not st.get("on"):
-        return public(uid, st)
-    now = now or time.time()
-    params = merged(settings_get(uid).get("engine"))
-    day = local_today(params.get("tz") or "Europe/Paris")
-    sp = sp or Spotify(get_valid_token(uid))
-    with _lock(uid):
-        st = _state(uid)
-        try:
-            pb = sp.playback()
-        except SpotifyError as e:
-            return {**public(uid, st), "error": _friendly(e)}
-        item = (pb or {}).get("item") or {}
-        cur = item.get("id")
-        ours = set(st.get("played", [])) | set(st.get("ahead", [])) | set(st.get("reserve", [])) | {st.get("current")}
-        ctx_uri = ((pb or {}).get("context") or {}).get("uri") or ""
-        mine = cur in ours or (st.get("playlist") and ctx_uri.endswith(st["playlist"]))
-        if not cur or not mine:
-            st["idle"] = True  # autre chose joue (ou rien) : on n'ajoute rien
-            _save(uid, st)
-            return public(uid, st)
-        st["idle"] = False
-        catalog = cached_catalog(uid, params)
-        last = st.get("last") or {}
-        progress = pb.get("progress_ms") or 0
-        if cur != last.get("id"):
-            # Changement de titre : combien du précédent a été écouté ?
-            prev = last.get("id")
-            if prev:
-                ended_at = now - progress / 1000
-                listened = (last.get("progress") or 0) + max(0.0, ended_at - (last.get("ts") or now)) * 1000
-                dur = last.get("duration") or _dur(catalog, prev)
-                listened = min(listened, dur)
-                if listened < SKIP_RATIO * dur:
-                    st["skipped"] = st.get("skipped", []) + [prev]
-                    st["streak"] = st.get("streak", 0) + 1
-                    execute("""INSERT INTO skips (user_id, track_id, at, listened_ms, source) VALUES (?, ?, ?, ?, 'radio')
-                               ON CONFLICT DO NOTHING""",
-                            (uid, prev, datetime.fromtimestamp(ended_at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                             int(listened)))
-                else:
-                    st["streak"] = 0
-                if prev not in st.get("played", []):
-                    st["played"] = st.get("played", []) + [prev]
-            st["current"] = cur
-            st["ahead"] = [t for t in st.get("ahead", []) if t != cur]
-            st["last"] = {"id": cur, "progress": progress, "ts": now,
-                          "duration": item.get("duration_ms") or _dur(catalog, cur)}
-            if st.get("streak", 0) >= TURN_AFTER:
-                what = _turn(uid, st, catalog, params)
-                st["turns"] = (st.get("turns", []) + [{"at": now_iso(), "to": what}])[-5:]
-                st["streak"] = 0
-        else:
-            st["last"] = {**last, "progress": progress, "ts": now}
-
-        # Avance dans la file : nos titres encore à venir
-        try:
-            q = [i.get("id") for i in sp.user_queue()]
-            ahead = [t for t in st.get("ahead", []) if t in q]
-            st["ahead"] = ahead
-        except SpotifyError:
-            ahead = st.get("ahead", [])
-        # Petite avance (la file ne peut pas être modifiée) : on complète
-        # jusqu'à 3 dès qu'il en reste moins de 2
-        if len(ahead) < LEAD_MIN:
-            _queue(uid, st, sp, _pick(uid, st, catalog, params, LEAD_MAX - len(ahead)), day)
-        _maybe_fetch_fresh(uid, st, sp)
-        _save(uid, st)
-        return public(uid, st)

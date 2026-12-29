@@ -185,6 +185,10 @@ class Spotify:
         """État du lecteur ({} si rien ne joue / aucun appareil)."""
         return self.get("/me/player") or {}
 
+    def devices(self) -> list:
+        """Appareils où Spotify est ouvert, même sans lecture en cours."""
+        return (self.get("/me/player/devices") or {}).get("devices") or []
+
     def user_queue(self) -> list:
         return (self.get("/me/player/queue") or {}).get("queue") or []
 

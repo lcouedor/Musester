@@ -195,40 +195,6 @@ def radio_start(uid):
         return err(str(e), 409)
 
 
-@bp.route("/api/radio/text", methods=["POST"])
-@auth
-def radio_text(uid):
-    from daily import radio
-    try:
-        return ok(radio.set_text(uid, (request.get_json(silent=True) or {}).get("text") or ""))
-    except radio.RadioError as e:
-        return err(str(e), 409)
-
-
-@bp.route("/api/radio/settings", methods=["POST"])
-@auth
-def radio_settings(uid):
-    from daily import radio
-    try:
-        return ok(radio.update_settings(uid, request.get_json(silent=True) or {}))
-    except radio.RadioError as e:
-        return err(str(e), 409)
-
-
-@bp.route("/api/radio/tick", methods=["POST"])
-@auth
-def radio_tick(uid):
-    from daily import radio
-    return ok(radio.tick(uid))
-
-
-@bp.route("/api/radio/stop", methods=["POST"])
-@auth
-def radio_stop(uid):
-    from daily import radio
-    return ok(radio.stop(uid))
-
-
 @bp.route("/api/jobs/<job_id>")
 @auth
 def job_status(uid, job_id):

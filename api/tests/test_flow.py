@@ -469,135 +469,84 @@ def test_suggestions_and_explore(client, monkeypatch):
 
 
 class FakePlayer(FakeSpotify):
-    """Lecteur simulé : la file passe avant la suite de la playlist."""
-    queue, current, progress, ctx = [], None, 0, None
+    """Lecteur simulé : ce que la radio lance, et sur quel appareil."""
+    current, ctx, device, active = None, None, None, True
 
     def play_context(self, uri, device_id=None):
+        from services.spotify import SpotifyError
+        if not FakePlayer.active and not device_id:
+            raise SpotifyError(404, "Player command failed: No active device found")
         pid = uri.split(":")[-1]
-        FakePlayer.ctx = uri
+        FakePlayer.ctx, FakePlayer.device = uri, device_id
         FakePlayer.current = FakeSpotify.playlists[pid]["items"][0]
-        FakePlayer.progress = 0
 
-    def add_to_queue(self, tid, device_id=None):
-        FakePlayer.queue.append(tid)
-
-    def user_queue(self):
-        return [{"id": t} for t in FakePlayer.queue]
+    def devices(self):
+        return [{"id": "tv", "type": "TV", "is_active": False}, {"id": "phone", "type": "Smartphone", "is_active": False}]
 
     def playback(self):
-        return {"item": {"id": FakePlayer.current, "duration_ms": 205000}, "progress_ms": FakePlayer.progress,
-                "context": {"uri": FakePlayer.ctx}, "is_playing": True}
+        return {}
 
     @staticmethod
-    def next_track(progress=5000):
-        FakePlayer.current = FakePlayer.queue.pop(0)
-        FakePlayer.progress = progress
+    def started():
+        return FakeSpotify.playlists[FakePlayer.ctx.split(":")[-1]]["items"]
 
 
-def test_radio_keeps_a_small_lead_detects_skips_and_turns(env, monkeypatch):
+def _radio_env(monkeypatch):
     from daily import radio
     monkeypatch.setattr(radio, "get_valid_token", lambda uid: "tok")
     monkeypatch.setattr(radio, "missing_scopes", lambda uid: [])
-    FakePlayer.queue, FakePlayer.current = [], None
-    sp = FakePlayer()
+    FakePlayer.current, FakePlayer.ctx, FakePlayer.device, FakePlayer.active = None, None, None, True
+    return radio
+
+
+def test_radio_launches_a_start_and_lets_spotify_continue(env, monkeypatch):
+    """5.62 : la radio choisit un départ (le titre puis ceux qui sonnent comme
+    lui), lance la lecture, et Spotify enchaîne : plus rien ne tourne ensuite."""
+    radio = _radio_env(monkeypatch)
     # Sans titre choisi ni rien qui joue : le dernier titre écouté (5.36)
     db.execute("INSERT INTO plays (user_id, played_at, track_id) VALUES ('u1', '2026-11-30T10:00:00Z', 'rock1')")
-    st = radio.start("u1", None, sp=sp)
-    assert st["on"] and st["playlist"] and len(FakePlayer.queue) == radio.LEAD_MAX
-    assert st["seed"] == "rock1" and st["context"] is None
-    # Écoute complète du premier titre (tick à 190 s), puis titre suivant
-    t0 = 1_000_000.0
-    radio.tick("u1", sp=sp, now=t0)
-    FakePlayer.progress = 190000
-    radio.tick("u1", sp=sp, now=t0 + 190)
-    FakePlayer.next_track(progress=10000)
-    s = radio.tick("u1", sp=sp, now=t0 + 215)
-    assert s["skipped"] == 0 and s["streak"] == 0
-    assert len(FakePlayer.queue) >= radio.LEAD_MIN  # file complétée
-    # Deux skips d'affilée (passés après ~15 s) → changement de direction
-    for k in range(2):
-        base = t0 + 300 + 100 * k
-        FakePlayer.progress = 15000
-        radio.tick("u1", sp=sp, now=base)
-        FakePlayer.next_track(progress=2000)
-        s = radio.tick("u1", sp=sp, now=base + 5)
-    assert s["skipped"] == 2 and s["turns"]
-    assert db.fetchone("SELECT COUNT(*) AS n FROM skips WHERE user_id = 'u1'")["n"] == 2
-    assert len(FakePlayer.queue) >= radio.LEAD_MIN
-    # Autre chose joue : la radio se met en veille et n'ajoute rien
-    n = len(FakePlayer.queue)
-    FakePlayer.current, FakePlayer.ctx = "elsewhere", "spotify:album:x"
-    s = radio.tick("u1", sp=sp, now=t0 + 1000)
-    assert s["idle"] and len(FakePlayer.queue) == n
-    assert not radio.stop("u1")["on"]
+    st = radio.start("u1", None, sp=FakePlayer())
+    items = FakePlayer.started()
+    assert st["seed"] == "rock1" and items[0] == "rock1" and FakePlayer.current == "rock1"
+    assert 4 <= len(items) <= radio.START_TRACKS and len(set(items)) == len(items)
+    assert not st["on"] and st["playlist"]
+    n = db.fetchone("SELECT COUNT(*) AS n FROM proposals WHERE user_id = 'u1' AND context = 'radio'")["n"]
+    assert n == len(items)
 
 
-def test_radio_text_refines_the_current_request(env, monkeypatch):
-    """Ce qu'on écrit pendant l'écoute complète la demande en cours (le fil
-    est gardé) ; une demande sans rapport la remplace ; vide : plus rien."""
-    from daily import radio
-    monkeypatch.setattr(radio, "get_valid_token", lambda uid: "tok")
-    monkeypatch.setattr(radio, "missing_scopes", lambda uid: [])
-    FakePlayer.queue, FakePlayer.current = [], None
-    sp = FakePlayer()
-    st = radio.start("u1", None, seed_track="rock1", sp=sp, text="rock calme sans paroles")
-    assert st["notes"] == ["rock calme sans paroles"] and st["retained"]
-    assert radio.DEFAULTS["scene"] == "strict"
-    s = radio.set_text("u1", "plus énergique", sp=sp)
-    assert s["text_mode"] == "refine" and s["notes"] == ["rock calme sans paroles", "plus énergique"]
-    assert "rock calme" in s["text"] and "énergique" in s["text"]
-    s = radio.set_text("u1", "finalement plus doux", sp=sp)
-    assert len(s["notes"]) == 3 and "rock calme" in s["text"]
-    s = radio.set_text("u1", "du rap des années 90 pour la route", sp=sp)
-    assert s["text_mode"] == "new" and s["notes"] == ["du rap des années 90 pour la route"]
-    s = radio.set_text("u1", "", sp=sp)
-    assert not s["notes"] and not s["retained"]
-    # La suite se choisit toujours
-    FakePlayer.progress = 190000
-    radio.tick("u1", sp=sp, now=2_000_000.0)
-    assert len(FakePlayer.queue) >= radio.LEAD_MIN
+def test_radio_plays_on_the_open_device_when_nothing_plays(env, monkeypatch):
+    """Spotify ouvert mais rien en cours : la lecture vise l'appareil ouvert
+    (le téléphone d'abord) au lieu d'échouer."""
+    radio = _radio_env(monkeypatch)
+    FakePlayer.active = False
+    radio.start("u1", None, seed_track="rock1", sp=FakePlayer())
+    assert FakePlayer.device == "phone" and FakePlayer.current == "rock1"
 
 
 def test_radio_from_a_track_follows_its_sound(env, monkeypatch):
-    """À partir d'un titre, sans moment : lui d'abord, puis des titres qui
-    sonnent comme lui (même genre ici), jamais le même artiste deux fois de
-    suite ; deux skips → la radio s'éloigne de ce qui a été passé."""
-    from daily import radio
+    """Lui d'abord, puis des titres qui sonnent comme lui (même genre ici),
+    jamais le même artiste deux fois de suite ; ce qu'on écrit est retenu."""
     from engine.data import load_catalog
     from engine.params import merged
-    monkeypatch.setattr(radio, "get_valid_token", lambda uid: "tok")
-    monkeypatch.setattr(radio, "missing_scopes", lambda uid: [])
-    FakePlayer.queue = []
-    sp = FakePlayer()
-    st = radio.start("u1", None, seed_track="rock1", sp=sp)
-    assert st["on"] and st["current"]["id"] == "rock1" and st["context"] is None
-    assert "rock1" in st["context_label"] or "D'après" in st["context_label"]
+    radio = _radio_env(monkeypatch)
+    st = radio.start("u1", None, seed_track="rock1", sp=FakePlayer())
+    assert "D'après" in st["context_label"]
     T = load_catalog("u1", merged())["tracks"]
-    order = ["rock1"] + FakePlayer.queue
-    fams = [T[t]["f"]["family"] for t in FakePlayer.queue]
+    order = FakePlayer.started()
+    fams = [T[t]["f"]["family"] for t in order[1:]]
     assert fams.count(T["rock1"]["f"]["family"]) >= 2
     arts = [tuple(T[t]["artist_ids"]) for t in order]
     assert all(a != b for a, b in zip(arts, arts[1:]))
-    t0 = 2_000_000.0
-    radio.tick("u1", sp=sp, now=t0)
-    for k in range(2):
-        base = t0 + 100 * (k + 1)
-        FakePlayer.progress = 15000
-        radio.tick("u1", sp=sp, now=base)
-        FakePlayer.next_track(progress=2000)
-        s = radio.tick("u1", sp=sp, now=base + 5)
-    assert s["turns"] and radio._state("u1")["drift"] == 1
-    assert len(FakePlayer.queue) >= radio.LEAD_MIN
+    st = radio.start("u1", None, seed_track="rock1", sp=FakePlayer(), text="rock calme sans paroles")
+    assert st["notes"] == ["rock calme sans paroles"] and st["retained"]
 
 
 def test_radio_mix_mine_or_discoveries(env, monkeypatch):
-    """« Mes titres » : rien d'inconnu. « Découvertes » : que de l'inconnu,
-    puis les titres trouvés exprès pour le titre de départ."""
+    """« Mes titres » : rien d'inconnu. « Découvertes » : les voisins du
+    titre de départ trouvés exprès, puis de l'inconnu."""
     import json as _json
-    from daily import radio
     from ingest import discovery
-    monkeypatch.setattr(radio, "get_valid_token", lambda uid: "tok")
-    monkeypatch.setattr(radio, "missing_scopes", lambda uid: [])
+    radio = _radio_env(monkeypatch)
     rock_ai = db.fetchone("SELECT data FROM track_ai WHERE track_id = 'rock0'")["data"]
     for i in range(10):
         tid = f"disc{i}"
@@ -608,41 +557,20 @@ def test_radio_mix_mine_or_discoveries(env, monkeypatch):
         db.execute("INSERT INTO discovery (user_id, track_id, source, status, added_at) VALUES ('u1', ?, 'x', 'active', '2026-11-30T00:00:00Z')", (tid,))
     db.execute("INSERT INTO tracks (id, name, artist_ids, artist_names, album_id, album_name, duration_ms) "
                "VALUES ('fresh1', 'fresh1', '[\"f_a\"]', '[\"f\"]', 'alb_f', 'Album', 205000)")
-
-    later = []
-
-    class Later:  # le thread réel attend le verrou de la radio : on le lance après
-        def __init__(self, target, **kw):
-            self.target = target
-
-        def start(self):
-            later.append(self.target)
-    monkeypatch.setattr(radio.threading, "Thread", Later)
     anchors = []
     monkeypatch.setattr(discovery, "neighbours", lambda sp, uid, anchor, avoid_ids=(), avoid_artists=(), n=8:
                         anchors.append(anchor) or ([{"id": "fresh1", "artist": "f", "dz_artist": "9", "why": "x"}]
                                                    if "fresh1" not in avoid_ids else []))
     from engine.data import invalidate
-    FakePlayer.queue = []
     radio.start("u1", None, seed_track="rock1", sp=FakePlayer(), mix="mine")
-    assert FakePlayer.queue and all(not t.startswith(("disc", "fresh")) for t in FakePlayer.queue)
+    assert not anchors
+    assert all(not t.startswith(("disc", "fresh")) for t in FakePlayer.started()[1:])
     invalidate("u1")
-    FakePlayer.queue = []
     st = radio.start("u1", None, seed_track="rock1", sp=FakePlayer(), mix="discover")
     assert st["mix"] == "discover"
-    # Découvertes : les voisins du titre de départ ouvrent la file, puis des inconnus
-    assert FakePlayer.queue[0] == "fresh1"
-    assert all(t.startswith(("disc", "fresh")) for t in FakePlayer.queue)
+    after = FakePlayer.started()[1:]
+    assert after[0] == "fresh1" and all(t.startswith(("disc", "fresh")) for t in after)
     assert anchors[0]["artist"] == "rock artist 1"
-    # Le titre suivant est gardé : on repart de lui (de proche en proche)
-    s = radio._state("u1")
-    s["played"], s["current"], s["fresh"] = ["rock1"], "fresh1", []
-    radio._save("u1", s)
-    radio._maybe_fetch_fresh("u1", s, FakePlayer())
-    radio._save("u1", s)
-    while later:
-        later.pop(0)()
-    assert anchors[-1] == {"artist": "f", "dz_artist": "9"}
 
 
 def test_radio_skips_feed_fatigue(env):
@@ -1256,15 +1184,13 @@ def test_radio_checks_any_written_request_track_by_track(env, monkeypatch):
     monkeypatch.setattr(theme, "fit", fake_fit)
     # Sans vérification, la radio passerait d'abord ces titres-là
     banned = set()
-    FakePlayer.queue, FakePlayer.current = [], None
     radio.start("u1", None, seed_track="rock1", sp=FakePlayer())
-    banned = set(FakePlayer.queue)
+    banned = set(FakePlayer.started()[1:])
     assert banned
-    radio.stop("u1")
-    FakePlayer.queue, FakePlayer.current = [], None
     radio.start("u1", None, seed_track="rock1", sp=FakePlayer(), text="rock calme pour lire")
     assert asked and "lire" in asked[0]
-    assert FakePlayer.queue and not set(FakePlayer.queue) & banned
+    after = FakePlayer.started()[1:]
+    assert after and not set(after) & banned
 
 
 def test_morning_grouping_is_shown_and_can_be_split(client):
