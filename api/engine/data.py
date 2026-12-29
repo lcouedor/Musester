@@ -6,6 +6,7 @@ l'IA, sans jamais l'écraser en base.
 import logging
 import math
 import os
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -73,6 +74,19 @@ def _duels(user_id) -> list:
 # Un catalogue construit à la fois (5.47) : deux constructions simultanées
 # (préparation + écran) faisaient dépasser la mémoire du serveur
 _BUILD_LOCK = threading.Lock()
+
+
+def _compact(o):
+    """Mêmes clés et petites valeurs texte partagées entre les titres (5.60) :
+    chaque fiche relue du JSON avait ses propres copies (« subgenres »,
+    « energy », « metalcore »…), soit ~1/3 de la mémoire d'une copie."""
+    if isinstance(o, dict):
+        return {(sys.intern(k) if isinstance(k, str) else k): _compact(v) for k, v in o.items()}
+    if isinstance(o, list):
+        return [_compact(x) for x in o]
+    if isinstance(o, str) and len(o) <= 40:
+        return sys.intern(o)
+    return o
 
 
 def load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
@@ -215,11 +229,12 @@ def _load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
         ai = jloads(r["ai"])
         au = audio.get(tid)
         f, meta = (resolve_features(ai, overrides.get(tid, {}), params, au, calib) if ai else (None, None))
+        f, aids = _compact(f), _compact(aids)
         if f and tid in reviewed:
             # Fiche vérifiée par toi : on fait confiance au classement
             f["_confidence"] = max(f["_confidence"], params["confidence"]["consolidated"])
         t = {
-            "id": tid, "name": r["name"], "artist_ids": aids, "artist_names": jloads(r["artist_names"], []),
+            "id": tid, "name": r["name"], "artist_ids": aids, "artist_names": _compact(jloads(r["artist_names"], [])),
             "album_id": r["album_id"], "album_name": r["album_name"], "duration_ms": r["duration_ms"] or 200000,
             "release_date": r["release_date"], "cover_url": r["cover_url"], "f": f,
             "liked": liked, "added_at": lib.get(tid), "liked_days": days_since(lib[tid], now) if liked else None,
@@ -254,7 +269,7 @@ def _load_catalog(user_id: str, params: dict, with_meta: bool = False) -> dict:
                          "quality": d["quality"] if d["quality"] is not None else 0.5}
         tracks[tid] = t
         if with_meta and meta:
-            metas[tid] = meta
+            metas[tid] = _compact(meta)
 
     # Notoriété (5.20) : popularité Spotify au niveau de l'artiste (la plus
     # haute de ses titres connus ; par titre, elle varie trop d'une version à
@@ -335,14 +350,26 @@ _BUSY = {"n": 0}
 
 
 class busy:
+    """Travail lourd en cours (génération, découverte de la collecte) : il
+    tient sa propre copie du catalogue. La copie des écrans est lâchée
+    pendant ce temps (5.60) : deux ou trois copies de ~50 Mo à la fois
+    faisaient dépasser les 512 Mo du serveur. Elle est relue à la demande."""
     def __enter__(self):
         with _CACHE_LOCK:
             _BUSY["n"] += 1
+            if not os.getenv("MUSESTER_TESTING"):
+                _CACHE.clear()
+        trim()
 
     def __exit__(self, *a):
         with _CACHE_LOCK:
             _BUSY["n"] -= 1
         trim()
+
+
+def is_busy() -> bool:
+    with _CACHE_LOCK:
+        return _BUSY["n"] > 0
 
 
 def trim():

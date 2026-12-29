@@ -67,6 +67,33 @@ def compute(user_id: str, days: int) -> dict:
     return out
 
 
+def _proposal_memory(user_id: str):
+    first_prop, first_cat = {}, {}
+    for r in fetchall("""SELECT track_id, proposed_at, category FROM proposals WHERE user_id = ?
+                         ORDER BY proposed_at""", (user_id,)):
+        if r["track_id"] not in first_prop:
+            first_prop[r["track_id"]] = r["proposed_at"]
+            first_cat[r["track_id"]] = r["category"]
+    liked_at = {r["track_id"]: r["added_at"] for r in fetchall(
+        "SELECT track_id, added_at FROM library WHERE user_id = ? AND removed_at IS NULL", (user_id,))}
+
+    def unknown_when_proposed(tid):
+        fp = first_prop.get(tid)
+        if not fp or first_cat.get(tid) not in UNKNOWN_CATS:
+            return False
+        la = liked_at.get(tid)
+        return not (la and la < fp)
+    return first_prop, first_cat, liked_at, unknown_when_proposed
+
+
+def liked_thanks_ids(user_id: str, since: str = "", memo=None) -> list:
+    """Titres likés après que Musester te les a proposés alors que tu ne les
+    connaissais pas : la même mesure pour l'historique et les statistiques
+    (5.60 ; l'historique comptait aussi un titre que tu avais déjà écouté)."""
+    first_prop, _, liked_at, unknown_when_proposed = memo or _proposal_memory(user_id)
+    return [t for t, la in liked_at.items() if la >= since and unknown_when_proposed(t) and la >= first_prop[t]]
+
+
 def _compute(user_id: str, days: int) -> dict:
     since = _since(days)
     tcount = Counter({r["track_id"]: r["n"] for r in fetchall(
@@ -94,21 +121,7 @@ def _compute(user_id: str, days: int) -> dict:
     top_artists = [{"id": a, "name": aname[a], "plays": n, "cover": a_cover.get(a)} for a, n in acount.most_common(10)]
 
     # Ce que Musester t'a fait découvrir
-    first_prop, first_cat = {}, {}
-    for r in fetchall("""SELECT track_id, proposed_at, category FROM proposals WHERE user_id = ?
-                         ORDER BY proposed_at""", (user_id,)):
-        if r["track_id"] not in first_prop:
-            first_prop[r["track_id"]] = r["proposed_at"]
-            first_cat[r["track_id"]] = r["category"]
-    liked_at = {r["track_id"]: r["added_at"] for r in fetchall(
-        "SELECT track_id, added_at FROM library WHERE user_id = ? AND removed_at IS NULL", (user_id,))}
-
-    def unknown_when_proposed(tid):
-        fp = first_prop.get(tid)
-        if not fp or first_cat.get(tid) not in UNKNOWN_CATS:
-            return False
-        la = liked_at.get(tid)
-        return not (la and la < fp)
+    first_prop, first_cat, liked_at, unknown_when_proposed = _proposal_memory(user_id)
 
     # Première écoute et écoutes totales : seulement pour les titres proposés
     proposed = [t for t in first_prop if unknown_when_proposed(t)]
@@ -131,7 +144,7 @@ def _compute(user_id: str, days: int) -> dict:
             na_list.append({"id": a, "name": (jloads(m["artist_names"], ["?"]) or ["?"])[0], "cover": m["cover_url"],
                             "plays": sum(all_plays[x] for x in disc_sorted
                                          if jloads(disc_meta[x]["artist_ids"], ["?"])[0] == a)})
-    liked_thanks = [t for t, la in liked_at.items() if la >= since and unknown_when_proposed(t) and la >= first_prop[t]]
+    liked_thanks = liked_thanks_ids(user_id, since, (first_prop, first_cat, liked_at, unknown_when_proposed))
     lk_meta = _meta(liked_thanks)
     return {
         "days": days, "plays": sum(tcount.values()), "oldest_play": oldest,

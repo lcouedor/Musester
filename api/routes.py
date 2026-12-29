@@ -465,7 +465,8 @@ def history(uid):
                         SUM(CASE WHEN EXISTS (SELECT 1 FROM plays x WHERE x.user_id = p.user_id
                             AND x.track_id = p.track_id AND x.played_at >= p.proposed_at) THEN 1 ELSE 0 END) AS heard
                         FROM proposals p WHERE p.user_id = ?""", (uid,))
-    adopted = fetchone("SELECT COUNT(*) AS n FROM discovery WHERE user_id = ? AND status = 'adopted'", (uid,))
+    from daily.stats import liked_thanks_ids
+    adopted = {"n": len(liked_thanks_ids(uid))}
     # Qualité de chaque playlist : écoutée depuis Musester, jusqu'où
     from engine.signals import playlist_reach
     props = fetchall("""SELECT playlist_id, day, track_id, position, proposed_at FROM proposals

@@ -118,18 +118,27 @@ def run(job, user_id: str, force: bool = False) -> dict:
     # Découverte : une fois par jour, et seulement quand la bibliothèque est
     # assez classée pour savoir ce qu'on aime.
     counts = library_counts(user_id)
+    from engine.data import busy, is_busy
     if counts["liked"] and counts["classified_liked"] / counts["liked"] >= 0.9 and \
             (force or _hours_since(state_get(user_id, "last_discovery")) > 20):
-        params = merged(settings_get(user_id).get("engine"))
-        catalog = load_catalog(user_id, params)
-        try:
-            out["discovery"] = discovery.refresh(sp, user_id, catalog, job)
-        except Cancelled:
-            raise
-        except Exception as e:
-            logger.warning("discovery failed: %s", e)
-            out["discovery"] = f"error: {e}"
-        out["analyse_discovery"] = enrich_and_classify(user_id, job)
+        if is_busy() and not force:
+            # Une génération tient déjà sa copie du catalogue (5.60) : la
+            # découverte attend la collecte suivante plutôt que d'en ajouter une
+            out["discovery"] = "later"
+        else:
+            with busy():
+                params = merged(settings_get(user_id).get("engine"))
+                catalog = load_catalog(user_id, params)
+                try:
+                    out["discovery"] = discovery.refresh(sp, user_id, catalog, job)
+                except Cancelled:
+                    raise
+                except Exception as e:
+                    logger.warning("discovery failed: %s", e)
+                    out["discovery"] = f"error: {e}"
+                finally:
+                    catalog.clear()
+            out["analyse_discovery"] = enrich_and_classify(user_id, job)
 
     state_set(user_id, "last_prep", now_iso())
     from engine.data import invalidate

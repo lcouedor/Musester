@@ -22,6 +22,7 @@ raison le plus souvent, caractéristique par caractéristique, et la règle de
 fusion suit (calibration automatique).
 """
 import math
+from array import array
 
 from db import fetchall
 from util import jloads
@@ -120,7 +121,8 @@ def center_embeddings(audio: dict):
             continue
         c = [x - m for x, m in zip(e, mean)]
         n = math.sqrt(sum(x * x for x in c)) or 1.0
-        v["emb"] = tuple(x / n for x in c)
+        # Tableau de flottants (5.60) : 0,5 Ko par titre au lieu de 2 Ko en tuple
+        v["emb"] = array("d", (x / n for x in c))
 
 
 # ------------------------------------------------------------ fusion

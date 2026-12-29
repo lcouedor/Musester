@@ -225,6 +225,11 @@ Depuis 5.58 :
 Depuis 5.59 :
 - Transfert Neon (offre gratuite plafonnée à 5 Go / mois, dépassée le 2026-12-11 : base coupée, passage en Launch) : `engine/tablecache.py` garde en mémoire les analyses audio (seules les lignes d'`analyzed_at` plus récent sont relues) et les proches d'artistes (relus quand l'empreinte nombre + somme des rangs change). Un rechargement du catalogue passe de ~5,6 Mo à ~0,8 Mo. Désactivé en test.
 
+Depuis 5.60 :
+- Mémoire (Render, 512 Mo) : une copie du catalogue pesait ~45-60 Mo et le serveur en tenait jusqu'à trois (copie des écrans, génération, découverte de la collecte). Pendant un travail lourd (`busy`), la copie des écrans est lâchée (relue à la demande) ; la découverte de la collecte attend la collecte suivante si une génération tourne, et se fait elle-même sous `busy` ; empreintes en `array('d')` (0,5 Ko par titre au lieu de 2 Ko) et textes des fiches partagés (`_compact`, ~-25 % par copie).
+- « Découvertes likées » : une seule mesure (`stats.liked_thanks_ids`) pour l'historique et les statistiques ; l'historique comptait aussi un titre déjà écouté avant d'être proposé.
+- Banc : pic de mémoire réel de chaque création et l'étape où il survient.
+
 **Composition** (pas un tri) : remplissage glouton, chaque pas prend le meilleur titre compte tenu de ce qui est déjà choisi :
 - cohérence avec le son de la playlist (son ensemble et ses plus proches voisins), même sous-genre, même langue, même époque (au-delà de 8 ans d'écart, recul léger) ;
 - plafond par artiste (3 par heure, réglable) et recul progressif : le 2e titre d'un artiste passe facilement, le 4e bien moins, même favori ; artistes déjà présents ailleurs dans la journée ;

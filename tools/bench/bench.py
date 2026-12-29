@@ -89,11 +89,38 @@ class BenchSpotify(Spotify):
     playback = user_queue = add_to_queue = play_context = _no_account
 
 
+_MEM = {"peak": 0, "at": "", "step": ""}
+
+
+def _rss_mb() -> float:
+    try:
+        import subprocess
+        return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(os.getpid())]).strip()) / 1024
+    except Exception:
+        return 0
+
+
+def _watch_memory():
+    """Mémoire réelle du process, relevée 4 fois par seconde : le pic de la
+    création et l'étape où il survient (ru_maxrss ne redescend jamais)."""
+    import threading
+
+    def go():
+        while True:
+            r = _rss_mb()
+            if r > _MEM["peak"]:
+                _MEM.update(peak=r, at=_MEM["step"])
+            time.sleep(0.25)
+    threading.Thread(target=go, daemon=True).start()
+
+
 class Job:
     def __init__(self, name):
         self.name = name
 
     def update(self, message=None, progress=None, force=False):
+        if message:
+            _MEM["step"] = message
         if message and force:
             print(f"    [{self.name}] {message}", flush=True)
 
@@ -297,8 +324,10 @@ def main():
     execute("""UPDATE managed_playlists SET day = '2000-01-01', created_at = '2000-01-01T00:00:00Z'
                WHERE user_id = ? AND (day >= ? OR created_at >= ?)""", (USER, today, today))
     results = []
+    _watch_memory()
     for case in cases:
         print(f"== {case['id']}", flush=True)
+        _MEM.update(peak=_rss_mb(), at="")
         t0 = time.time()
         before = {k: dict(v) for k, v in llm.by_name.items()}
         try:
@@ -310,7 +339,8 @@ def main():
         spent = _spent(before)
         import resource
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1e6 if sys.platform == "darwin" else 1e3)
-        print(f"   mémoire : pic du process {rss:.0f} Mo", flush=True)
+        print(f"   mémoire : pic de la création {_MEM['peak']:.0f} Mo (pendant « {_MEM['at']} »), "
+              f"pic du process {rss:.0f} Mo", flush=True)
         print(f"   coût IA de la création : {spent['usd']:.4f} $ ({spent['calls']} appels)", flush=True)
         for pl in pls:
             j, views = judge(case, pl, personas, sp)
